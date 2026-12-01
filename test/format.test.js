@@ -203,3 +203,81 @@ describe("formatTreeOutput", () => {
     assert(lines[idxBz].startsWith(" "), "Nested file should be indented");
   });
 });
+
+describe("hunk anchors and gap markers", () => {
+  test("renders a dim @@ anchor line per hunk", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -10,4 +10,4 @@",
+      "-old line",
+      "+new line",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("@@ -10,4 +10,4 @@"), "Should show the hunk anchor line");
+  });
+
+  test("shows an unchanged-lines gap marker between distant hunks", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -1,2 +1,2 @@",
+      "-a",
+      "+b",
+      "@@ -20,2 +20,2 @@",
+      "-c",
+      "+d",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("17 unchanged lines"), "Should show the unchanged line count between hunks");
+    const gapIndex = out.indexOf("17 unchanged lines");
+    const secondAnchorIndex = out.indexOf("@@ -20,2 +20,2 @@");
+    assert(gapIndex !== -1, "Gap marker should be present");
+    assert(secondAnchorIndex !== -1, "Second hunk anchor should be present");
+    assert(gapIndex < secondAnchorIndex, "Gap marker should appear before the second hunk");
+  });
+
+  test("shows no gap marker for nearby hunks", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -1,2 +1,2 @@",
+      "-a",
+      "+b",
+      "@@ -4,2 +4,2 @@",
+      "-c",
+      "+d",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(!out.includes("unchanged lines"), "No gap marker for hunks 1-2 lines apart");
+  });
+
+  test("renders '\\ No newline at end of file' as dim metadata, not a content line", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -1,2 +1,2 @@",
+      "-old line",
+      "\\ No newline at end of file",
+      "+new line",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    const lines = out.split("\n");
+    const noNewlineLine = lines.find((l) => l.includes("No newline at end of file"));
+    assert(noNewlineLine, "Should show the no-newline marker");
+    assert(!/^\s*\\d+\s/.test(noNewlineLine), "Marker line should not carry a line number");
+  });
+});

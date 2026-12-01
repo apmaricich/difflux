@@ -104,8 +104,28 @@ function formatFile(file) {
   // Format header: ● path +stats
   const header = `${ANSI.BOLD}● ${displayPath}${ANSI.RESET} ${formatLineCounts(additions, deletions)}`;
 
-  // Format each hunk with line numbers and elision
-  const formattedHunks = hunks.map((hunk, hunkIndex) => {
+  // Format each hunk with an anchor header, line numbers, and a gap
+  // marker between distant hunks.
+  const hunkBlocks = [];
+  hunks.forEach((hunk, hunkIndex) => {
+    // Show a gap marker in the unchanged region before this hunk when the
+    // hunks are separated by 3+ unchanged lines.
+    const blockLines = [];
+    if (hunkIndex > 0) {
+      const prevHunk = hunks[hunkIndex - 1];
+      const gap = hunk.oldStart - (prevHunk.oldStart + prevHunk.oldCount);
+      // Show the marker when hunks are separated by 3+ unchanged lines
+      // eslint-disable-next-line no-magic-numbers
+      if (gap > 2) {
+        blockLines.push(
+          `${ANSI.DIM}\u00b7\u00b7\u00b7 ${gap} unchanged lines \u00b7\u00b7\u00b7${ANSI.RESET}`,
+        );
+      }
+    }
+
+    // Anchor line: dim @@ -oldStart,oldCount +newStart,newCount @@
+    const anchor = `${ANSI.DIM}@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@${ANSI.RESET}`;
+
     // Determine max line number for padding
     const maxLine = Math.max(
       hunk.oldStart + hunk.oldCount,
@@ -116,6 +136,10 @@ function formatFile(file) {
     let oldLine = hunk.oldStart;
     let newLine = hunk.newStart;
     const formattedLines = hunk.lines.map((line) => {
+      // "\\ No newline at end of file" is metadata, not a content line
+      if (line.startsWith("\\ No newline")) {
+        return `${ANSI.DIM}${line}${ANSI.RESET}`;
+      }
       if (line.startsWith("+")) {
         const lineNum = String(newLine).padStart(padWidth);
         newLine++;
@@ -133,21 +157,10 @@ function formatFile(file) {
       return `${lineNum}  ${line}`;
     });
 
-    // Add elision between distant hunks
-    if (hunkIndex > 0) {
-      const prevHunk = hunks[hunkIndex - 1];
-      const gap = hunk.oldStart - (prevHunk.oldStart + prevHunk.oldCount);
-      // Show elision marker when hunks are 3+ lines apart
-      // eslint-disable-next-line no-magic-numbers
-      if (gap > 2) {
-        return [...formattedLines, `...`].join("\n");
-      }
-    }
-
-    return formattedLines.join("\n");
+    hunkBlocks.push([...blockLines, anchor, ...formattedLines].join("\n"));
   });
 
-  return [header, ...formattedHunks].join("\n\n");
+  return [header, ...hunkBlocks].join("\n\n");
 }
 
 /**

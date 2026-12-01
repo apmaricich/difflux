@@ -3,7 +3,10 @@ import assert from "node:assert";
 import {
   sanitizeForTerminal,
   formatDiffOutput,
+  formatDiffBody,
+  formatDiffSummary,
   formatTreeOutput,
+  formatTreeSummary,
 } from "../src/format.js";
 
 describe("sanitizeForTerminal", () => {
@@ -136,6 +139,199 @@ describe("formatDiffOutput", () => {
     const out = formatDiffOutput(diff);
     assert(out.includes("./a.txt"), "Should show first file");
     assert(out.includes("./b.txt"), "Should show second file");
+  });
+});
+
+describe("summary header and status markers", () => {
+  test("summary line shows totals across all files", () => {
+    const diff = [
+      "diff --git a/a.txt b/a.txt",
+      "index 111..222 100644",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "+b2",
+      "",
+      "diff --git a/b.txt b/b.txt",
+      "index 333..444 100644",
+      "--- a/b.txt",
+      "+++ b/b.txt",
+      "@@ -1 +1 @@",
+      "-c",
+      "+d",
+      "+d2",
+      "+d3",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("2 files changed"), "Should count 2 files");
+    assert(out.includes("+5"), "Should sum additions across files");
+    assert(out.includes("-2"), "Should sum deletions across files");
+  });
+
+  test("summary uses singular for a single file", () => {
+    const diff = [
+      "diff --git a/a.txt b/a.txt",
+      "index 111..222 100644",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("1 file changed"), "Should use singular for one file");
+    assert(!out.includes("1 files changed"), "Should not pluralize for one file");
+  });
+
+  test("per-file status marker appears in the header", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff, new Map([["file.txt", "M"]]));
+    assert(out.includes("● M ./file.txt"), "Header should show the status marker");
+  });
+
+  test("no status map leaves the header unchanged", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("● ./file.txt"), "Header should render without marker");
+    assert(!out.includes("● M"), "Should not invent a marker");
+  });
+
+  test("added file shows an A marker", () => {
+    const diff = [
+      "diff --git a/new.txt b/new.txt",
+      "new file mode 100644",
+      "index 000..111",
+      "--- /dev/null",
+      "+++ b/new.txt",
+      "@@ -0,0 +1 @@",
+      "+hello",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff, new Map([["new.txt", "A"]]));
+    assert(out.includes("● A ./new.txt"), "Header should show A marker");
+  });
+
+  test("deleted file with no hunks still renders header with marker", () => {
+    const diff = [
+      "diff --git a/gone.txt b/gone.txt",
+      "deleted file mode 100644",
+      "index aaa..000",
+      "--- a/gone.txt",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff, new Map([["gone.txt", "D"]]));
+    assert(out.includes("● D ./gone.txt"), "Header should show D marker");
+    assert(out.includes("1 file changed"), "Summary should count the file");
+  });
+
+  test("rename shows an R marker keyed on the new path", () => {
+    const diff = [
+      "diff --git a/old-name.txt b/new-name.txt",
+      "similarity index 90%",
+      "rename from old-name.txt",
+      "rename to new-name.txt",
+      "index 111..222 100644",
+      "--- a/old-name.txt",
+      "+++ b/new-name.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff, new Map([["new-name.txt", "R"]]));
+    assert(out.includes("● R ./new-name.txt"), "Header should show R marker keyed on new path");
+    assert(!out.includes("./old-name.txt"), "Display path should not use the old path");
+  });
+
+  test("file without a status entry renders without marker and does not crash", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -1 +1 @@",
+      "-old",
+      "+new",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff, new Map([["other.txt", "M"]]));
+    assert(out.includes("● ./file.txt"), "Header should render with no marker");
+  });
+});
+
+
+describe("watch-mode diff helpers", () => {
+  const twoFileDiff = [
+    "diff --git a/a.txt b/a.txt",
+    "index 111..222 100644",
+    "--- a/a.txt",
+    "+++ b/a.txt",
+    "@@ -1 +1 @@",
+    "-a",
+    "+b",
+    "",
+    "diff --git a/b.txt b/b.txt",
+    "index 333..444 100644",
+    "--- a/b.txt",
+    "+++ b/b.txt",
+    "@@ -1 +1 @@",
+    "-c",
+    "+d",
+    "+d2",
+    "",
+  ].join("\n");
+
+  test("formatDiffBody omits the summary line but keeps the files", () => {
+    const body = formatDiffBody(twoFileDiff);
+    assert(!body.includes("files changed"), "Body must not contain the summary");
+    assert(!body.includes("+3"), "Body must not contain summary totals");
+    assert(body.includes("./a.txt"), "Should keep the first file");
+    assert(body.includes("./b.txt"), "Should keep the second file");
+  });
+
+  test("formatDiffSummary returns only the summary line", () => {
+    const summary = formatDiffSummary(twoFileDiff);
+    assert(summary.includes("2 files changed"), "Should count the files");
+    assert(summary.includes("+3"), "Should sum additions");
+    assert(summary.includes("-2"), "Should sum deletions");
+    assert(!summary.includes("./a.txt"), "Should not contain the body");
+  });
+
+  test("formatDiffSummary returns empty string for empty diff", () => {
+    assert.strictEqual(formatDiffSummary(""), "");
+  });
+
+  test("formatDiffBody matches the body portion of one-shot output", () => {
+    const oneShot = formatDiffOutput(twoFileDiff);
+    const body = formatDiffBody(twoFileDiff);
+    const summaryLine = formatDiffSummary(twoFileDiff);
+    assert.strictEqual(oneShot, `${summaryLine}\n\n${body}\n`);
+  });
+
+  test("formatDiffBody with an empty diff returns empty string", () => {
+    assert.strictEqual(formatDiffBody(""), "");
   });
 });
 
@@ -279,5 +475,42 @@ describe("hunk anchors and gap markers", () => {
     const noNewlineLine = lines.find((l) => l.includes("No newline at end of file"));
     assert(noNewlineLine, "Should show the no-newline marker");
     assert(!/^\s*\\d+\s/.test(noNewlineLine), "Marker line should not carry a line number");
+  });
+});
+
+describe("formatTreeSummary", () => {
+  test("totals additions, deletions, and files across changed files", () => {
+    const files = [
+      { path: "a/b.js", additions: 3, deletions: 1 },
+      { path: "c.js", additions: 5, deletions: 2 },
+    ];
+    const summary = formatTreeSummary(files, []);
+    assert(summary.includes("2 files changed"), "Should count files");
+    assert(summary.includes("+8"), "Should sum additions");
+    assert(summary.includes("-3"), "Should sum deletions");
+  });
+
+  test("singular file wording", () => {
+    const summary = formatTreeSummary([{ path: "a.js", additions: 1, deletions: 0 }], []);
+    assert(summary.includes("1 file changed"), "Should use singular form");
+    assert(!summary.includes("1 files"), "Should not use plural for one file");
+  });
+
+  test("includes untracked file count when present", () => {
+    const files = [{ path: "a.js", additions: 1, deletions: 0 }];
+    const untracked = [{ path: "new1.txt" }, { path: "new2.txt" }];
+    const summary = formatTreeSummary(files, untracked);
+    assert(summary.includes("+1"), "Should sum additions");
+    assert(summary.includes("2 untracked"), "Should count untracked files");
+  });
+
+  test("omits untracked count when nothing is untracked", () => {
+    const summary = formatTreeSummary([{ path: "a.js", additions: 1, deletions: 0 }], []);
+    assert(!summary.includes("untracked"), "Should not mention untracked files");
+  });
+
+  test("returns empty string when there is nothing to show", () => {
+    assert.strictEqual(formatTreeSummary([], []), "");
+    assert.strictEqual(formatTreeSummary([], undefined), "");
   });
 });

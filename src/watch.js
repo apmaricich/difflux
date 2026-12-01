@@ -6,8 +6,8 @@
 import fs from "fs";
 import path from "path";
 import chokidar from "chokidar";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, listUntrackedFiles } from "./git.js";
-import { formatDiffOutput, formatTreeOutput } from "./format.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, listUntrackedFiles, listFileStatus } from "./git.js";
+import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary } from "./format.js";
 import { renderWatchFrame, setupRawInput, getTerminalDimensions } from "./terminal.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 
@@ -185,8 +185,11 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   let lastPoll = Date.now();
   let content = null;
   let prevContent = null;
+  let prevSummary = "";
+  let prevCommitMessage = "";
   let refreshTriggered = false;
   let commitMessage = "";
+  let summary = "";
 
   const scrollState = {
     scrollOffset: 0,
@@ -202,7 +205,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   function render() {
     if (prevContent === null) return;
     normalizeScroll(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage);
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary);
   }
 
   function scheduleRefresh() {
@@ -223,8 +226,9 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         }
         lastPoll = Date.now();
 
-        // Fetch latest commit message on each refresh
+        // Fetch latest commit message and summary on each refresh
         commitMessage = await getLatestCommitMessage(currentDir);
+        summary = "";
 
         if (command === "tree") {
           const [output, untracked] = await Promise.all([
@@ -233,16 +237,23 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           ]);
           const changedFiles = parseNumstatOutput(output);
           content = formatTreeOutput(changedFiles, untracked);
+          summary = formatTreeSummary(changedFiles, untracked);
         } else {
-          const output = await runGit(buildDiffArgs(relativeTarget, contextLines), currentDir);
-          content = formatDiffOutput(output);
+          const [output, statusMap] = await Promise.all([
+            runGit(buildDiffArgs(relativeTarget, contextLines), currentDir),
+            listFileStatus(relativeTarget, currentDir),
+          ]);
+          content = formatDiffBody(output, statusMap);
+          summary = formatDiffSummary(output);
         }
 
         // Detect changes
-        if (content !== prevContent) {
+        if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage) {
           normalizeScroll(content);
-          renderWatchFrame(content, scrollState, commitMessage);
+          renderWatchFrame(content, scrollState, commitMessage, summary);
           prevContent = content;
+          prevSummary = summary;
+          prevCommitMessage = commitMessage;
         }
       } catch {
         // Ignore transient errors during watch
@@ -298,6 +309,8 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (key === "r" || key === "R") {
       scrollState.scrollOffset = scrollState.maxScrollOffset;
       prevContent = null;
+      prevSummary = "";
+      prevCommitMessage = "";
       scheduleRefresh();
     }
 

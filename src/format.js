@@ -28,6 +28,22 @@ export function formatLineCounts(additions, deletions) {
 }
 
 /**
+ * Count additions and deletions in a raw per-file diff block.
+ * @param {string} file - Raw diff content for one file.
+ * @returns {{additions: number, deletions: number}}
+ */
+function countChanges(file) {
+  const lines = file.split(/\r?\n/);
+  let additions = 0;
+  let deletions = 0;
+  for (const line of lines) {
+    if (line.startsWith("+") && !line.startsWith("+++")) additions++;
+    else if (line.startsWith("-") && !line.startsWith("---")) deletions++;
+  }
+  return { additions, deletions };
+}
+
+/**
  * Parse git diff hunks from raw lines.
  * @param {string[]} lines - Raw diff lines.
  * @returns {Array<{oldStart: number, oldCount: number, newStart: number, newCount: number, lines: string[]}>}
@@ -69,24 +85,24 @@ function parseHunks(lines) {
 /**
  * Format a single diff file with color, line numbers, and hunk elision.
  * @param {string} file - Raw diff content for one file.
+ * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @returns {string} Formatted file diff.
  */
-function formatFile(file) {
+function formatFile(file, statusMap) {
   const lines = file.split(/\r?\n/);
   const rawHeader = lines[0].replace(/^diff --git /, "");
 
   // Extract display path (use b/ path for renames)
   const headerMatch = rawHeader.match(/^a\/([^ ]+) b\/([^ ]+)/);
   // eslint-disable-next-line no-magic-numbers
-  const displayPath = headerMatch ? `./${headerMatch[2]}` : `./${rawHeader}`;
+  const rawPath = headerMatch ? headerMatch[2] : rawHeader;
+  const displayPath = `./${rawPath}`;
 
-  // Count additions and deletions
-  const additions = lines.filter(
-    (line) => line.startsWith("+") && !line.startsWith("+++"),
-  ).length;
-  const deletions = lines.filter(
-    (line) => line.startsWith("-") && !line.startsWith("---"),
-  ).length;
+  // Status marker for the header (e.g. "M", "A", "D", "R")
+  const status = statusMap?.get(rawPath);
+  const marker = status ? `${status} ` : "";
+
+  const { additions, deletions } = countChanges(file);
 
   // Filter to just hunk lines (remove git metadata)
   const hunkLines = lines
@@ -101,8 +117,8 @@ function formatFile(file) {
   // Parse hunks: split on @@ headers
   const hunks = parseHunks(hunkLines);
 
-  // Format header: ● path +stats
-  const header = `${ANSI.BOLD}● ${displayPath}${ANSI.RESET} ${formatLineCounts(additions, deletions)}`;
+  // Format header: ● status path +stats
+  const header = `${ANSI.BOLD}● ${marker}${displayPath}${ANSI.RESET} ${formatLineCounts(additions, deletions)}`;
 
   // Format each hunk with an anchor header, line numbers, and a gap
   // marker between distant hunks.
@@ -164,26 +180,133 @@ function formatFile(file) {
 }
 
 /**
+ * Split raw git diff output into per-file raw diff blocks.
+ * @param {string} diff - Raw git diff output.
+ * @returns {string[]} Raw per-file diff blocks.
+ */
+function parseDiffFiles(diff) {
+  // Sanitize raw git output before parsing or displaying
+  const sanitized = sanitizeForTerminal(diff);
+  return sanitized
+    .split(/^diff --git /m)
+    .slice(1)
+    .map((file) => file.replace(/^\r?\n/, "").replace(/\r?\n+$/, ""));
+}
+
+/**
+ * Build the summary line for parsed per-file blocks.
+ * @param {string[]} files - Parsed per-file diff blocks.
+ * @returns {string} "N files changed, +X -Y" with color.
+ */
+function buildSummary(files) {
+  let totalAdd = 0;
+  let totalDel = 0;
+  for (const file of files) {
+    const counts = countChanges(file);
+    totalAdd += counts.additions;
+    totalDel += counts.deletions;
+  }
+  return `${ANSI.BOLD}${files.length} file${files.length === 1 ? "" : "s"} changed${ANSI.RESET}, ${ANSI.GREEN}+${totalAdd}${ANSI.RESET} ${ANSI.RED}-${totalDel}${ANSI.RESET}`;
+}
+
+/**
+ * Render the formatted diff body (no summary line) for parsed blocks.
+ * @param {string[]} files - Parsed per-file diff blocks.
+ * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
+ * @returns {string} Formatted body.
+ */
+function renderDiffBody(files, statusMap) {
+  return files.map((file) => formatFile(file, statusMap)).join("\n\n\n");
+}
+
+/**
  * Format complete git diff output with color and structure.
  * @param {string} diff - Raw git diff output.
+ * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @returns {string} Formatted, colorized diff.
  */
-export function formatDiffOutput(diff) {
+export function formatDiffOutput(diff, statusMap = null) {
   if (!diff) {
     return diff;
   }
 
-  // Sanitize raw git output before parsing or displaying
-  const sanitized = sanitizeForTerminal(diff);
+  const files = parseDiffFiles(diff);
+  if (!files.length) {
+    return "";
+  }
 
-  const files = sanitized
-    .split(/^diff --git /m)
-    .slice(1)
-    .map((file) => file.replace(/^\r?\n/, "").replace(/\r?\n+$/, ""));
+  const summary = buildSummary(files);
+  const body = renderDiffBody(files, statusMap);
 
-  return files
-    .map(formatFile)
-    .join("\n\n\n") + (files.length ? "\n" : "");
+  return `${summary}\n\n${body}\n`;
+}
+
+/**
+ * Format the diff body without the summary line.
+ * @param {string} diff - Raw git diff output.
+ * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
+ * @returns {string} Formatted body.
+ */
+export function formatDiffBody(diff, statusMap = null) {
+  if (!diff) {
+    return diff;
+  }
+
+  const files = parseDiffFiles(diff);
+  if (!files.length) {
+    return "";
+  }
+
+  return renderDiffBody(files, statusMap);
+}
+
+/**
+ * Build the summary line for a raw git diff (no body).
+ * @param {string} diff - Raw git diff output.
+ * @returns {string} Colorized "N files changed, +X -Y" summary, or empty string.
+ */
+export function formatDiffSummary(diff) {
+  if (!diff) {
+    return "";
+  }
+
+  const files = parseDiffFiles(diff);
+  if (!files.length) {
+    return "";
+  }
+
+  return buildSummary(files);
+}
+
+/**
+ * Build the summary line for the tree view (same shape as the diff summary,
+ * plus the untracked file count when present).
+ * @param {Array<{path: string, additions: number, deletions: number}>} changedFiles
+ * @param {Array<{path: string}>} [untrackedFiles] - Optional untracked files.
+ * @returns {string} "N files changed, +X -Y [· M untracked]", or empty string.
+ */
+export function formatTreeSummary(changedFiles, untrackedFiles) {
+  const files = changedFiles ?? [];
+  const untrackedCount = (untrackedFiles ?? []).length;
+  if (!files.length && !untrackedCount) {
+    return "";
+  }
+
+  let totalAdd = 0;
+  let totalDel = 0;
+  for (const file of files) {
+    totalAdd += file.additions ?? 0;
+    totalDel += file.deletions ?? 0;
+  }
+
+  const parts = [
+    `${files.length} file${files.length === 1 ? "" : "s"} changed, +${totalAdd} -${totalDel}`,
+  ];
+  if (untrackedCount > 0) {
+    parts.push(`${untrackedCount} untracked`);
+  }
+
+  return parts.join(" · ");
 }
 
 /**

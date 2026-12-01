@@ -96,6 +96,42 @@ export function parseNumstatOutput(output) {
     .filter((f) => f !== null);
 }
 
+
+/**
+ * List per-file status for the working tree vs HEAD.
+ * @param {string} target - Target path (relative to cwd).
+ * @param {string} cwd - Working directory.
+ * @returns {Promise<Map<string, string>>} Map of path -> first-letter status
+ *   (M/A/D/R/C/T/...). For renames/copies, the key is the new (b/) path.
+ *   Returns an empty Map on error.
+ */
+export async function listFileStatus(target, cwd) {
+  try {
+    const output = await runGit(
+      ["diff", "--name-status", "-z", "HEAD", "--", target || "."],
+      cwd,
+    );
+    const tokens = output.split("\0").filter(Boolean);
+    const status = new Map();
+    let i = 0;
+    while (i < tokens.length) {
+      const code = tokens[i++];
+      const letter = code.charAt(0);
+      if (letter === "R" || letter === "C") {
+        i++; // old path (unused)
+        const newPath = tokens[i++];
+        if (newPath) status.set(newPath, letter);
+      } else {
+        const path = tokens[i++];
+        if (path) status.set(path, letter);
+      }
+    }
+    return status;
+  } catch {
+    return new Map();
+  }
+}
+
 /**
  * Get the most recent commit message.
  * @param {string} cwd - Working directory.

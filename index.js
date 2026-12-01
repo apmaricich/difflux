@@ -7,7 +7,7 @@
  */
 
 import { parseArgs } from "./src/cli.js";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrackedFiles } from "./src/git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrackedFiles, listFileStatus } from "./src/git.js";
 import { formatDiffOutput, formatTreeOutput, formatHelp } from "./src/format.js";
 import { runWatch } from "./src/watch.js";
 
@@ -43,8 +43,11 @@ async function main() {
       return;
     }
 
-    const diff = await runGit(buildDiffArgs(relativeTarget, contextLines), currentDir);
-    process.stdout.write(formatDiffOutput(diff));
+    const [diff, statusMap] = await Promise.all([
+      runGit(buildDiffArgs(relativeTarget, contextLines), currentDir),
+      listFileStatus(relativeTarget, currentDir),
+    ]);
+    process.stdout.write(formatDiffOutput(diff, statusMap));
   } catch (err) {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);

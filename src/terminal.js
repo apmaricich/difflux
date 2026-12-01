@@ -36,12 +36,48 @@ export function getTerminalDimensions() {
 
 /**
  * Format the top status bar text.
+ * The bar shows `difflux: <commit message>` on the left and the diff
+ * summary (file/total counts) right-aligned, so the two never bleed
+ * together. Plain text keeps the bar compact and lets it be truncated
+ * to maxWidth — the commit message truncates first, the summary wins.
  * @param {string} commitMessage - The most recent commit message.
+ * @param {string} [summary] - Optional diff summary (e.g. "3 files changed, +86 -101").
+ * @param {number} [maxWidth] - Optional max visible width; text is truncated with an ellipsis.
  * @returns {string} Formatted top status bar.
  */
-export function formatTopStatusBar(commitMessage) {
+export function formatTopStatusBar(commitMessage, summary = null, maxWidth = null) {
   const message = commitMessage ? sanitizeForTerminal(commitMessage) : "no commits";
-  return `${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${ANSI.BOLD} difflux: ${message} ${ANSI.RESET}`;
+  const summaryText = summary ? sanitizeForTerminal(summary) : "";
+  const leftBase = `difflux: ${message}`;
+
+  if (!maxWidth) {
+    const content = summaryText ? `${leftBase} · ${summaryText}` : leftBase;
+    return `${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${ANSI.BOLD} ${content} ${ANSI.RESET}`;
+  }
+
+  let left = leftBase;
+  let right = summaryText;
+
+  if (right.length > maxWidth - 1) {
+    // Summary alone is too wide: give it the whole bar and truncate it.
+    // Leave one column for the trailing ellipsis.
+    // eslint-disable-next-line no-magic-numbers
+    right = `${right.slice(0, Math.max(0, maxWidth - 2))}…`;
+    left = "";
+  } else {
+    // Truncate the commit message to leave room for the summary,
+    // keeping at least one gap column between the two.
+    // eslint-disable-next-line no-magic-numbers
+    const leftBudget = Math.max(0, maxWidth - right.length - 2);
+    if (left.length > leftBudget) {
+      left = `${left.slice(0, Math.max(0, leftBudget - 1))}…`;
+    }
+  }
+
+  const gap = Math.max(0, maxWidth - 1 - left.length - right.length);
+  const visible = ` ${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
+
+  return `${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${ANSI.BOLD}${visible}${ANSI.RESET}`;
 }
 
 /**
@@ -49,8 +85,9 @@ export function formatTopStatusBar(commitMessage) {
  * @param {string} content - Content to display.
  * @param {{scrollOffset: number}} state - Scroll state.
  * @param {string} commitMessage - The most recent commit message.
+ * @param {string} [summary] - Optional diff summary shown in the top status bar.
  */
-export function renderWatchFrame(content, state, commitMessage) {
+export function renderWatchFrame(content, state, commitMessage, summary = null) {
   const dims = getTerminalDimensions();
   const lines = content.split("\n");
   const totalLines = lines.length;
@@ -64,8 +101,8 @@ export function renderWatchFrame(content, state, commitMessage) {
   // Build visible frame
   const visibleLines = lines.slice(startLine, startLine + visibleRows);
 
-  // Top status bar
-  const topStatusBar = formatTopStatusBar(commitMessage);
+  // Top status bar (full width, with optional diff summary)
+  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols);
 
   // Bottom status bar
   const atBottom = startLine >= maxOffset;

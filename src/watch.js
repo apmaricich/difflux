@@ -135,10 +135,36 @@ export function createIgnoreFunction(cwd, customPatterns) {
 }
 
 /**
+ * Pure page-jump helpers for watch mode.
+ * Page Up moves one visible page up (toward the top); Page Down moves one
+ * visible page down, clamped to maxScrollOffset.
+ * @param {number} offset - Current scroll offset.
+ * @param {number} pageRows - Visible rows per page (rows - STATUS_BAR_ROWS).
+ * @returns {number} New scroll offset.
+ */
+export function pageUpOffset(offset, pageRows) {
+  return Math.max(0, offset - pageRows);
+}
+
+/**
+ * @param {number} offset - Current scroll offset.
+ * @param {number} maxScrollOffset - Maximum valid offset.
+ * @param {number} pageRows - Visible rows per page (rows - STATUS_BAR_ROWS).
+ * @returns {number} New scroll offset, clamped to [0, maxScrollOffset].
+ */
+export function pageDownOffset(offset, maxScrollOffset, pageRows) {
+  return Math.min(maxScrollOffset, offset + pageRows);
+}
+
+/**
  * Recompute the scroll state for the given content and terminal dimensions.
  * Follows to the new bottom if the user was at the bottom (scrollOffset >= old
  * maxScrollOffset), otherwise preserves position, clamped to [0, maxOffset].
  * Stores the new maxScrollOffset on the passed-in state.
+ *
+ * An initial state (no previous layout — e.g. both offsets are 0) is NOT
+ * treated as "at the bottom": it stays at the top so the view starts at the
+ * first line.
  * @param {{scrollOffset: number, maxScrollOffset: number}} state - Mutable scroll state to update in place.
  * @param {string} content - Content to size the scroll range against.
  * @param {{rows: number, cols: number}} [dims] - Terminal dimensions (defaults to current terminal).
@@ -148,7 +174,8 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
   const visibleRows = dims.rows - STATUS_BAR_ROWS;
   const maxOffset = Math.max(0, lineCount - visibleRows);
 
-  if (state.scrollOffset >= state.maxScrollOffset) {
+  const wasAtBottom = state.maxScrollOffset > 0 && state.scrollOffset >= state.maxScrollOffset;
+  if (wasAtBottom) {
     state.scrollOffset = maxOffset;
   }
   state.scrollOffset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
@@ -283,7 +310,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (key === "\x1b[5~") {
       const dims = getTerminalDimensions();
       const pageRows = dims.rows - STATUS_BAR_ROWS;
-      scrollState.scrollOffset = Math.max(0, scrollState.scrollOffset - pageRows);
+      scrollState.scrollOffset = pageUpOffset(scrollState.scrollOffset, pageRows);
       render();
     }
 
@@ -291,7 +318,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (key === "\x1b[6~") {
       const dims = getTerminalDimensions();
       const pageRows = dims.rows - STATUS_BAR_ROWS;
-      scrollState.scrollOffset = Math.min(scrollState.maxScrollOffset, scrollState.scrollOffset + pageRows);
+      scrollState.scrollOffset = pageDownOffset(scrollState.scrollOffset, scrollState.maxScrollOffset, pageRows);
       render();
     }
 

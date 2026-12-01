@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert";
 import { getTerminalDimensions } from "../src/terminal.js";
-import { normalizeScrollState } from "../src/watch.js";
+import { normalizeScrollState, pageUpOffset, pageDownOffset } from "../src/watch.js";
 
 describe("terminal resize behavior", () => {
   test("detects smaller terminal after SIGWINCH", () => {
@@ -69,6 +69,18 @@ describe("terminal resize behavior", () => {
     assert.strictEqual(preserveState.maxScrollOffset, 2);
   });
 
+  test("initial state starts at the top, not at the bottom", () => {
+    const content = Array(100).fill("line").join("\n");
+    const dims = { rows: 10, cols: 80 }; // maxOffset = 92
+
+    // Fresh watch session: both offsets are 0. This must NOT be treated
+    // as "at the bottom" — the view starts at the first line.
+    const state = { scrollOffset: 0, maxScrollOffset: 0 };
+    normalizeScrollState(state, content, dims);
+    assert.strictEqual(state.scrollOffset, 0, "Initial view starts at the top");
+    assert.strictEqual(state.maxScrollOffset, 92, "Max offset computed from content size");
+  });
+
   test("max offset zero when content fits entirely", () => {
     const content = Array(10).fill("line").join("\n");
     const dims = { rows: 50, cols: 80 }; // visible rows = 48, maxOffset = 0
@@ -77,5 +89,58 @@ describe("terminal resize behavior", () => {
     normalizeScrollState(state, content, dims);
     assert.strictEqual(state.maxScrollOffset, 0, "No scrolling when content fits");
     assert.strictEqual(state.scrollOffset, 0, "Offset clamped to zero");
+  });
+});
+
+describe("page up/down scrolling", () => {
+  test("pageUpOffset jumps one page up and clamps at 0", () => {
+    assert.strictEqual(pageUpOffset(100, 20), 80, "jumps one page up");
+    assert.strictEqual(pageUpOffset(10, 20), 0, "clamps at top");
+    assert.strictEqual(pageUpOffset(0, 20), 0, "stays at top");
+  });
+
+  test("pageDownOffset jumps one page down and clamps at maxScrollOffset", () => {
+    assert.strictEqual(pageDownOffset(0, 200, 20), 20, "jumps one page down");
+    assert.strictEqual(pageDownOffset(190, 200, 20), 200, "clamps at max");
+    assert.strictEqual(pageDownOffset(200, 200, 20), 200, "stays at max");
+  });
+
+  test("page jump preserves semantics after normalizeScrollState", () => {
+    const content = Array(100).fill("line").join("\n");
+    const dims = { rows: 10, cols: 80 }; // visible rows = 8, maxOffset = 92
+    const state = { scrollOffset: 0, maxScrollOffset: 0 };
+    normalizeScrollState(state, content, dims);
+    assert.strictEqual(state.maxScrollOffset, 92);
+
+    state.scrollOffset = pageDownOffset(state.scrollOffset, state.maxScrollOffset, 8);
+    assert.strictEqual(state.scrollOffset, 8, "page down moves one visible page");
+    state.scrollOffset = pageDownOffset(state.scrollOffset, state.maxScrollOffset, 8);
+    assert.strictEqual(state.scrollOffset, 16);
+    state.scrollOffset = pageUpOffset(state.scrollOffset, 8);
+    assert.strictEqual(state.scrollOffset, 8, "page up moves one visible page");
+
+    // Jump to bottom via repeated page-downs; must not exceed max.
+    for (let i = 0; i < 20; i++) {
+      state.scrollOffset = pageDownOffset(state.scrollOffset, state.maxScrollOffset, 8);
+    }
+    assert.strictEqual(state.scrollOffset, 92, "clamps at maxScrollOffset");
+
+    // Jump to top via repeated page-ups; must not go below 0.
+    for (let i = 0; i < 20; i++) {
+      state.scrollOffset = pageUpOffset(state.scrollOffset, 8);
+    }
+    assert.strictEqual(state.scrollOffset, 0, "clamps at top");
+  });
+
+  test("page jump on small content area (content fits) stays at 0", () => {
+    const content = Array(10).fill("line").join("\n");
+    const dims = { rows: 50, cols: 80 }; // visible rows = 48, maxOffset = 0
+    const state = { scrollOffset: 0, maxScrollOffset: 0 };
+    normalizeScrollState(state, content, dims);
+    assert.strictEqual(state.maxScrollOffset, 0);
+    state.scrollOffset = pageDownOffset(state.scrollOffset, state.maxScrollOffset, 48);
+    assert.strictEqual(state.scrollOffset, 0, "content fits: no scrolling");
+    state.scrollOffset = pageUpOffset(state.scrollOffset, 48);
+    assert.strictEqual(state.scrollOffset, 0);
   });
 });

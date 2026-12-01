@@ -195,7 +195,7 @@ describe("difflux", () => {
     const repo = await setupRepo();
     try {
       const result = runCli(["foobar"], repo);
-      assert(result.stderr.includes("Invalid command"), "Should reject invalid command");
+      assert(result.stderr.includes("Target path does not exist"), "Should reject nonexistent target path");
       assert(result.code === 1, "Should exit with code 1");
     } finally {
       rmSync(repo, { recursive: true });

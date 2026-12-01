@@ -1,11 +1,22 @@
 import { Plugin } from "@opencode/plugin/tui";
-import { exec } from "child_process";
+import { execFile } from "child_process";
 import { createSignal } from "solid-js";
+import { existsSync } from "fs";
+import { fileURLToPath } from "url";
 import { parseAnsi } from "./ansi";
+
+// The CLI is resolved in this order:
+// 1. The repository checkout next to this plugin (running from source / built dist).
+// 2. The `difflux` command on PATH (globally installed via `./build.sh --global`).
+// Never hardcode an absolute path to a machine.
+const REPO_INDEX = fileURLToPath(new URL("../../index.js", import.meta.url));
+const LOCAL_CLI = existsSync(REPO_INDEX)
+  ? { command: process.execPath, args: [REPO_INDEX] }
+  : { command: "difflux", args: [] as string[] };
 
 async function getDiffluxTree(dir: string): Promise<string> {
   return new Promise((resolve) => {
-    exec("node /Users/apmaricich/Code/difflux/index.js tree", { cwd: dir }, (error, stdout, stderr) => {
+    execFile(LOCAL_CLI.command, [...LOCAL_CLI.args, "tree"], { cwd: dir }, (error, stdout, stderr) => {
       if (error || stderr) {
         resolve("");
       } else {

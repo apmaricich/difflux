@@ -3,8 +3,9 @@
 > A clear, live view of changes made in a Git repository—especially changes created by AI agents.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![CI](https://img.shields.io/badge/CI-not%20configured-lightgrey)](https://github.com/apmaricich/difflux/actions)
-[![Version](https://img.shields.io/badge/Version-unreleased-lightgrey)](https://www.npmjs.com/package/difflux)
+
+> Difflux is not published to npm and has no CI configured yet. It is installed from this
+> repository and run with Node.js directly.
 
 ## About the Project
 
@@ -18,13 +19,15 @@ The tool was built to make it easier to review what an AI agent is changing in a
 
 - Display a complete diff between `HEAD` and the current working tree.
 - Limit output to a specific file or directory.
-- View changed files as a sorted directory tree with addition and deletion counts.
-- Watch a repository for live changes using filesystem notifications.
-- Periodically refresh output to catch changes made through Git index operations.
+- View changed files as a sorted directory tree with addition and deletion counts, including untracked files labeled "(New)".
+- Watch a repository for live changes using filesystem notifications plus periodic polling.
 - Preserve relative scroll position while reviewing long outputs.
 - Configure the watch refresh interval from 1 to 60,000 milliseconds.
+- Configurable number of context lines per diff (via `--context` or the config file).
+- Exclude files and directories with `.diffluxignore` (gitignore-style patterns).
 - Sanitize terminal control characters from repository content before displaying it.
 - Persistent top status bar showing the most recent commit message in watch mode.
+- An OpenCode TUI plugin that renders the changed-file tree in the sidebar.
 
 ![Live watch mode](./docs/screenshots/live-watch.png)
 
@@ -54,13 +57,15 @@ No environment variables or additional configuration are required.
 
 ### Install the Project
 
-Clone the repository and install its local dependencies:
+Clone the repository and install its local dependencies (and run the linter and test suite):
 
 ```bash
 git clone https://github.com/apmaricich/difflux.git
 cd difflux
-npm install
+./build.sh
 ```
+
+The default build is local-only: it installs dependencies, runs `npm run lint` and `npm test`, and makes no global changes.
 
 ### Run in Development
 
@@ -76,13 +81,17 @@ Difflux compares the current directory with `HEAD`. To inspect a subdirectory, p
 npm start -- src
 ```
 
-For a global installation, run the following from this repository:
+To install the `difflux` command globally (opt-in), run:
 
 ```bash
-npm install -g .
+./build.sh --global
 ```
 
-After installation, the `difflux` command is available in the terminal.
+This runs the same build steps and then `npm install -g .`, placing the `difflux` command on your PATH. Installing globally is only needed to run the CLI from any directory; the local `npm start` / `./build.sh` path is sufficient otherwise.
+
+### Packaging
+
+The package is `private` and not published to npm. Node.js `>=20.19.0` is required (enforced via the `engines` field in `package.json`), and the `files` whitelist in `package.json` ships only `index.js`, `src/`, `plugin-tree/src/`, `plugin-tree/package.json`, and `AGENTS.md`. The package is licensed under MIT (see [LICENSE](LICENSE)).
 
 ## Usage
 
@@ -105,14 +114,14 @@ npm start
 Limit the diff to a file or directory inside the current working directory:
 
 ```bash
-difflux -- src/agents
+difflux src/agents
 ```
 
 A clean path produces no diff output.
 
 ### Show Changed Files as a Tree
 
-Use the `tree` command to display a tree of changed files with their addition and deletion counts:
+Use the `tree` command to display a tree of changed files with their addition and deletion counts. Untracked files appear under an `Untracked:` section labeled "(New)":
 
 ```bash
 difflux tree
@@ -121,7 +130,7 @@ difflux tree
 Or restrict the view to a directory:
 
 ```bash
-difflux tree -- src
+difflux tree src
 ```
 
 ### Watch for Live Changes
@@ -135,7 +144,7 @@ difflux --watch
 Inspect a subdirectory while it changes:
 
 ```bash
-difflux --watch --interval=250
+difflux --watch src
 ```
 
 The default polling interval is `1000` milliseconds. The `--interval` option accepts a finite, positive integer from `1` to `60000`.
@@ -158,7 +167,9 @@ Watch mode displays a persistent top status bar showing the most recent commit m
 
 Terminal controls:
 
-- `j` and `k` — move through long output
+- `j` / `k` — scroll down / up
+- `Page Up` / `Page Down` — scroll up / down by one page
+- `g` / `G` — jump to the top / bottom
 - `r` — refresh while retaining the current relative scroll position
 - `q` — quit the watcher
 - `Ctrl+C` — stop the watcher
@@ -173,7 +184,7 @@ echo "node_modules/" >> .diffluxignore
 echo "*.log" >> .diffluxignore
 ```
 
-The file supports one pattern per line. Lines starting with `#` are comments. Patterns are matched against the full relative path.
+The file supports one pattern per line. Blank lines and lines starting with `#` are ignored. Patterns are gitignore-style and are matched against the file's relative path (e.g. `dist/` matches any file under a `dist/` directory, `*.log` matches any `.log` filename).
 
 By default, Difflux ignores:
 - `node_modules/`
@@ -182,6 +193,27 @@ By default, Difflux ignores:
 - `.cache/`, `.next/`, `.nuxt/`, `.vite/`
 - `__pycache__/`
 - `*.pyc`, `*.log`, `.DS_Store`
+
+### Context Lines
+
+The diff view shows no context lines by default. Use `--context=N` to include `N` lines of context per hunk (`0`–`100`):
+
+```bash
+difflux --context=3
+difflux --context=3 src
+```
+
+### Configuration File
+
+Difflux reads defaults from `~/.config/difflux/config.json`. The only supported setting is `context`:
+
+```json
+{
+  "context": 3
+}
+```
+
+CLI flags override config file values. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
 
 ### Display Help
 
@@ -226,13 +258,20 @@ Add the plugin to your OpenCode server configuration (`~/.config/opencode/openco
 
 Restart OpenCode after installing or configuring the plugin.
 
+Note: the plugin resolves the CLI at runtime — first from the repository checkout
+next to the plugin (when running from source), then from the `difflux` command on
+your `PATH` (installed via `./build.sh --global`). No machine-specific paths are
+hardcoded; it runs against the OpenCode workspace directory.
+
 ## Project Structure
 
 ```text
 difflux/
 ├── AGENTS.md              # Project and development notes
+├── build.sh               # Local build/validate script (--global for opt-in global install)
 ├── index.js               # CLI entry point
-├── package.json           # Package metadata, binary, and scripts
+├── LICENSE                # MIT license
+├── package.json           # Package metadata, binary, files whitelist, and scripts
 ├── package-lock.json      # Reproducible dependency versions
 ├── plugin-tree/           # OpenCode TUI plugin
 │   ├── src/
@@ -240,8 +279,11 @@ difflux/
 │   │   ├── tui.tsx        # Plugin TUI component
 │   │   └── ansi.ts        # ANSI color parser
 │   └── package.json       # Plugin package metadata
+├── docs/
+│   └── screenshots/       # README screenshots
 ├── src/
 │   ├── cli.js             # CLI argument parsing
+│   ├── config.js          # Config file reading and validation
 │   ├── constants.js       # ANSI codes and configuration constants
 │   ├── format.js          # Output formatting and sanitization
 │   ├── git.js             # Git command execution and parsing
@@ -249,6 +291,10 @@ difflux/
 │   └── watch.js           # Live watch mode with filesystem monitoring
 ├── test/
 │   ├── difflux.test.js    # CLI integration tests
+│   ├── diffluxignore.test.js
+│   ├── format.test.js     # Formatting and sanitization tests
+│   ├── git.test.js        # Git parsing tests
+│   ├── resize.test.js     # Terminal resize handling tests
 │   └── terminal.test.js   # Terminal dimension and status bar tests
 └── README.md              # User documentation
 ```
@@ -264,7 +310,7 @@ Contributions are welcome. Please follow these steps:
 5. Start the CLI with `npm start` to verify the change manually.
 6. Open a pull request with a clear summary and relevant test results.
 
-Difflux uses Node.js's built-in `node:test` runner. There are currently no linting, type-checking, build, or code-generation scripts; inspect the package scripts before adding new verification tooling.
+Difflux uses Node.js's built-in `node:test` runner. The `npm test` script runs the full suite; `npm run lint` runs ESLint. `./build.sh` exercises both (and is the local build/validate step). Type-checking, code generation, and CI are not configured yet.
 
 ## License
 

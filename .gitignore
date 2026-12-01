@@ -2,3 +2,6 @@
 *.swp
 node_modules/
 dist/
+dashboard.yaml
+plugin-tree/node_modules/
+plugin-tree/dist/

@@ -8,7 +8,6 @@ import {
   GIT_NO_COLOR,
   GIT_NO_EXT_DIFF,
   GIT_NO_RENAMES,
-  GIT_UNIFIED_0,
   GIT_NUMSTAT,
   GIT_SEPARATOR,
 } from "./constants.js";
@@ -22,9 +21,11 @@ import {
 export function runGit(args, cwd) {
   return new Promise((resolve, reject) => {
     execFile("git", args, { cwd }, (err, stdout, stderr) => {
-      // Exit code 1 from git diff means "no changes" — treat as success
-      if (err && err.code !== 1) {
-        reject(new Error(stderr.trim()));
+      const isDiff = args[0] === "diff";
+      // Exit code 1 from git diff means "no changes" — treat as success.
+      // Any other git command treats a non-zero exit as an error.
+      if (err && !(isDiff && err.code === 1)) {
+        reject(new Error(stderr.trim() || err.message));
       } else {
         resolve(stdout);
       }

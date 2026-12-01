@@ -1,0 +1,205 @@
+import { describe, test } from "node:test";
+import assert from "node:assert";
+import {
+  sanitizeForTerminal,
+  formatDiffOutput,
+  formatTreeOutput,
+} from "../src/format.js";
+
+describe("sanitizeForTerminal", () => {
+  test("preserves plain text unchanged", () => {
+    assert.strictEqual(sanitizeForTerminal("hello world"), "hello world");
+  });
+
+  test("returns falsy input unchanged", () => {
+    assert.strictEqual(sanitizeForTerminal(""), "");
+    assert.strictEqual(sanitizeForTerminal(undefined), undefined);
+    assert.strictEqual(sanitizeForTerminal(null), null);
+  });
+
+  test("strips ANSI color/SGR sequences", () => {
+    assert.strictEqual(sanitizeForTerminal("\x1b[31mred\x1b[0m"), "red");
+    assert.strictEqual(sanitizeForTerminal("\x1b[1;31mbold red\x1b[0m"), "bold red");
+    assert.strictEqual(sanitizeForTerminal("\x1b[48;5;250mgray bg\x1b[0m"), "gray bg");
+  });
+
+  test("strips non-SGR control characters but keeps tabs and newlines", () => {
+    assert.strictEqual(sanitizeForTerminal("a\x00b\x07c\x7fd"), "abcd");
+    assert.strictEqual(sanitizeForTerminal("a\x1bb\x1cc"), "abc");
+    assert.strictEqual(sanitizeForTerminal("a\tb\nc\rd"), "a\tb\nc\rd");
+  });
+
+  test("strips the ESC byte from non-SGR sequences (leaves the remainder)", () => {
+    // The sanitizer removes whole SGR sequences (\x1b[...m) but only strips the
+    // ESC control byte from other CSI sequences, leaving the remainder.
+    const raw = "src/\x1b[2Kevil.js";
+    assert.strictEqual(sanitizeForTerminal(raw), "src/[2Kevil.js");
+    // Inside a repo-controlled path, SGR sequences are removed entirely.
+    assert.strictEqual(sanitizeForTerminal("src/\x1b[31mevil.js"), "src/evil.js");
+  });
+});
+
+describe("formatDiffOutput", () => {
+  test("returns empty input unchanged", () => {
+    assert.strictEqual(formatDiffOutput(""), "");
+    assert.strictEqual(formatDiffOutput(undefined), undefined);
+    assert.strictEqual(formatDiffOutput(null), null);
+  });
+
+  test("renders a simple modified file with added/deleted lines", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -1 +1 @@",
+      "-old line",
+      "+new line",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("./file.txt"), "Should show the file path");
+    assert(out.includes("+new line"), "Should show the added line");
+    assert(out.includes("-old line"), "Should show the deleted line");
+    assert(out.includes("+1"), "Should show addition count");
+    assert(out.includes("-1"), "Should show deletion count");
+  });
+
+  test("uses the b/ path in display for renamed files", () => {
+    const diff = [
+      "diff --git a/old-name.txt b/new-name.txt",
+      "similarity index 90%",
+      "rename from old-name.txt",
+      "rename to new-name.txt",
+      "index 111..222 100644",
+      "--- a/old-name.txt",
+      "+++ b/new-name.txt",
+      "@@ -1 +1 @@",
+      "-old line",
+      "+new line",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("./new-name.txt"), "Display path should use the b/ (new) path");
+    assert(!out.includes("./old-name.txt"), "Display path should not use the a/ (old) path");
+  });
+
+  test("handles a binary file hunk without breaking", () => {
+    const diff = [
+      "diff --git a/img.png b/img.png",
+      "index aaa..bbb 100644",
+      "Binary files a/img.png and b/img.png differ",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("./img.png"), "Should show the binary file path");
+    assert(!out.includes("Binary files"), "Raw 'Binary files' line should not leak into output");
+    assert(!out.includes("differ"), "Raw binary hunk line should not leak into output");
+  });
+
+  test("sanitizes ANSI escapes and control characters from repo content", () => {
+    const diff = [
+      "diff --git a/evil\x1b[38;5;123m.txt b/evil\x1b[38;5;123m.txt",
+      "index 111..222 100644",
+      "--- a/evil\x1b[38;5;123m.txt",
+      "+++ b/evil\x1b[38;5;123m.txt",
+      "@@ -1 +1 @@",
+      "-evil\x1b[38;5;123m line\x07",
+      "+evil line",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(!out.includes("\x1b[38;5;123m"), "Raw injected escape sequence should be stripped");
+    assert(!out.includes("\x07"), "Raw control character should be stripped");
+    assert(out.includes("evil.txt"), "Sanitized path should still be displayed");
+  });
+
+  test("preserves multiple files with hunks joined by blank lines", () => {
+    const diff = [
+      "diff --git a/a.txt b/a.txt",
+      "index 111..222 100644",
+      "--- a/a.txt",
+      "+++ b/a.txt",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+      "",
+      "diff --git a/b.txt b/b.txt",
+      "index 333..444 100644",
+      "--- a/b.txt",
+      "+++ b/b.txt",
+      "@@ -1 +1 @@",
+      "-c",
+      "+d",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    assert(out.includes("./a.txt"), "Should show first file");
+    assert(out.includes("./b.txt"), "Should show second file");
+  });
+});
+
+describe("formatTreeOutput", () => {
+  test("empty tree shows Working tree clean", () => {
+    assert.strictEqual(formatTreeOutput([]), "Working tree clean.");
+    assert.strictEqual(formatTreeOutput([], []), "Working tree clean.");
+    assert.strictEqual(formatTreeOutput([], undefined), "Working tree clean.");
+  });
+
+  test("only untracked files shows Untracked section with no Modified header", () => {
+    const out = formatTreeOutput([], [{ path: "new.txt" }]);
+    assert(out.includes("Untracked:"), "Should show Untracked: section");
+    assert(!out.includes("Modified:"), "Should not show Modified: section");
+    assert(out.includes("new.txt (New)"), "Untracked file should appear with (New) label");
+  });
+
+  test("modified and untracked files render in separate sections", () => {
+    const out = formatTreeOutput(
+      [{ path: "src/main.js", additions: 3, deletions: 1 }],
+      [{ path: "new.txt" }],
+    );
+    assert(out.includes("Modified:"), "Should show Modified: section");
+    assert(out.includes("Untracked:"), "Should show Untracked: section");
+    const modifiedSection = out.split("Untracked:")[0];
+    const untrackedSection = out.split("Untracked:")[1];
+    assert(modifiedSection.includes("main.js"), "Modified file should be in Modified section");
+    assert(modifiedSection.includes("src/"), "Parent directory should be in Modified section");
+    assert(!modifiedSection.includes("new.txt"), "Untracked file should not be in Modified section");
+    assert(untrackedSection.includes("new.txt (New)"), "Untracked file should be in Untracked section");
+  });
+
+  test("nested directories are sorted alphabetically with ├──/└── connectors", () => {
+    const changedFiles = [
+      { path: "b/z.js", additions: 1, deletions: 0 },
+      { path: "a/b.js", additions: 2, deletions: 1 },
+      { path: "a/a.js", additions: 1, deletions: 0 },
+    ];
+    const out = formatTreeOutput(changedFiles);
+    const lines = out.split("\n");
+
+    const indexOf = (needle) => lines.findIndex((l) => l.includes(needle));
+
+    const idxA = indexOf("a/");
+    const idxB = indexOf("b/");
+    const idxAa = indexOf("a.js");
+    const idxAb = indexOf("b.js");
+    const idxBz = indexOf("z.js");
+
+    assert(idxA !== -1, "Should list directory a/");
+    assert(idxB !== -1, "Should list directory b/");
+    assert(idxAa !== -1, "Should list a.js");
+    assert(idxAb !== -1, "Should list b.js");
+    assert(idxBz !== -1, "Should list z.js");
+
+    // Directories sorted alphabetically
+    assert(idxA < idxB, "a/ should come before b/");
+    // Files inside a/ sorted alphabetically
+    assert(idxAa < idxAb, "a.js should come before b.js");
+    // Root connectors: first entry ├──, last entry └──
+    assert(lines[idxA].trim().startsWith("├──"), "First root entry should use ├── connector");
+    assert(lines[idxB].trim().startsWith("└──"), "Last root entry should use └── connector");
+    // z.js is nested under b/, so it is indented
+    assert(lines[idxBz].includes("z.js"), "z.js should be nested under b/");
+    assert(lines[idxBz].startsWith(" "), "Nested file should be indented");
+  });
+});

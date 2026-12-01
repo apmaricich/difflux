@@ -1,7 +1,25 @@
 {
   "name": "difflux",
+  "description": "A clear, live view of changes made in a Git repository—especially changes created by AI agents.",
+  "license": "MIT",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/apmaricich/difflux.git"
+  },
+  "keywords": [
+    "git",
+    "diff",
+    "cli",
+    "terminal",
+    "watch",
+    "code-review",
+    "ai-agents"
+  ],
   "bin": {
     "difflux": "./index.js"
   },
@@ -9,7 +27,7 @@
     "start": "node index.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "node --test test/difflux.test.js test/terminal.test.js test/resize.test.js test/git.test.js test/diffluxignore.test.js"
+    "test": "node --test test/difflux.test.js test/terminal.test.js test/resize.test.js test/git.test.js test/diffluxignore.test.js test/format.test.js"
   },
   "dependencies": {
     "chokidar": "^5.0.0"
@@ -17,5 +35,12 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.13.0"
-  }
+  },
+  "files": [
+    "index.js",
+    "src/",
+    "plugin-tree/src/",
+    "plugin-tree/package.json",
+    "AGENTS.md"
+  ]
 }

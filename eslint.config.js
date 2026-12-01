@@ -1,6 +1,9 @@
 import js from "@eslint/js";
 
 export default [
+  {
+    ignores: ["**/node_modules/", "**/dist/", "**/.opencode/"],
+  },
   js.configs.recommended,
   {
     languageOptions: {

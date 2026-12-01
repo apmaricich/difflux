@@ -3,8 +3,8 @@
  * Handles terminal dimensions, rendering, and key input.
  */
 
-import { execSync } from "node:child_process";
 import { ANSI, TERMINAL, STATUS_BAR_ROWS } from "./constants.js";
+import { sanitizeForTerminal } from "./format.js";
 
 /**
  * Get terminal dimensions, falling back to environment variables and defaults.
@@ -40,7 +40,7 @@ export function getTerminalDimensions() {
  * @returns {string} Formatted top status bar.
  */
 export function formatTopStatusBar(commitMessage) {
-  const message = commitMessage ? commitMessage : "no commits";
+  const message = commitMessage ? sanitizeForTerminal(commitMessage) : "no commits";
   return `${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${ANSI.BOLD} difflux: ${message} ${ANSI.RESET}`;
 }
 
@@ -94,46 +94,29 @@ export function renderWatchFrame(content, state, commitMessage) {
 
 /**
  * Setup raw terminal input mode with proper fallback.
+ * Uses process.stdin.setRawMode when stdin is a TTY.
  * @returns {() => void} Cleanup function to restore terminal.
  */
 export function setupRawInput() {
-  let originalSettings = null;
-  let usingStty = false;
+  let rawModeEnabled = false;
 
   if (process.stdin.isTTY) {
     try {
-      originalSettings = execSync("stty -g 2>/dev/null", { encoding: "utf-8" });
-      execSync("stty raw -echo 2>/dev/null", { encoding: "utf-8" });
-      usingStty = true;
-    } catch {
-      try {
-        process.stdin.setRawMode(true);
-      } catch {
-        // Ignore if setRawMode also fails
-      }
-    }
-  } else {
-    try {
       process.stdin.setRawMode(true);
+      rawModeEnabled = true;
     } catch {
-      // Ignore if setRawMode fails
+      rawModeEnabled = false;
     }
   }
 
   process.stdin.resume();
 
   return () => {
-    if (usingStty && originalSettings) {
-      try {
-        execSync(`stty ${originalSettings}`, { encoding: "utf-8" });
-      } catch {
-        // Ignore restore errors
-      }
-    } else {
+    if (rawModeEnabled) {
       try {
         process.stdin.setRawMode(false);
       } catch {
-        // Ignore if setRawMode fails
+        // Ignore restore errors
       }
     }
     process.stdin.pause();

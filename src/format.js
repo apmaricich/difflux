@@ -160,7 +160,10 @@ export function formatDiffOutput(diff) {
     return diff;
   }
 
-  const files = diff
+  // Sanitize raw git output before parsing or displaying
+  const sanitized = sanitizeForTerminal(diff);
+
+  const files = sanitized
     .split(/^diff --git /m)
     .slice(1)
     .map((file) => file.replace(/^\r?\n/, "").replace(/\r?\n+$/, ""));
@@ -179,7 +182,8 @@ function buildTree(changedFiles) {
   const root = new Map();
 
   for (const file of changedFiles) {
-    const segments = file.path.split("/");
+    // Sanitize repo-controlled paths before display
+    const segments = sanitizeForTerminal(file.path).split("/");
     const name = segments.pop();
     let directory = root;
 

@@ -80,6 +80,102 @@ export function formatTopStatusBar(commitMessage, summary = null, maxWidth = nul
   return `${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${ANSI.BOLD}${visible}${ANSI.RESET}`;
 }
 
+
+/**
+ * Visible width of a line, ignoring ANSI escape sequences. Counts one column
+ * per character (matching how the rest of the codebase measures width).
+ * @param {string} line - Line that may contain ANSI SGR sequences.
+ * @returns {number} Visible width in columns.
+ */
+function lineVisibleWidth(line) {
+  if (!line) return 0;
+  let width = 0;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    const seq = line.slice(i).match(/^\x1b\[[0-9;]*m/);
+    if (ch === "\x1b" && seq) {
+      i += seq[0].length;
+      continue;
+    }
+    width += 1;
+    i += 1;
+  }
+  return width;
+}
+
+/**
+ * Maximum horizontal offset for a set of content lines: the widest line's
+ * overflow past the terminal width (0 when every line fits). Used to clamp
+ * the horizontal pan so the view can always reach the tail of the widest
+ * line in the content.
+ * @param {string[]} lines - Content lines.
+ * @param {number} cols - Terminal width in columns.
+ * @returns {number} Maximum valid horizontal offset (columns).
+ */
+export function maxHorizontalOffset(lines, cols) {
+  let max = 0;
+  for (const line of lines) {
+    const width = lineVisibleWidth(line);
+    if (width > cols) {
+      max = Math.max(max, width - cols);
+    }
+  }
+  return max;
+}
+
+/**
+ * Truncate a line to a maximum visible width, carrying ANSI escape sequences
+ * verbatim. Content lines are written to the terminal as-is, so an overlong
+ * line would wrap onto extra rows and overflow the content region (pushing
+ * the first lines of content off-screen). When startOffset is given, the
+ * line is also cut off the left edge: the first startOffset visible
+ * characters are dropped, and escape sequences seen before the cut are
+ * carried verbatim so the terminal reconstructs the right SGR state for
+ * the visible portion. Any open SGR state is closed with a reset so the
+ * next line does not inherit it.
+ * @param {string} line - Line to truncate (may contain ANSI SGR sequences).
+ * @param {number} cols - Maximum visible width in columns.
+ * @param {number} [startOffset] - Visible columns to skip from the left.
+ * @returns {string} Truncated line.
+ */
+export function truncateLineToWidth(line, cols, startOffset = 0) {
+  if (!line) return line;
+  const parts = [];
+  let width = 0;
+  let col = 0;
+  let truncated = false;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    // Carry ANSI SGR escape sequences verbatim; track them without counting
+    const seq = line.slice(i).match(/^\x1b\[[0-9;]*m/);
+    if (ch === "\x1b" && seq) {
+      parts.push(seq[0]);
+      i += seq[0].length;
+      continue;
+    }
+    if (col < startOffset) {
+      truncated = true;
+      col += 1;
+      i += 1;
+      continue;
+    }
+    if (width >= cols) {
+      truncated = true;
+      break;
+    }
+    parts.push(ch);
+    width += 1;
+    col += 1;
+    i += 1;
+  }
+  if (truncated) {
+    parts.push(ANSI.RESET);
+  }
+  return parts.join("");
+}
+
 /**
  * Render a watch mode frame with scroll anchoring and status bars.
  * @param {string} content - Content to display.
@@ -94,21 +190,36 @@ export function renderWatchFrame(content, state, commitMessage, summary = null) 
   // Reserve 1 row for top status bar, 1 row for bottom status bar
   const visibleRows = dims.rows - STATUS_BAR_ROWS;
 
-  // Clamp scroll offset to valid range
+  // Clamp vertical scroll offset to valid range
   const maxOffset = Math.max(0, totalLines - visibleRows);
   const startLine = Math.min(Math.max(0, state.scrollOffset), maxOffset);
 
   // Build visible frame
   const visibleLines = lines.slice(startLine, startLine + visibleRows);
 
+  // Clamp horizontal scroll offset to the widest line in the visible window
+  const maxHOffset = maxHorizontalOffset(visibleLines, dims.cols);
+  const hScrollOffset = Math.min(Math.max(0, state.hScrollOffset ?? 0), maxHOffset);
+  state.hScrollOffset = hScrollOffset;
+  state.maxHOffset = maxHOffset;
+
   // Top status bar (full width, with optional diff summary)
   const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols);
 
-  // Bottom status bar
+  // Bottom status bar (truncated to terminal width so it never wraps)
   const atBottom = startLine >= maxOffset;
-  const bottomStatusBar = !atBottom
-    ? `${ANSI.BOLD}${ANSI.UNDERLINE}New changes available — press r to refresh${ANSI.RESET}`
-    : `${ANSI.DIM}Watching... (q to quit)${ANSI.RESET}`;
+  const baseBottomText = !atBottom
+    ? "New changes available — press r to refresh"
+    : "Watching... (q to quit)";
+  // Horizontal position indicator, kept at the left edge so it survives
+  // truncation on narrow terminals
+  const bottomText = maxHOffset > 0
+    ? `H ${hScrollOffset}/${maxHOffset} · ${baseBottomText}`
+    : baseBottomText;
+  const bottomStatusBar = truncateLineToWidth(
+    `${!atBottom ? `${ANSI.BOLD}${ANSI.UNDERLINE}` : ANSI.DIM}${bottomText}${ANSI.RESET}`,
+    dims.cols,
+  );
 
   // Set scroll region to content area (rows 2 to dims.rows-1)
   process.stdout.write(`\x1b[2;${dims.rows - 1}r`);
@@ -119,7 +230,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null) 
 
   // Move cursor to content area (row 2)
   process.stdout.write("\x1b[2;1H");
-  process.stdout.write(visibleLines.join("\n"));
+  process.stdout.write(visibleLines.map((line) => truncateLineToWidth(line, dims.cols, hScrollOffset)).join("\n"));
 
   // Position cursor at bottom status bar (last line)
   process.stdout.write(`\x1b[${dims.rows};1H`);

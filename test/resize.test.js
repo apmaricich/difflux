@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert";
 import { getTerminalDimensions } from "../src/terminal.js";
-import { normalizeScrollState, pageUpOffset, pageDownOffset } from "../src/watch.js";
+import { normalizeScrollState, pageUpOffset, pageDownOffset, findFileHeaderOffsets, nextFileOffset, prevFileOffset } from "../src/watch.js";
 
 describe("terminal resize behavior", () => {
   test("detects smaller terminal after SIGWINCH", () => {
@@ -142,5 +142,100 @@ describe("page up/down scrolling", () => {
     assert.strictEqual(state.scrollOffset, 0, "content fits: no scrolling");
     state.scrollOffset = pageUpOffset(state.scrollOffset, 48);
     assert.strictEqual(state.scrollOffset, 0);
+  });
+});
+
+describe("file header offset helpers", () => {
+  const BOLD = "\x1b[1m";
+  const RESET = "\x1b[0m";
+
+  function headerLine(path, counts) {
+    return `${BOLD}● ${path}${RESET} ${counts}`;
+  }
+
+  test("findFileHeaderOffsets detects ANSI-embedded headers", () => {
+    const lines = [
+      headerLine("./a.js", "(+1, -0)"),
+      "line one",
+      "line two",
+      headerLine("./b.js", "(+2, -1)"),
+      "line three",
+    ];
+    assert.deepStrictEqual(findFileHeaderOffsets(lines), [0, 3]);
+  });
+
+  test("findFileHeaderOffsets ignores lines that merely mention ●", () => {
+    const lines = ["prefix ● not a header", "● real header but no ANSI"];
+    // trimmed content must start with "● "
+    assert.deepStrictEqual(findFileHeaderOffsets(lines), [1]);
+  });
+
+  test("nextFileOffset lands one line above the next header", () => {
+    assert.strictEqual(nextFileOffset([0, 5, 10], 0), 4, "one line above the header at 5");
+    assert.strictEqual(nextFileOffset([0, 5, 10], 5), 9, "one line above the header at 10");
+    assert.strictEqual(nextFileOffset([0, 5, 10], 10), undefined, "no header below last file");
+    assert.strictEqual(nextFileOffset([0, 5, 10], 7), 9, "one line above the next header from mid-file");
+  });
+
+  test("prevFileOffset lands one line above the previous header", () => {
+    assert.strictEqual(prevFileOffset([0, 5, 10], 10), 4, "one line above the header at 5");
+    assert.strictEqual(prevFileOffset([0, 5, 10], 5), 0, "one line above the header at 0 (clamped)");
+    assert.strictEqual(prevFileOffset([0, 5, 10], 0), undefined, "no header above top");
+    assert.strictEqual(prevFileOffset([0, 5, 10], 7), 4, "one line above the header at 5");
+  });
+
+  test("J from top/middle/last file jumps/no-ops correctly", () => {
+    const headers = [0, 5, 10];
+    // from top (at first file header): jumps one line above the next header
+    assert.strictEqual(nextFileOffset(headers, 0), 4, "J from top jumps to next file");
+    // from middle position
+    assert.strictEqual(nextFileOffset(headers, 7), 9, "J from middle jumps to next file");
+    // at last file: no-op (undefined)
+    assert.strictEqual(nextFileOffset(headers, 10), undefined, "J at last file is a no-op");
+  });
+
+  test("K from middle/top", () => {
+    const headers = [0, 5, 10];
+    assert.strictEqual(prevFileOffset(headers, 7), 4, "K from middle jumps to previous file");
+    assert.strictEqual(prevFileOffset(headers, 4), 0, "K from top region jumps to first file");
+    assert.strictEqual(prevFileOffset(headers, 0), undefined, "K at top maps to 0 via caller");
+  });
+
+  test("empty content (no headers) yields no offsets", () => {
+    assert.deepStrictEqual(findFileHeaderOffsets([]), []);
+    assert.deepStrictEqual(findFileHeaderOffsets(["plain line", "another"]), []);
+    assert.strictEqual(nextFileOffset([], 0), undefined);
+    assert.strictEqual(prevFileOffset([], 0), undefined);
+  });
+});
+
+describe("horizontal pan state", () => {
+  const content = Array.from({ length: 20 }, (_, i) =>
+    i === 5 ? "wide line " + "x".repeat(80) : `line ${i}`,
+  ).join("\n");
+
+  test("normalizes hScrollOffset to the widest line's overflow", () => {
+    const dims = { rows: 10, cols: 50 };
+    const state = { scrollOffset: 0, maxScrollOffset: 0, hScrollOffset: 100, maxHOffset: 0 };
+    normalizeScrollState(state, content, dims);
+    assert.strictEqual(state.maxHOffset, 40, "widest line (90 cols) overflows 50-col terminal by 40");
+    assert.strictEqual(state.hScrollOffset, 40, "offset clamped to the widest line's overflow");
+  });
+
+  test("keeps a valid horizontal offset across normalization", () => {
+    const dims = { rows: 10, cols: 50 };
+    const state = { scrollOffset: 0, maxScrollOffset: 0, hScrollOffset: 10, maxHOffset: 40 };
+    normalizeScrollState(state, content, dims);
+    assert.strictEqual(state.hScrollOffset, 10, "offset within range is preserved");
+    assert.strictEqual(state.maxHOffset, 40);
+  });
+
+  test("hScrollOffset stays at 0 when content fits", () => {
+    const dims = { rows: 10, cols: 50 };
+    const shortContent = "a\nb\nc";
+    const state = { scrollOffset: 0, maxScrollOffset: 0, hScrollOffset: 5, maxHOffset: 5 };
+    normalizeScrollState(state, shortContent, dims);
+    assert.strictEqual(state.maxHOffset, 0);
+    assert.strictEqual(state.hScrollOffset, 0);
   });
 });

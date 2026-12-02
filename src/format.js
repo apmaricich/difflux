@@ -465,8 +465,14 @@ Keyboard shortcuts (watch mode):
   j         Scroll down
   g         Jump to top
   G         Jump to bottom
+  Shift+J   Jump to next file header (diff view)
+  Shift+K   Jump to previous file header (diff view)
   Page Up   Scroll up one page
   Page Down Scroll down one page
+  h / Left   Pan left (show earlier columns)
+  l / Right  Pan right (show later columns)
+  Shift+H   Jump to far left of content
+  Shift+L   Jump to far right of content
 
 Examples:
   difflux

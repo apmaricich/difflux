@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { getTerminalDimensions, formatTopStatusBar } from "../src/terminal.js";
+import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, maxHorizontalOffset } from "../src/terminal.js";
 
 describe("getTerminalDimensions", () => {
   let originalLines;
@@ -181,5 +181,90 @@ describe("formatTopStatusBar", () => {
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
       assert.strictEqual(plain.length, 60, "Bar should fill the terminal width");
     });
+  });
+});
+
+describe("truncateLineToWidth", () => {
+  test("returns lines that fit without change", () => {
+    assert.strictEqual(truncateLineToWidth("hello", 10), "hello");
+  });
+
+  test("truncates long lines to the given width", () => {
+    assert.strictEqual(truncateLineToWidth("0123456789", 5), "01234\x1b[0m");
+  });
+
+  test("leaves short lines with ANSI codes untouched", () => {
+    const line = "\x1b[32mgreen text\x1b[0m";
+    assert.strictEqual(truncateLineToWidth(line, 50), line);
+  });
+
+  test("carries ANSI sequences verbatim and does not count them toward the width", () => {
+    // 4 visible chars in a 10-wide line: no truncation
+    assert.strictEqual(
+      truncateLineToWidth("\x1b[1m\x1b[32mab\x1b[0mcdef", 10),
+      "\x1b[1m\x1b[32mab\x1b[0mcdef",
+    );
+  });
+
+  test("closes any open SGR state when truncating", () => {
+    // Line is "aaaa" in bold green, width 2: cut after "aa", must reset
+    const out = truncateLineToWidth("\x1b[1m\x1b[32maaaa\x1b[0m", 2);
+    assert.strictEqual(out, "\x1b[1m\x1b[32maa\x1b[0m");
+  });
+
+  test("handles empty and null lines", () => {
+    assert.strictEqual(truncateLineToWidth("", 10), "");
+    assert.strictEqual(truncateLineToWidth(null, 10), null);
+  });
+
+  test("does not reset a line that exactly fills the width", () => {
+    const line = "12345";
+    assert.strictEqual(truncateLineToWidth(line, 5), line);
+  });
+});
+
+describe("truncateLineToWidth with a start offset", () => {
+  test("drops the left part of the line", () => {
+    assert.strictEqual(truncateLineToWidth("hello world", 5, 6), "world\x1b[0m");
+  });
+
+  test("truncates the right edge of the remaining visible window", () => {
+    assert.strictEqual(truncateLineToWidth("0123456789", 3, 4), "456\x1b[0m");
+  });
+
+  test("returns just a reset when the line is fully cut off the left", () => {
+    assert.strictEqual(truncateLineToWidth("hello", 5, 10), "\x1b[0m");
+  });
+
+  test("carries ANSI sequences verbatim and closes them when cut", () => {
+    // Cut at column 6 (keeps "world"), width 3 (keeps "wor"): the green
+    // SGR is carried before the visible text and the cut appends a reset.
+    const out = truncateLineToWidth("\x1b[32mhello world\x1b[0m", 3, 6);
+    assert.strictEqual(out, "\x1b[32mwor\x1b[0m");
+  });
+
+  test("keeps a line that fits in the window, resetting state like any cut line", () => {
+    // The left cut drops "hel"; the remaining text fits, but the line was
+    // still windowed so the open state is closed for the next line.
+    assert.strictEqual(truncateLineToWidth("hello world", 20, 3), "lo world\x1b[0m");
+  });
+});
+
+describe("maxHorizontalOffset", () => {
+  test("returns zero when every line fits", () => {
+    assert.strictEqual(maxHorizontalOffset(["a", "bb", "ccc"], 10), 0);
+  });
+
+  test("returns the widest line's overflow past the terminal width", () => {
+    assert.strictEqual(maxHorizontalOffset(["short", "x".repeat(15), "also short"], 10), 5);
+  });
+
+  test("ignores ANSI sequences when measuring width", () => {
+    const line = "\x1b[1m\x1b[32maaaa\x1b[0m";
+    assert.strictEqual(maxHorizontalOffset([line], 3), 1);
+  });
+
+  test("returns zero for empty content", () => {
+    assert.strictEqual(maxHorizontalOffset([], 80), 0);
   });
 });

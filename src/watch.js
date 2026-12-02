@@ -7,8 +7,8 @@ import fs from "fs";
 import path from "path";
 import chokidar from "chokidar";
 import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, listUntrackedFiles, listFileStatus } from "./git.js";
-import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary } from "./format.js";
-import { renderWatchFrame, setupRawInput, getTerminalDimensions } from "./terminal.js";
+import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
+import { renderWatchFrame, setupRawInput, getTerminalDimensions, maxHorizontalOffset } from "./terminal.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 
 /**
@@ -156,21 +156,76 @@ export function pageDownOffset(offset, maxScrollOffset, pageRows) {
   return Math.min(maxScrollOffset, offset + pageRows);
 }
 
+
+/**
+ * Find content-line indices whose ANSI-stripped, trimmed content starts with
+ * "● " (a per-file header line in the diff view).
+ * @param {string[]} lines - Content lines.
+ * @returns {number[]} Indices of file header lines.
+ */
+export function findFileHeaderOffsets(lines) {
+  const offsets = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (sanitizeForTerminal(lines[i]).trim().startsWith("● ")) {
+      offsets.push(i);
+    }
+  }
+  return offsets;
+}
+
+/**
+ * Offset to scroll to for the next file header. Returns the line one above
+ * the smallest header strictly greater than currentOffset, so the header
+ * renders below the static status bar instead of flush against it
+ * (clamped to 0); undefined when there is no such header.
+ * @param {number[]} headerOffsets - Sorted header offsets.
+ * @param {number} currentOffset - Current top-line offset.
+ * @returns {number|undefined}
+ */
+export function nextFileOffset(headerOffsets, currentOffset) {
+  for (const offset of headerOffsets) {
+    if (offset > currentOffset) {
+      return Math.max(0, offset - 1);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Offset to scroll to for the previous file header. Returns the line one
+ * above the largest header strictly less than currentOffset (clamped to 0);
+ * undefined (caller maps it to 0) when there is no such header.
+ * @param {number[]} headerOffsets - Sorted header offsets.
+ * @param {number} currentOffset - Current top-line offset.
+ * @returns {number|undefined}
+ */
+export function prevFileOffset(headerOffsets, currentOffset) {
+  let best;
+  for (const offset of headerOffsets) {
+    if (offset < currentOffset) best = offset;
+  }
+  if (best === undefined) return undefined;
+  return Math.max(0, best - 1);
+}
+
 /**
  * Recompute the scroll state for the given content and terminal dimensions.
  * Follows to the new bottom if the user was at the bottom (scrollOffset >= old
  * maxScrollOffset), otherwise preserves position, clamped to [0, maxOffset].
- * Stores the new maxScrollOffset on the passed-in state.
+ * Stores the new maxScrollOffset on the passed-in state. Horizontal pan (if
+ * present) is clamped to the widest line in the visible window and stored as
+ * maxHOffset.
  *
  * An initial state (no previous layout — e.g. both offsets are 0) is NOT
  * treated as "at the bottom": it stays at the top so the view starts at the
  * first line.
- * @param {{scrollOffset: number, maxScrollOffset: number}} state - Mutable scroll state to update in place.
+ * @param {{scrollOffset: number, maxScrollOffset: number, hScrollOffset?: number, maxHOffset?: number}} state - Mutable scroll state to update in place.
  * @param {string} content - Content to size the scroll range against.
  * @param {{rows: number, cols: number}} [dims] - Terminal dimensions (defaults to current terminal).
  */
 export function normalizeScrollState(state, content, dims = getTerminalDimensions()) {
-  const lineCount = content.split("\n").length;
+  const lines = content.split("\n");
+  const lineCount = lines.length;
   const visibleRows = dims.rows - STATUS_BAR_ROWS;
   const maxOffset = Math.max(0, lineCount - visibleRows);
 
@@ -180,6 +235,14 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
   }
   state.scrollOffset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
   state.maxScrollOffset = maxOffset;
+
+  // Clamp horizontal pan to the widest line in the visible window: short
+  // regions stay fully visible, and each row of the view always shows its line
+  const startLine = Math.min(state.scrollOffset, maxOffset);
+  const visibleLines = lines.slice(startLine, startLine + visibleRows);
+  const maxHOffset = maxHorizontalOffset(visibleLines, dims.cols);
+  state.hScrollOffset = Math.min(Math.max(0, state.hScrollOffset ?? 0), maxHOffset);
+  state.maxHOffset = maxHOffset;
 }
 
 /**
@@ -221,6 +284,8 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   const scrollState = {
     scrollOffset: 0,
     maxScrollOffset: 0,
+    hScrollOffset: 0,
+    maxHOffset: 0,
   };
 
   // Thin wrapper preserving the local name/shape used below.
@@ -357,6 +422,26 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       render();
     }
 
+    // Shift+J: jump to next file header (diff view)
+    if (key === "J" || key === "\x1b[74;2u") {
+      const lines = prevContent ? prevContent.split("\n") : [];
+      const offsets = findFileHeaderOffsets(lines);
+      const next = nextFileOffset(offsets, scrollState.scrollOffset);
+      if (next !== undefined) {
+        scrollState.scrollOffset = next;
+        render();
+      }
+    }
+
+    // Shift+K: jump to previous file header (diff view)
+    if (key === "K" || key === "\x1b[75;2u") {
+      const lines = prevContent ? prevContent.split("\n") : [];
+      const offsets = findFileHeaderOffsets(lines);
+      const prev = prevFileOffset(offsets, scrollState.scrollOffset);
+      scrollState.scrollOffset = prev ?? 0;
+      render();
+    }
+
     // g: jump to top
     if (key === "g") {
       scrollState.scrollOffset = 0;
@@ -366,6 +451,35 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // G: jump to bottom
     if (key === "G") {
       scrollState.scrollOffset = scrollState.maxScrollOffset;
+      render();
+    }
+
+    // Left arrow / h: show earlier columns (pan toward the far left)
+    if (key === "\x1b[D" || key === "h") {
+      if (scrollState.hScrollOffset > 0) {
+        scrollState.hScrollOffset--;
+      }
+      render();
+    }
+
+    // Right arrow / l: show later columns (pan toward the far right)
+    if (key === "\x1b[C" || key === "l") {
+      scrollState.hScrollOffset = Math.min(
+        scrollState.hScrollOffset + 1,
+        scrollState.maxHOffset,
+      );
+      render();
+    }
+
+    // Shift+H: jump to the far left of the content (horizontal offset 0)
+    if (key === "H" || key === "\x1b[72;2u") {
+      scrollState.hScrollOffset = 0;
+      render();
+    }
+
+    // Shift+L: jump to the far right of the content (max horizontal offset)
+    if (key === "L" || key === "\x1b[76;2u") {
+      scrollState.hScrollOffset = scrollState.maxHOffset;
       render();
     }
   });

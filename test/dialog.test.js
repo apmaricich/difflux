@@ -1,0 +1,96 @@
+import { describe, test } from "node:test";
+import assert from "node:assert";
+import { formatCommitDialog } from "../src/terminal.js";
+
+const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
+
+function visible(line) {
+  return line.replace(ANSI_PATTERN, "");
+}
+
+describe("formatCommitDialog", () => {
+  test("centers the box for an 80x24 terminal", () => {
+    const dialog = formatCommitDialog({ message: "hello", cols: 80, rows: 24 });
+    const width = Math.min(64, Math.max(20, 80 - 4));
+    assert.strictEqual(dialog.width, width);
+    assert.strictEqual(dialog.height, 7);
+    assert.strictEqual(dialog.lines, 7);
+    assert.strictEqual(dialog.left, Math.floor((80 - width) / 2));
+    assert.strictEqual(dialog.top, Math.floor((24 - 7) / 2));
+    assert.strictEqual(dialog.rawLines.length, 7);
+  });
+
+  test("every rendered line fits the terminal width (80x24 and 30x10)", () => {
+    for (const [cols, rows] of [[80, 24], [30, 10]]) {
+      const dialog = formatCommitDialog({ message: "a relatively long commit message that may need to truncate", cols, rows });
+      for (const line of dialog.rawLines) {
+        assert.ok(visible(line).length <= dialog.width, `line width ${visible(line).length} exceeds box width ${dialog.width}`);
+        assert.ok(visible(line).length <= cols, `line width ${visible(line).length} exceeds terminal width ${cols}`);
+      }
+    }
+  });
+
+  test("sanitizes the message: ANSI escapes and control characters are stripped", () => {
+    const dialog = formatCommitDialog({ message: "hello\x1b[31mworld\x07", cols: 80, rows: 24 });
+    const joined = dialog.rawLines.join("\n");
+    assert.ok(joined.includes("hello"), "message prefix survives");
+    assert.ok(joined.includes("world"), "message tail survives");
+    assert.ok(!joined.includes("\x1b[31m"), "message's red escape is stripped (no error row rendered)");
+    assert.ok(!joined.includes("\x07"), "control characters are stripped");
+  });
+
+  test("a long message is truncated with an ellipsis", () => {
+    const dialog = formatCommitDialog({ message: "a".repeat(200), cols: 80, rows: 24 });
+    const inputRow = visible(dialog.rawLines[2]);
+    assert.ok(inputRow.includes("…"), "input row contains an ellipsis");
+    assert.ok(inputRow.length <= 64, `input row within box width: ${inputRow.length}`);
+  });
+
+  test("error row renders a red error line when provided, blank otherwise", () => {
+    const withError = formatCommitDialog({ message: "x", error: "boom", cols: 80, rows: 24 });
+    const errorLine = visible(withError.rawLines[4]);
+    assert.ok(withError.rawLines.join("\n").includes("\x1b[31m"), "ANSI.RED present");
+    assert.ok(errorLine.includes("Error: boom"), `error line contains the message: ${errorLine}`);
+
+    const withoutError = formatCommitDialog({ message: "x", cols: 80, rows: 24 });
+    assert.ok(!withoutError.rawLines.join("\n").includes("\x1b[31m"), "no red escapes without an error");
+    assert.strictEqual(visible(withoutError.rawLines[4]).replace(/[| ]/g, ""), "", "error row is blank without an error");
+  });
+
+  test("committing state shows a committing hint and no block cursor", () => {
+    const dialog = formatCommitDialog({ message: "wip", committing: true, cols: 80, rows: 24 });
+    const hintLine = visible(dialog.rawLines[5]);
+    assert.ok(hintLine.includes("Committing"), `hint line contains Committing: ${hintLine}`);
+    assert.ok(!dialog.rawLines.join("\n").includes("█"), "no active block cursor while committing");
+  });
+
+  test("message with newlines is collapsed to a single line", () => {
+    const dialog = formatCommitDialog({ message: "line1\nline2\r\nline3", cols: 80, rows: 24 });
+    for (const line of dialog.rawLines) {
+      assert.ok(!line.includes("\n"), "no raw newline in any rendered line");
+      assert.ok(!line.includes("\r"), "no raw carriage return in any rendered line");
+    }
+    const joined = visible(dialog.rawLines.join("\n"));
+    assert.ok(joined.includes("line1 line2 line3"), `collapsed message: ${joined}`);
+  });
+
+  test("input row shows a block cursor when not committing", () => {
+    const dialog = formatCommitDialog({ message: "hello", cols: 80, rows: 24 });
+    assert.ok(dialog.rawLines[2].includes("█"), "block cursor at end of input row");
+  });
+
+  test("tiny terminal (20x8): box stays fully on screen", () => {
+    const dialog = formatCommitDialog({ message: "tiny", cols: 20, rows: 8 });
+    assert.ok(dialog.top >= 1, `top >= 1: ${dialog.top}`);
+    assert.ok(dialog.top + dialog.height <= 8, `top + height <= rows: ${dialog.top} + ${dialog.height}`);
+    assert.ok(dialog.left >= 0, `left >= 0: ${dialog.left}`);
+    assert.ok(dialog.left + dialog.width <= 20, `left + width <= cols: ${dialog.left} + ${dialog.width}`);
+  });
+
+  test("box geometry: width is capped at 64 and at least 10, lines count matches height", () => {
+    const dialog = formatCommitDialog({ message: "x", cols: 80, rows: 24 });
+    assert.ok(dialog.width <= 64, "width capped at 64");
+    assert.ok(dialog.width >= 10, "width at least 10");
+    assert.strictEqual(dialog.lines, dialog.height);
+  });
+});

@@ -2,792 +2,852 @@
   "tasks" : [
     {
       "updatedDate" : 1793391159.9788229,
+      "completedDate" : 1793393680.342051,
+      "id" : 2,
+      "completed" : true,
       "tags" : [
         "#bug"
       ],
-      "completed" : true,
-      "id" : 2,
-      "completedDate" : 1793393680.342051,
+      "description" : "files in .gitattributes are showing a diff of NNaN when marked for exclusion in a diff. i want any files excluded from the diff to not be shown in either the difflux or difflux ls commands.",
       "title" : "NaN showing for files excluded from diff",
-      "createdDate" : 1793391159.9760451,
-      "description" : "files in .gitattributes are showing a diff of NNaN when marked for exclusion in a diff. i want any files excluded from the diff to not be shown in either the difflux or difflux ls commands."
+      "createdDate" : 1793391159.9760451
     },
     {
+      "tags" : [
+        "#feature"
+      ],
       "description" : "i dont like the name of the ls command. please change the difflux ls command to difflux tree. it is more descriptive that way.",
       "completed" : true,
-      "tags" : [
-        "#feature"
-      ],
       "createdDate" : 1793635611.2516079,
-      "updatedDate" : 1793635611.2534299,
       "title" : "update ls to tree",
       "completedDate" : 1793713203.0147109,
-      "id" : 3
+      "id" : 3,
+      "updatedDate" : 1793635611.2534299
     },
     {
-      "description" : "Root cause: Chokidar v5's ignored option with glob patterns doesn't work because anymatch's ** doesn't traverse dot-prefixed path segments.\n\nSolution: Replace glob-based ignored patterns with a function-based approach. The function checks each path against both custom patterns (from .diffluxignore) and default patterns (node_modules, .git, dist, build, tmp, coverage, .cache, .next, .nuxt, .vite, __pycache__, .pyc, .log, .DS_Store).\n\nTested on ~\/Code\/task with 49,000+ files (including plugin\/node_modules with 42,000+ files) - works correctly.",
+      "updatedDate" : 1793646297.0084281,
       "createdDate" : 1793635764.0604291,
+      "title" : "difflux ls --watch: too many open files (EMFILE)",
+      "id" : 4,
       "tags" : [
         "#bug"
       ],
-      "completed" : true,
       "completedDate" : 1793646691.9312401,
-      "updatedDate" : 1793646297.0084281,
-      "title" : "difflux ls --watch: too many open files (EMFILE)",
-      "id" : 4
+      "completed" : true,
+      "description" : "Root cause: Chokidar v5's ignored option with glob patterns doesn't work because anymatch's ** doesn't traverse dot-prefixed path segments.\n\nSolution: Replace glob-based ignored patterns with a function-based approach. The function checks each path against both custom patterns (from .diffluxignore) and default patterns (node_modules, .git, dist, build, tmp, coverage, .cache, .next, .nuxt, .vite, __pycache__, .pyc, .log, .DS_Store).\n\nTested on ~\/Code\/task with 49,000+ files (including plugin\/node_modules with 42,000+ files) - works correctly."
     },
     {
-      "description" : "when in --watch mode, g should be used to jump to the top and G should be used to jump to the last line.",
+      "id" : 5,
       "title" : "add g and G support",
-      "completed" : true,
-      "completedDate" : 1793712909.3365979,
       "createdDate" : 1793654636.6111259,
       "updatedDate" : 1793654636.6137409,
-      "id" : 5,
       "tags" : [
         "#feature"
-      ]
+      ],
+      "completed" : true,
+      "description" : "when in --watch mode, g should be used to jump to the top and G should be used to jump to the last line.",
+      "completedDate" : 1793712909.3365979
     },
     {
       "tags" : [
         "#feature"
       ],
-      "description" : "if a user enters an invalid command, it should let the user know it is not a valid command.",
-      "completedDate" : 1793712722.1826401,
-      "updatedDate" : 1793712600.9527421,
-      "completed" : true,
-      "title" : "invalid command message",
       "id" : 6,
+      "description" : "if a user enters an invalid command, it should let the user know it is not a valid command.",
+      "title" : "invalid command message",
+      "completed" : true,
+      "updatedDate" : 1793712600.9527421,
+      "completedDate" : 1793712722.1826401,
       "createdDate" : 1793712600.949528
     },
     {
+      "id" : 7,
+      "completedDate" : 1793839670.3012428,
       "description" : "add an mit license file and update the readme to include the license details. ",
       "completed" : true,
-      "id" : 7,
       "title" : "license file",
-      "createdDate" : 1793837748.266324,
-      "completedDate" : 1793839670.3012428
+      "createdDate" : 1793837748.266324
     },
     {
+      "title" : "opencode plugin",
+      "updatedDate" : 1794845246.577261,
       "tags" : [
         "#feature"
       ],
-      "title" : "opencode plugin",
-      "updatedDate" : 1794845246.577261,
-      "id" : 8,
-      "completedDate" : 1794854699.041512,
-      "createdDate" : 1794845246.574322,
       "completed" : true,
-      "description" : "create an opencode plugin in the \/plugin-tree directory that can be used by opencode to display the output of the `difflux tree` command. This should refresh on an 30 second interval so we can see what files are being updated in the sidebar. title of item should be `difflux "
+      "completedDate" : 1794854699.041512,
+      "description" : "create an opencode plugin in the \/plugin-tree directory that can be used by opencode to display the output of the `difflux tree` command. This should refresh on an 30 second interval so we can see what files are being updated in the sidebar. title of item should be `difflux ",
+      "createdDate" : 1794845246.574322,
+      "id" : 8
     },
     {
-      "completed" : true,
-      "description" : "Create plugin-tree\/package.json with name 'opencode-difflux-tree', type module, exports for . and .\/tui, dependencies on @opencode\/plugin latest, and peerDependencies for @opentui\/core >=0.6.6, @opentui\/solid >=0.6.6, solid-js >=1.9.0",
+      "id" : 9,
       "tags" : [
         "#working"
       ],
-      "completedDate" : 1794846329.095567,
       "title" : "Create plugin package.json",
+      "completed" : true,
+      "description" : "Create plugin-tree\/package.json with name 'opencode-difflux-tree', type module, exports for . and .\/tui, dependencies on @opencode\/plugin latest, and peerDependencies for @opentui\/core >=0.6.6, @opentui\/solid >=0.6.6, solid-js >=1.9.0",
       "updatedDate" : 1794846253.8647819,
-      "createdDate" : 1794846227.3430572,
-      "id" : 9
+      "completedDate" : 1794846329.095567,
+      "createdDate" : 1794846227.3430572
     },
     {
       "updatedDate" : 1794846332.536464,
+      "completed" : true,
+      "createdDate" : 1794846227.3490219,
+      "title" : "Create server plugin definition",
+      "completedDate" : 1794846385.132405,
+      "id" : 10,
       "tags" : [
         "#working"
       ],
-      "completed" : true,
-      "description" : "Create plugin-tree\/index.ts that exports a Plugin defined with id 'difflux' and a setup function that logs '[difflux] Server plugin loaded' to stderr",
-      "id" : 10,
-      "title" : "Create server plugin definition",
-      "createdDate" : 1794846227.3490219,
-      "completedDate" : 1794846385.132405
+      "description" : "Create plugin-tree\/index.ts that exports a Plugin defined with id 'difflux' and a setup function that logs '[difflux] Server plugin loaded' to stderr"
     },
     {
-      "createdDate" : 1794846227.3544068,
-      "tags" : [
-        "#working"
-      ],
-      "updatedDate" : 1794846389.7753549,
-      "completedDate" : 1794846510.6032948,
+      "description" : "Copy src\/ansi.ts from \/Users\/apmaricich\/Code\/task\/task-stats\/src\/ansi.ts to plugin-tree\/src\/ansi.ts",
       "id" : 11,
       "completed" : true,
-      "description" : "Copy src\/ansi.ts from \/Users\/apmaricich\/Code\/task\/task-stats\/src\/ansi.ts to plugin-tree\/src\/ansi.ts",
-      "title" : "Copy ANSI parser from task-stats"
-    },
-    {
-      "completedDate" : 1794846599.1933441,
-      "description" : "Create plugin-tree\/src\/tui.tsx that defines a Plugin with id 'difflux.tui'. On setup: use createSignal for stats, implement refresh() that runs 'node \/Users\/apmaricich\/Code\/difflux\/index.js tree' via child_process.exec with cwd set to ctx.location?.directory ?? process.cwd(), parse ANSI output with parseAnsi(), set signal, call refresh() once immediately, then setInterval(refresh, 30000). Return ctx.ui.slot with append: 'sidebar.content' that renders the parsed segments as styled text spans. Include colorToCode() and toOpenTuiStyle() helpers.",
-      "title" : "Implement TUI sidebar panel",
-      "completed" : true,
-      "updatedDate" : 1794846513.564939,
-      "id" : 12,
-      "createdDate" : 1794846227.358938,
+      "completedDate" : 1794846510.6032948,
+      "title" : "Copy ANSI parser from task-stats",
+      "updatedDate" : 1794846389.7753549,
+      "createdDate" : 1794846227.3544068,
       "tags" : [
         "#working"
       ]
     },
     {
-      "title" : "Symlink plugin to OpenCode config",
-      "description" : "Create symlink: ln -s \/Users\/apmaricich\/Code\/difflux\/plugin-tree ~\/.config\/opencode\/plugins\/plugin-tree",
-      "id" : 13,
-      "completed" : true,
-      "completedDate" : 1794846868.78736,
       "tags" : [
         "#working"
       ],
+      "completed" : true,
+      "createdDate" : 1794846227.358938,
+      "updatedDate" : 1794846513.564939,
+      "title" : "Implement TUI sidebar panel",
+      "completedDate" : 1794846599.1933441,
+      "description" : "Create plugin-tree\/src\/tui.tsx that defines a Plugin with id 'difflux.tui'. On setup: use createSignal for stats, implement refresh() that runs 'node \/Users\/apmaricich\/Code\/difflux\/index.js tree' via child_process.exec with cwd set to ctx.location?.directory ?? process.cwd(), parse ANSI output with parseAnsi(), set signal, call refresh() once immediately, then setInterval(refresh, 30000). Return ctx.ui.slot with append: 'sidebar.content' that renders the parsed segments as styled text spans. Include colorToCode() and toOpenTuiStyle() helpers.",
+      "id" : 12
+    },
+    {
+      "completed" : true,
+      "id" : 13,
+      "completedDate" : 1794846868.78736,
+      "description" : "Create symlink: ln -s \/Users\/apmaricich\/Code\/difflux\/plugin-tree ~\/.config\/opencode\/plugins\/plugin-tree",
       "createdDate" : 1794846227.364579,
-      "updatedDate" : 1794846603.2429891
+      "updatedDate" : 1794846603.2429891,
+      "title" : "Symlink plugin to OpenCode config",
+      "tags" : [
+        "#working"
+      ]
     },
     {
       "description" : "Edit ~\/.config\/opencode\/cli.json to add 'plugin-tree' to the plugins array",
+      "completed" : true,
+      "id" : 14,
       "updatedDate" : 1794846879.025444,
-      "completedDate" : 1794846928.711448,
       "tags" : [
         "#working"
       ],
-      "createdDate" : 1794846227.3704591,
-      "completed" : true,
       "title" : "Update OpenCode global config",
-      "id" : 14
+      "createdDate" : 1794846227.3704591,
+      "completedDate" : 1794846928.711448
     },
     {
+      "description" : "add a config file that difflux reads from in ~\/.config\/difflux directory. it should provide a lines above and below context config that will show lines above or below the changes that were made in the diff output.",
+      "id" : 15,
+      "completedDate" : 1794856231.8242579,
       "title" : "add config with line context",
       "tags" : [
         "#feature"
       ],
-      "completedDate" : 1794856231.8242579,
-      "id" : 15,
       "updatedDate" : 1794854781.890732,
-      "completed" : true,
-      "description" : "add a config file that difflux reads from in ~\/.config\/difflux directory. it should provide a lines above and below context config that will show lines above or below the changes that were made in the diff output.",
-      "createdDate" : 1794854781.888459
+      "createdDate" : 1794854781.888459,
+      "completed" : true
     },
     {
-      "completedDate" : 1794855958.6532631,
-      "description" : "Create src\/config.js module that reads JSON config from ~\/.config\/difflux\/config.json. Handle missing file (return defaults) and invalid JSON (throw clear error). Support 'context' key for line context settings.",
+      "createdDate" : 1794855016.277606,
       "tags" : [
 
       ],
-      "id" : 16,
+      "title" : "Add config file support to ~\/.config\/difflux",
       "updatedDate" : 1794855954.123333,
-      "createdDate" : 1794855016.277606,
       "completed" : true,
-      "title" : "Add config file support to ~\/.config\/difflux"
+      "id" : 16,
+      "completedDate" : 1794855958.6532631,
+      "description" : "Create src\/config.js module that reads JSON config from ~\/.config\/difflux\/config.json. Handle missing file (return defaults) and invalid JSON (throw clear error). Support 'context' key for line context settings."
     },
     {
-      "completed" : true,
-      "updatedDate" : 1794855263.4951749,
       "description" : "Modify src\/cli.js to accept --context=N flag. Validate value is non-negative integer <= 100. Pass contextLines through parsed result object.",
-      "title" : "Add --context=N CLI flag support",
-      "completedDate" : 1794855263.5009232,
+      "updatedDate" : 1794855263.4951749,
       "createdDate" : 1794855020.7951241,
+      "id" : 17,
       "tags" : [
         "#working",
         "#context"
       ],
-      "id" : 17
+      "completed" : true,
+      "title" : "Add --context=N CLI flag support",
+      "completedDate" : 1794855263.5009232
     },
     {
-      "createdDate" : 1794855024.6401939,
-      "description" : "Modify src\/git.js buildDiffArgs to accept contextLines parameter. Use --unified=N instead of hardcoded --unified=0. Update index.js and src\/watch.js to pass context through.",
-      "completedDate" : 1794855480.059664,
-      "completed" : true,
-      "id" : 18,
       "title" : "Wire context config through to git diff command",
-      "updatedDate" : 1794855480.054055,
-      "tags" : [
-        "#working",
-        "#context"
-      ]
-    },
-    {
+      "id" : 18,
       "completed" : true,
-      "description" : "Add tests to test\/difflux.test.js: default context=0, config override, CLI flag override, validation errors, watch mode respects context. Run full test suite.",
       "tags" : [
         "#working",
         "#context"
       ],
-      "updatedDate" : 1794855925.9878001,
+      "description" : "Modify src\/git.js buildDiffArgs to accept contextLines parameter. Use --unified=N instead of hardcoded --unified=0. Update index.js and src\/watch.js to pass context through.",
+      "createdDate" : 1794855024.6401939,
+      "completedDate" : 1794855480.059664,
+      "updatedDate" : 1794855480.054055
+    },
+    {
       "title" : "Write tests for context feature",
       "completedDate" : 1794855925.9943151,
-      "id" : 19,
-      "createdDate" : 1794855028.217895
-    },
-    {
-      "title" : "Update AGENTS.md documentation",
-      "completedDate" : 1794855966.5287859,
       "completed" : true,
-      "updatedDate" : 1794855966.5244079,
       "tags" : [
         "#working",
         "#context"
       ],
-      "createdDate" : 1794855031.881602,
-      "description" : "Document new config file location (~\/.config\/difflux\/config.json), context option, --context CLI flag, and precedence rules. Update help text in src\/format.js if needed.",
-      "id" : 20
+      "createdDate" : 1794855028.217895,
+      "description" : "Add tests to test\/difflux.test.js: default context=0, config override, CLI flag override, validation errors, watch mode respects context. Run full test suite.",
+      "id" : 19,
+      "updatedDate" : 1794855925.9878001
     },
     {
+      "id" : 20,
+      "completedDate" : 1794855966.5287859,
+      "completed" : true,
+      "description" : "Document new config file location (~\/.config\/difflux\/config.json), context option, --context CLI flag, and precedence rules. Update help text in src\/format.js if needed.",
+      "tags" : [
+        "#working",
+        "#context"
+      ],
+      "updatedDate" : 1794855966.5244079,
+      "title" : "Update AGENTS.md documentation",
+      "createdDate" : 1794855031.881602
+    },
+    {
+      "completed" : true,
+      "id" : 21,
+      "updatedDate" : 1794855344.162523,
+      "completedDate" : 1794857439.7786479,
+      "description" : "when the tree command is run and untracked files are created or edited, they dont show in the diff list until added. we should see a seperate tree of added files in the same format.",
+      "title" : "untracked tree",
+      "createdDate" : 1794855344.1597309,
       "tags" : [
         "#feature"
-      ],
-      "createdDate" : 1794855344.1597309,
-      "id" : 21,
-      "completedDate" : 1794857439.7786479,
-      "updatedDate" : 1794855344.162523,
-      "completed" : true,
-      "description" : "when the tree command is run and untracked files are created or edited, they dont show in the diff list until added. we should see a seperate tree of added files in the same format.",
-      "title" : "untracked tree"
+      ]
     },
     {
       "title" : "Create .\/build.sh script",
       "description" : "Create a build.sh script that builds and installs the latest version of the difflux application. The script should handle npm dependencies and make the difflux command globally available.",
-      "updatedDate" : 1794856022.1314559,
       "tags" : [
         "#working",
         "#context"
       ],
+      "id" : 22,
       "completedDate" : 1794856022.1382179,
+      "updatedDate" : 1794856022.1314559,
       "createdDate" : 1794855903.1730242,
-      "completed" : true,
-      "id" : 22
-    },
-    {
-      "completed" : true,
-      "title" : "Add listUntrackedFiles() to src\/git.js",
-      "id" : 23,
-      "completedDate" : 1794856473.0209,
-      "description" : "Implement listUntrackedFiles(cwd) that runs 'git ls-files -o --exclude-standard -z' and returns an array of untracked file paths. Handle the null-separated output correctly. Follow existing code style.",
-      "createdDate" : 1794856366.9976549,
-      "tags" : [
-        "#working",
-        "#untrackedtree"
-      ],
-      "updatedDate" : 1794856473.015084
-    },
-    {
-      "updatedDate" : 1794856601.5798101,
-      "tags" : [
-        "#working",
-        "#untrackedtree"
-      ],
-      "completedDate" : 1794856601.58529,
-      "title" : "Modify formatTreeOutput to render untracked files",
-      "id" : 24,
-      "createdDate" : 1794856371.82022,
-      "description" : "Update formatTreeOutput(changedFiles, untrackedFiles) to render two sections: 'Modified:' with the existing tree, and 'Untracked:' with the untracked files tree. If no untracked files, omit the section. Untracked files should show just the path without line counts.",
       "completed" : true
     },
     {
-      "description" : "Modify src\/watch.js tree command to fetch untracked files via listUntrackedFiles and pass to formatTreeOutput. Modify index.js one-shot tree command to do the same. Use Promise.all for parallel fetching. Ensure backward compatibility.",
-      "id" : 25,
-      "title" : "Wire untracked files through watch mode and one-shot tree",
-      "createdDate" : 1794856376.0837312,
+      "completedDate" : 1794856473.0209,
+      "createdDate" : 1794856366.9976549,
       "completed" : true,
+      "description" : "Implement listUntrackedFiles(cwd) that runs 'git ls-files -o --exclude-standard -z' and returns an array of untracked file paths. Handle the null-separated output correctly. Follow existing code style.",
+      "id" : 23,
+      "updatedDate" : 1794856473.015084,
       "tags" : [
         "#working",
         "#untrackedtree"
       ],
-      "updatedDate" : 1794856710.46453,
-      "completedDate" : 1794856710.4701838
+      "title" : "Add listUntrackedFiles() to src\/git.js"
     },
     {
-      "title" : "Write tests for untracked files in tree view",
+      "tags" : [
+        "#working",
+        "#untrackedtree"
+      ],
+      "title" : "Modify formatTreeOutput to render untracked files",
+      "id" : 24,
+      "completedDate" : 1794856601.58529,
+      "description" : "Update formatTreeOutput(changedFiles, untrackedFiles) to render two sections: 'Modified:' with the existing tree, and 'Untracked:' with the untracked files tree. If no untracked files, omit the section. Untracked files should show just the path without line counts.",
+      "completed" : true,
+      "updatedDate" : 1794856601.5798101,
+      "createdDate" : 1794856371.82022
+    },
+    {
+      "completed" : true,
+      "description" : "Modify src\/watch.js tree command to fetch untracked files via listUntrackedFiles and pass to formatTreeOutput. Modify index.js one-shot tree command to do the same. Use Promise.all for parallel fetching. Ensure backward compatibility.",
+      "title" : "Wire untracked files through watch mode and one-shot tree",
+      "completedDate" : 1794856710.4701838,
+      "tags" : [
+        "#working",
+        "#untrackedtree"
+      ],
+      "createdDate" : 1794856376.0837312,
+      "id" : 25,
+      "updatedDate" : 1794856710.46453
+    },
+    {
+      "completedDate" : 1794856987.5488329,
       "createdDate" : 1794856380.898926,
       "description" : "Add tests to test\/difflux.test.js covering: untracked files appear in tree view, modified and untracked shown separately, no untracked section when clean, listUntrackedFiles correctly parses output, untracked files respect .gitignore. Run full test suite.",
-      "updatedDate" : 1794856987.5434542,
-      "completedDate" : 1794856987.5488329,
+      "title" : "Write tests for untracked files in tree view",
       "tags" : [
         "#working",
         "#untrackedtree"
       ],
       "id" : 26,
+      "updatedDate" : 1794856987.5434542,
       "completed" : true
     },
     {
+      "id" : 27,
+      "title" : "Update AGENTS.md for untracked tree feature",
+      "completed" : true,
+      "description" : "Document the untracked files feature in AGENTS.md. Add to 'Implemented capabilities' section that the tree command now shows both modified and untracked files separately.",
+      "completedDate" : 1794857032.6526079,
+      "createdDate" : 1794856384.8266931,
       "tags" : [
         "#working",
         "#untrackedtree"
       ],
-      "title" : "Update AGENTS.md for untracked tree feature",
-      "id" : 27,
-      "createdDate" : 1794856384.8266931,
-      "completed" : true,
-      "completedDate" : 1794857032.6526079,
-      "description" : "Document the untracked files feature in AGENTS.md. Add to 'Implemented capabilities' section that the tree command now shows both modified and untracked files separately.",
       "updatedDate" : 1794857032.64656
     },
     {
+      "description" : "page up and page down buttons on the keyboard should scroll by page.",
+      "createdDate" : 1794856872.2563319,
+      "completed" : true,
+      "title" : "add page up\/down support",
+      "completedDate" : 1794857995.453789,
       "tags" : [
         "#feature"
       ],
-      "completed" : true,
-      "title" : "add page up\/down support",
-      "createdDate" : 1794856872.2563319,
-      "description" : "page up and page down buttons on the keyboard should scroll by page.",
-      "updatedDate" : 1794856872.258203,
-      "completedDate" : 1794857995.453789,
-      "id" : 28
+      "id" : 28,
+      "updatedDate" : 1794856872.258203
     },
     {
-      "description" : "I update the value of context and save it, and it works. but then it seems when i run the .\/deploy.sh script, the value is changed back to the default zero. it should stay the value i updated it to, and only overwrite the file if no file exists on launch",
-      "updatedDate" : 1794857668.691138,
+      "completedDate" : 1794859897.9581709,
       "completed" : true,
+      "description" : "I update the value of context and save it, and it works. but then it seems when i run the .\/deploy.sh script, the value is changed back to the default zero. it should stay the value i updated it to, and only overwrite the file if no file exists on launch",
+      "createdDate" : 1794857668.688653,
+      "updatedDate" : 1794857668.691138,
+      "id" : 29,
       "tags" : [
         "#bug"
       ],
-      "title" : "difflux config being overwritten",
-      "id" : 29,
-      "completedDate" : 1794859897.9581709,
-      "createdDate" : 1794857668.688653
+      "title" : "difflux config being overwritten"
     },
     {
-      "id" : 30,
+      "completed" : true,
+      "completedDate" : 1794857796.278425,
+      "title" : "Add Page Up\/Down scrolling to watch mode",
+      "updatedDate" : 1794857796.273665,
       "tags" : [
         "#working",
         "#pagekeys"
       ],
       "description" : "Modify src\/watch.js to detect ANSI escape sequences for Page Up (\\x1b[5~) and Page Down (\\x1b[6~). On Page Up, scroll up by visible page size (terminal rows minus status bar rows). On Page Down, scroll down by visible page size. Clamp scroll offset to valid range. Handle edge cases: already at top\/bottom.",
-      "completedDate" : 1794857796.278425,
-      "completed" : true,
-      "updatedDate" : 1794857796.273665,
-      "title" : "Add Page Up\/Down scrolling to watch mode",
-      "createdDate" : 1794857708.88322
+      "createdDate" : 1794857708.88322,
+      "id" : 30
     },
     {
-      "description" : "Update the keyboard shortcuts section in src\/format.js (help text) and AGENTS.md to document Page Up\/Down scrolling support. List all keyboard shortcuts: q, r, k, j, g, G, Page Up, Page Down.",
-      "title" : "Update keyboard shortcuts documentation",
-      "id" : 31,
-      "completedDate" : 1794857892.0602601,
+      "updatedDate" : 1794857892.0558228,
       "tags" : [
         "#working",
         "#pagekeys"
       ],
-      "updatedDate" : 1794857892.0558228,
-      "completed" : true,
-      "createdDate" : 1794857714.8861179
-    },
-    {
-      "id" : 32,
-      "description" : "Replace hand-rolled find() parsing with a proper argv parser; fix the invalid-command heuristic that rejects legitimate paths like 'README'. Support --cwd\/--config\/--interval\/--context\/--watch\/--help consistently.",
-      "updatedDate" : 1796137835.662549,
-      "createdDate" : 1796136673.6298671,
-      "completedDate" : 1796137835.655946,
-      "title" : "Rewrite CLI argument parsing in src\/cli.js",
+      "completedDate" : 1794857892.0602601,
+      "description" : "Update the keyboard shortcuts section in src\/format.js (help text) and AGENTS.md to document Page Up\/Down scrolling support. List all keyboard shortcuts: q, r, k, j, g, G, Page Up, Page Down.",
+      "id" : 31,
+      "title" : "Update keyboard shortcuts documentation",
+      "createdDate" : 1794857714.8861179,
       "completed" : true
     },
     {
-      "createdDate" : 1796136673.6367569,
-      "description" : "runGit currently treats exit code 1 from any git invocation as 'no changes'. Restrict this to diff only; log\/ls-files\/etc. should reject on any non-zero exit.",
-      "title" : "Only treat git diff exit 1 as success in src\/git.js",
+      "title" : "Rewrite CLI argument parsing in src\/cli.js",
+      "id" : 32,
+      "createdDate" : 1796136673.6298671,
       "completed" : true,
-      "completedDate" : 1796137986.5155869,
-      "updatedDate" : 1796137986.52198,
-      "id" : 33
+      "updatedDate" : 1796137835.662549,
+      "completedDate" : 1796137835.655946,
+      "description" : "Replace hand-rolled find() parsing with a proper argv parser; fix the invalid-command heuristic that rejects legitimate paths like 'README'. Support --cwd\/--config\/--interval\/--context\/--watch\/--help consistently."
     },
     {
+      "title" : "Only treat git diff exit 1 as success in src\/git.js",
+      "description" : "runGit currently treats exit code 1 from any git invocation as 'no changes'. Restrict this to diff only; log\/ls-files\/etc. should reject on any non-zero exit.",
       "completed" : true,
-      "id" : 34,
+      "createdDate" : 1796136673.6367569,
+      "updatedDate" : 1796137986.52198,
+      "id" : 33,
+      "completedDate" : 1796137986.5155869
+    },
+    {
       "description" : "sanitizeForTerminal is exported but never called. Apply it to diff\/tree\/status-bar content before display in src\/format.js, src\/watch.js, src\/terminal.js.",
-      "createdDate" : 1796136673.64189,
+      "id" : 34,
+      "updatedDate" : 1796138183.8293571,
+      "completed" : true,
       "completedDate" : 1796138183.823312,
       "title" : "Wire sanitizeForTerminal into render paths",
-      "updatedDate" : 1796138183.8293571
+      "createdDate" : 1796136673.64189
     },
     {
       "id" : 35,
       "createdDate" : 1796136673.647294,
-      "title" : "Remove committed personal files and vendored debris",
-      "completedDate" : 1796138758.290307,
       "completed" : true,
+      "completedDate" : 1796138758.290307,
+      "updatedDate" : 1796138758.298074,
       "description" : "Delete .DS_Store and dashboard.yaml from the repo; gitignore plugin-tree\/node_modules; add a 'files' whitelist to package.json.",
-      "updatedDate" : 1796138758.298074
+      "title" : "Remove committed personal files and vendored debris"
     },
     {
       "completedDate" : 1796139015.1481562,
-      "createdDate" : 1796136673.652709,
       "title" : "Fix watch mode bugs",
       "description" : "Guard key handlers against null prevContent; replace execSync('stty ...') with process.stdin.setRawMode; dedupe resize\/clamp logic (3 copies) into a shared helper.",
+      "updatedDate" : 1796139015.1559041,
       "completed" : true,
       "id" : 36,
-      "updatedDate" : 1796139015.1559041
+      "createdDate" : 1796136673.652709
     },
     {
+      "updatedDate" : 1796139200.078192,
       "description" : "src\/watch.js createIgnoreFunction uses substring .includes() which matches e.g. mynode_modules. Use boundary-aware matchers (path segment match, glob-style).",
       "completed" : true,
-      "completedDate" : 1796139200.071038,
       "title" : "Anchor .diffluxignore pattern matching to path boundaries",
+      "completedDate" : 1796139200.071038,
       "createdDate" : 1796136673.6576629,
-      "updatedDate" : 1796139200.078192,
       "id" : 37
     },
     {
-      "id" : 38,
       "title" : "Add tests for watch handlers, format edge cases, real clamp logic",
-      "description" : "Cover key handling, formatDiffOutput\/formatTreeOutput edge cases (renames, binary, NUL filenames), untracked tree rendering, and call the real SIGWINCH\/clamp logic instead of re-implementing it in tests.",
+      "completedDate" : 1796139997.0451579,
+      "id" : 38,
       "createdDate" : 1796136673.6625419,
       "completed" : true,
       "updatedDate" : 1796139997.053019,
-      "completedDate" : 1796139997.0451579
+      "description" : "Cover key handling, formatDiffOutput\/formatTreeOutput edge cases (renames, binary, NUL filenames), untracked tree rendering, and call the real SIGWINCH\/clamp logic instead of re-implementing it in tests."
     },
     {
-      "updatedDate" : 1796140280.8251781,
-      "completedDate" : 1796140280.815695,
-      "createdDate" : 1796136673.6677089,
-      "completed" : true,
       "description" : "Add engines\/license\/repository\/files to package.json; rewrite AGENTS.md to match reality (tree not ls, watch features, .diffluxignore); fix stale README badges and ls->tree references; remove duplicate LICENSE.md.",
+      "updatedDate" : 1796140280.8251781,
+      "id" : 39,
+      "completed" : true,
       "title" : "Refresh package metadata and docs",
-      "id" : 39
+      "completedDate" : 1796140280.815695,
+      "createdDate" : 1796136673.6677089
     },
     {
-      "completed" : true,
-      "description" : "build.sh currently runs npm install -g . as a side effect. Make global install a separate opt-in step or document it as release-only.",
-      "updatedDate" : 1796140417.0314941,
-      "createdDate" : 1796136673.672513,
       "completedDate" : 1796140417.024982,
+      "createdDate" : 1796136673.672513,
+      "description" : "build.sh currently runs npm install -g . as a side effect. Make global install a separate opt-in step or document it as release-only.",
+      "completed" : true,
+      "updatedDate" : 1796140417.0314941,
       "title" : "Make build.sh opt-in, not a global install",
       "id" : 40
     },
     {
-      "completedDate" : 1796141043.146704,
-      "createdDate" : 1796136673.6762331,
       "title" : "Update README to current features",
-      "completed" : true,
       "id" : 41,
-      "updatedDate" : 1796141043.1554379,
-      "description" : "Document tree command, .diffluxignore, context config, plugin-tree install, and correct stale claims (ls command, CI not configured)."
+      "createdDate" : 1796136673.6762331,
+      "completed" : true,
+      "completedDate" : 1796141043.146704,
+      "description" : "Document tree command, .diffluxignore, context config, plugin-tree install, and correct stale claims (ls command, CI not configured).",
+      "updatedDate" : 1796141043.1554379
     },
     {
+      "createdDate" : 1796146623.610075,
+      "id" : 44,
       "title" : "Fix dangling hunk-gap marker in diff renderer",
+      "completedDate" : 1796147045.3443851,
       "tags" : [
         "#bug"
       ],
-      "completedDate" : 1796147045.3443851,
-      "id" : 44,
-      "createdDate" : 1796146623.610075,
-      "completed" : true,
-      "description" : "In formatFile() of src\/format.js, the '...' marker is appended after a hunk's own lines instead of placed in the gap between hunks. Render a gap marker (··· N unchanged lines ···) between hunks when hunks are >2 lines apart."
-    },
-    {
-      "completedDate" : 1796147045.3515902,
-      "tags" : [
-        "#feature"
-      ],
-      "completed" : true,
-      "id" : 45,
-      "createdDate" : 1796146623.616565,
-      "description" : "Print a dim @@ -a,b +c,d @@ line per hunk (and a '··· N unchanged lines ···' gap between distant hunks) so position context is visible. Requires keeping hunk header info in the formatted output.",
-      "title" : "Restore @@ hunk anchor headers and gap markers"
-    },
-    {
-      "completedDate" : 1796150653.87326,
-      "createdDate" : 1796146623.622205,
-      "completed" : true,
-      "tags" : [
-        "#feature"
-      ],
-      "id" : 46,
-      "description" : "Add a top summary line ('N files changed, +X −Y') and per-file status markers (M\/A\/D\/R) next to the path. Needs a git call for name-status\/numstat modes (e.g. diff --numstat or a separate status pass) since buildDiffArgs currently has no status info.",
-      "title" : "Add summary header with totals and per-file status"
-    },
-    {
-      "createdDate" : 1796146623.627322,
-      "id" : 47,
-      "completedDate" : 1796218478.4201269,
-      "description" : "Format each line as old│new (e.g. 47 │ 41) or old→new on changed lines with plain new number for context, keeping compact at narrow widths. Rework the line renderer in formatFile().",
-      "tags" : [
-        "#feature"
-      ],
-      "title" : "Show old and new line numbers side by side",
+      "description" : "In formatFile() of src\/format.js, the '...' marker is appended after a hunk's own lines instead of placed in the gap between hunks. Render a gap marker (··· N unchanged lines ···) between hunks when hunks are >2 lines apart.",
       "completed" : true
     },
     {
-      "completedDate" : 1796229371.6423349,
+      "id" : 45,
+      "tags" : [
+        "#feature"
+      ],
+      "description" : "Print a dim @@ -a,b +c,d @@ line per hunk (and a '··· N unchanged lines ···' gap between distant hunks) so position context is visible. Requires keeping hunk header info in the formatted output.",
+      "completedDate" : 1796147045.3515902,
+      "createdDate" : 1796146623.616565,
+      "title" : "Restore @@ hunk anchor headers and gap markers",
+      "completed" : true
+    },
+    {
+      "title" : "Add summary header with totals and per-file status",
+      "description" : "Add a top summary line ('N files changed, +X −Y') and per-file status markers (M\/A\/D\/R) next to the path. Needs a git call for name-status\/numstat modes (e.g. diff --numstat or a separate status pass) since buildDiffArgs currently has no status info.",
+      "tags" : [
+        "#feature"
+      ],
+      "createdDate" : 1796146623.622205,
       "completed" : true,
-      "createdDate" : 1796146623.6374888,
+      "completedDate" : 1796150653.87326,
+      "id" : 46
+    },
+    {
+      "description" : "Format each line as old│new (e.g. 47 │ 41) or old→new on changed lines with plain new number for context, keeping compact at narrow widths. Rework the line renderer in formatFile().",
+      "completedDate" : 1796218478.4201269,
+      "title" : "Show old and new line numbers side by side",
+      "completed" : true,
+      "tags" : [
+        "#feature"
+      ],
+      "id" : 47,
+      "createdDate" : 1796146623.627322
+    },
+    {
       "tags" : [
         "#feature"
       ],
       "description" : "Show line X\/Y, file count, +X −Y totals, and scroll percentage in the bottom status bar of watch mode (src\/terminal.js renderWatchFrame).",
+      "completedDate" : 1796229371.6423349,
       "title" : "Watch mode bottom bar: position and totals",
-      "id" : 49
+      "completed" : true,
+      "id" : 49,
+      "createdDate" : 1796146623.6374888
     },
     {
-      "completed" : false,
-      "createdDate" : 1796146623.646486,
-      "id" : 51,
       "title" : "Handle empty and oversized output",
-      "updatedDate" : 1796229392.172447,
+      "id" : 51,
+      "createdDate" : 1796146623.646486,
+      "description" : "One-shot diff: print a dim 'Working tree clean.' when clean. Large output: truncate after a line cap with a '… showing first N lines, use --context=1 to trim' hint.",
+      "completed" : false,
       "tags" : [
         "#feature",
         "#backlog"
       ],
-      "description" : "One-shot diff: print a dim 'Working tree clean.' when clean. Large output: truncate after a line cap with a '… showing first N lines, use --context=1 to trim' hint."
+      "updatedDate" : 1796229392.172447
     },
     {
+      "id" : 52,
+      "completed" : false,
+      "createdDate" : 1796146623.6504688,
+      "description" : "parseNumstatOutput drops binary files silently; show a dim 'binary file changed' entry (and a skipped-binary note) in the tree view so nothing vanishes.",
+      "title" : "Report binary files skipped in tree view",
       "updatedDate" : 1796229396.5779591,
       "tags" : [
         "#feature",
         "#backlog"
-      ],
-      "description" : "parseNumstatOutput drops binary files silently; show a dim 'binary file changed' entry (and a skipped-binary note) in the tree view so nothing vanishes.",
-      "id" : 52,
-      "completed" : false,
-      "createdDate" : 1796146623.6504688,
-      "title" : "Report binary files skipped in tree view"
+      ]
     },
     {
+      "updatedDate" : 1796227899.6597281,
       "createdDate" : 1796150715.024174,
       "completed" : true,
-      "id" : 53,
-      "title" : "manual refresh text always shows",
-      "completedDate" : 1796228075.1485929,
-      "description" : "is the text even needed? it should refresh automatically.",
-      "updatedDate" : 1796227899.6597281,
       "tags" : [
         "#bug",
         "#working"
-      ]
+      ],
+      "id" : 53,
+      "completedDate" : 1796228075.1485929,
+      "description" : "is the text even needed? it should refresh automatically.",
+      "title" : "manual refresh text always shows"
     },
     {
-      "id" : 54,
-      "title" : "Jump to next\/previous file with Shift+J\/K in watch mode",
       "createdDate" : 1796152482.4098802,
-      "description" : "In difflux --watch (diff mode), Shift+J jumps the view to the next file's header line and Shift+K jumps back to the previous file's header. Key handling: literal J\/K bytes in the existing raw-mode handler (same pattern as existing Q\/K\/G), supported alongside kitty keyboard protocol sequences (ESC[74;2u \/ ESC[75;2u). File headers are detected as lines whose ANSI-stripped content starts with '● '. Add pure helpers (e.g. findFileHeaderOffsets, nextFileOffset\/prevFileOffset) and node --test coverage; keep tree mode unchanged; no commit; keep the summary line in the static header intact.",
       "completed" : true,
-      "completedDate" : 1796227477.3689709,
-      "tags" : [
-        "#feature"
-      ]
-    },
-    {
+      "title" : "Jump to next\/previous file with Shift+J\/K in watch mode",
       "tags" : [
         "#feature"
       ],
-      "completed" : true,
+      "description" : "In difflux --watch (diff mode), Shift+J jumps the view to the next file's header line and Shift+K jumps back to the previous file's header. Key handling: literal J\/K bytes in the existing raw-mode handler (same pattern as existing Q\/K\/G), supported alongside kitty keyboard protocol sequences (ESC[74;2u \/ ESC[75;2u). File headers are detected as lines whose ANSI-stripped content starts with '● '. Add pure helpers (e.g. findFileHeaderOffsets, nextFileOffset\/prevFileOffset) and node --test coverage; keep tree mode unchanged; no commit; keep the summary line in the static header intact.",
+      "completedDate" : 1796227477.3689709,
+      "id" : 54
+    },
+    {
+      "id" : 55,
+      "completedDate" : 1796184515.0924921,
       "description" : "In src\/format.js: add tokenizeWords() and renderWordDiff(oldText, newText) using a DP\/LCS token alignment. Matched tokens plain, inserted tokens highlighted green (BG green + FG black), deleted tokens struck-through red. Reuse existing ANSI constants; add STRIKE and BG_GREEN as needed.",
+      "title" : "Add word-level inline diff helper",
       "updatedDate" : 1796184515.085433,
       "createdDate" : 1796183515.3438911,
-      "title" : "Add word-level inline diff helper",
-      "id" : 55,
-      "completedDate" : 1796184515.0924921
-    },
-    {
-      "updatedDate" : 1796185522.016629,
-      "id" : 56,
       "completed" : true,
       "tags" : [
         "#feature"
-      ],
-      "createdDate" : 1796183515.352663,
-      "completedDate" : 1796185522.023236,
-      "title" : "Rework line renderer in formatFile()",
-      "description" : "In src\/format.js: context lines render as old | new both shown; change blocks (deletion run followed by addition run in a hunk) are paired 1:1 and render as ONE output line with inline word-level highlighting; unpaired deletions render as old | — with fully red struck-through line; unpaired additions render as — | new with fully green highlighted line. No-newline marker and anchors\/gap markers unchanged. Keep full gutter always (no width detection)."
+      ]
     },
     {
-      "description" : "Add cases to test\/format.test.js: single modified line (single output line, green inserted word, red struck deleted word), context lines show both numbers, mixed hunk, old\/new numbers differ, unpaired deletion\/addition, no-newline marker unchanged.",
-      "updatedDate" : 1796185982.7370529,
+      "completedDate" : 1796185522.023236,
+      "createdDate" : 1796183515.352663,
+      "completed" : true,
+      "id" : 56,
+      "title" : "Rework line renderer in formatFile()",
+      "tags" : [
+        "#feature"
+      ],
+      "description" : "In src\/format.js: context lines render as old | new both shown; change blocks (deletion run followed by addition run in a hunk) are paired 1:1 and render as ONE output line with inline word-level highlighting; unpaired deletions render as old | — with fully red struck-through line; unpaired additions render as — | new with fully green highlighted line. No-newline marker and anchors\/gap markers unchanged. Keep full gutter always (no width detection).",
+      "updatedDate" : 1796185522.016629
+    },
+    {
+      "tags" : [
+        "#feature"
+      ],
       "createdDate" : 1796183515.3603261,
       "completedDate" : 1796185982.742193,
-      "completed" : true,
       "title" : "Add renderer tests",
-      "tags" : [
-        "#feature"
-      ],
+      "updatedDate" : 1796185982.7370529,
+      "description" : "Add cases to test\/format.test.js: single modified line (single output line, green inserted word, red struck deleted word), context lines show both numbers, mixed hunk, old\/new numbers differ, unpaired deletion\/addition, no-newline marker unchanged.",
+      "completed" : true,
       "id" : 57
     },
     {
-      "title" : "Update docs and verify suite",
-      "id" : 58,
-      "tags" : [
-        "#documentation"
-      ],
-      "completedDate" : 1796186158.2433259,
       "description" : "Document the side-by-side old | new gutter and inline word highlighting in README.md and AGENTS.md. Run full test, lint, and CLI smoke check; report results.",
+      "createdDate" : 1796183515.366919,
       "updatedDate" : 1796186158.2380462,
-      "completed" : true,
-      "createdDate" : 1796183515.366919
-    },
-    {
-      "id" : 59,
-      "title" : "Add hScrollStep config option",
-      "completedDate" : 1796218364.899261,
-      "tags" : [
-        "#feature"
-      ],
-      "createdDate" : 1796218193.4087958,
-      "completed" : true,
-      "updatedDate" : 1796218364.8922391,
-      "description" : "In src\/config.js: add hScrollStep to DEFAULT_CONFIG (default 1); validate it as a positive integer (>= 1), throwing a descriptive error otherwise (same pattern as context). No CLI flag — config file only."
-    },
-    {
-      "tags" : [
-        "#feature"
-      ],
-      "createdDate" : 1796218193.4144258,
-      "id" : 60,
-      "completed" : true,
-      "updatedDate" : 1796218486.6300759,
-      "title" : "Thread hScrollStep through watch mode",
-      "description" : "In src\/cli.js parseArgs: return hScrollStep from the config file (default 1). In index.js: pass it into runWatch. In src\/watch.js: left\/right arrows (h\/l) move hScrollOffset by ±hScrollStep (clamped to [0, maxHOffset]) instead of ±1. Keep Shift+H\/Shift+L jump-to-far behavior unchanged.",
-      "completedDate" : 1796218486.6373901
-    },
-    {
-      "description" : "Update README.md config section (currently says only context is supported), AGENTS.md config bullet, and formatHelp config-file example to document hScrollStep. Run full npm test + lint + smoke check.",
-      "updatedDate" : 1796218694.2572842,
-      "title" : "Document hScrollStep and verify",
-      "id" : 61,
-      "completedDate" : 1796218694.263849,
-      "completed" : true,
       "tags" : [
         "#documentation"
       ],
-      "createdDate" : 1796218193.4189091
-    },
-    {
-      "description" : "it was too slow scrolling left and right by only 1 character",
       "completed" : true,
-      "id" : 62,
-      "completedDate" : 1796219069.4324751,
-      "createdDate" : 1796219069.4324751,
-      "title" : "add hScrollStep config to speed up movement"
+      "id" : 58,
+      "title" : "Update docs and verify suite",
+      "completedDate" : 1796186158.2433259
     },
     {
+      "completedDate" : 1796218364.899261,
+      "updatedDate" : 1796218364.8922391,
+      "createdDate" : 1796218193.4087958,
+      "id" : 59,
+      "description" : "In src\/config.js: add hScrollStep to DEFAULT_CONFIG (default 1); validate it as a positive integer (>= 1), throwing a descriptive error otherwise (same pattern as context). No CLI flag — config file only.",
+      "title" : "Add hScrollStep config option",
+      "completed" : true,
+      "tags" : [
+        "#feature"
+      ]
+    },
+    {
+      "updatedDate" : 1796218486.6300759,
+      "description" : "In src\/cli.js parseArgs: return hScrollStep from the config file (default 1). In index.js: pass it into runWatch. In src\/watch.js: left\/right arrows (h\/l) move hScrollOffset by ±hScrollStep (clamped to [0, maxHOffset]) instead of ±1. Keep Shift+H\/Shift+L jump-to-far behavior unchanged.",
+      "completed" : true,
+      "id" : 60,
+      "createdDate" : 1796218193.4144258,
+      "title" : "Thread hScrollStep through watch mode",
+      "completedDate" : 1796218486.6373901,
+      "tags" : [
+        "#feature"
+      ]
+    },
+    {
+      "createdDate" : 1796218193.4189091,
+      "tags" : [
+        "#documentation"
+      ],
+      "updatedDate" : 1796218694.2572842,
+      "completedDate" : 1796218694.263849,
+      "description" : "Update README.md config section (currently says only context is supported), AGENTS.md config bullet, and formatHelp config-file example to document hScrollStep. Run full npm test + lint + smoke check.",
+      "id" : 61,
+      "title" : "Document hScrollStep and verify",
+      "completed" : true
+    },
+    {
+      "id" : 62,
+      "createdDate" : 1796219069.4324751,
+      "description" : "it was too slow scrolling left and right by only 1 character",
+      "title" : "add hScrollStep config to speed up movement",
+      "completedDate" : 1796219069.4324751,
+      "completed" : true
+    },
+    {
+      "createdDate" : 1796220895.7045269,
       "updatedDate" : 1796221202.4823821,
       "title" : "Fix Shift+J consecutive jumps",
-      "description" : "nextFileOffset in src\/watch.js re-lands on the same header after one jump; skip the header directly above currentOffset so consecutive Shift+J presses advance file-to-file. Add regression tests, run npm test + lint.",
       "id" : 63,
+      "completed" : true,
       "completedDate" : 1796221212.1237259,
-      "createdDate" : 1796220895.7045269,
       "tags" : [
         "#bugfix"
       ],
-      "completed" : true
+      "description" : "nextFileOffset in src\/watch.js re-lands on the same header after one jump; skip the header directly above currentOffset so consecutive Shift+J presses advance file-to-file. Add regression tests, run npm test + lint."
     },
     {
       "createdDate" : 1796224338.575753,
-      "updatedDate" : 1796224338.580703,
-      "title" : "configurable indentation width for tree",
-      "description" : "difflux tree uses lines to indent items under a folder. it can get pretty wide with nested folders. update the difflux config file to have a configurable indentation setting to make indentation larger or smaller. it would be a number that would denote the number of characters that would be inserted after the angle character.",
-      "completedDate" : 1796227441.409863,
-      "completed" : true,
-      "id" : 64,
-      "tags" : [
-        "#feature"
-      ]
-    },
-    {
-      "title" : "Add treeIndent to config",
-      "createdDate" : 1796225746.1543732,
-      "completedDate" : 1796225923.911871,
-      "id" : 65,
       "tags" : [
         "#feature"
       ],
+      "description" : "difflux tree uses lines to indent items under a folder. it can get pretty wide with nested folders. update the difflux config file to have a configurable indentation setting to make indentation larger or smaller. it would be a number that would denote the number of characters that would be inserted after the angle character.",
+      "id" : 64,
+      "completed" : true,
+      "updatedDate" : 1796224338.580703,
+      "title" : "configurable indentation width for tree",
+      "completedDate" : 1796227441.409863
+    },
+    {
+      "completedDate" : 1796225923.911871,
       "description" : "Add treeIndent default (3) and validation to src\/config.js; update test\/config.test.js with default\/valid\/invalid cases.",
-      "completed" : true
+      "id" : 65,
+      "completed" : true,
+      "createdDate" : 1796225746.1543732,
+      "tags" : [
+        "#feature"
+      ],
+      "title" : "Add treeIndent to config"
     },
     {
       "description" : "Add indent param to renderDirectory\/renderUntracked\/formatTreeOutput in src\/format.js; update test\/format.test.js to cover N=1 and N=3 rendering for modified and untracked trees.",
-      "completed" : true,
-      "completedDate" : 1796226611.8271599,
       "createdDate" : 1796225746.1631279,
-      "title" : "Render tree with configurable indent",
       "tags" : [
         "#feature"
       ],
-      "id" : 66
-    },
-    {
-      "description" : "Read treeIndent in src\/cli.js, pass through index.js (one-shot tree) and src\/watch.js (watch tree); update formatHelp(), README.md, AGENTS.md; run npm test and lint; verify end to end.",
-      "id" : 67,
-      "title" : "Wire treeIndent through CLI and docs",
-      "completed" : true,
-      "createdDate" : 1796225746.1702008,
-      "completedDate" : 1796227362.7255249,
-      "tags" : [
-        "#feature"
-      ]
-    },
-    {
-      "description" : "Update formatTopStatusBar to require a folderName param (rendered as '<folder>: <commit message>'), thread it through renderWatchFrame, compute path.basename(currentDir) in runWatch, and pass it to all renderWatchFrame call sites (initial render, refresh, render() helper).",
-      "id" : 68,
-      "title" : "Folder name replaces tool name in watch header",
-      "completedDate" : 1796239179.781812,
-      "updatedDate" : 1796239179.7751551,
-      "createdDate" : 1796238824.9338479,
+      "completedDate" : 1796226611.8271599,
+      "id" : 66,
+      "title" : "Render tree with configurable indent",
       "completed" : true
     },
     {
+      "completedDate" : 1796227362.7255249,
+      "description" : "Read treeIndent in src\/cli.js, pass through index.js (one-shot tree) and src\/watch.js (watch tree); update formatHelp(), README.md, AGENTS.md; run npm test and lint; verify end to end.",
+      "title" : "Wire treeIndent through CLI and docs",
+      "id" : 67,
+      "tags" : [
+        "#feature"
+      ],
+      "completed" : true,
+      "createdDate" : 1796225746.1702008
+    },
+    {
+      "id" : 68,
+      "description" : "Update formatTopStatusBar to require a folderName param (rendered as '<folder>: <commit message>'), thread it through renderWatchFrame, compute path.basename(currentDir) in runWatch, and pass it to all renderWatchFrame call sites (initial render, refresh, render() helper).",
+      "completedDate" : 1796239179.781812,
+      "createdDate" : 1796238824.9338479,
+      "completed" : true,
+      "updatedDate" : 1796239179.7751551,
+      "title" : "Folder name replaces tool name in watch header"
+    },
+    {
+      "id" : 69,
+      "title" : "Rewrite terminal tests for folder-name header",
       "description" : "Update test\/terminal.test.js formatTopStatusBar tests: remove all 'difflux:' prefix assertions, pass a folderName (e.g. 'myrepo'), assert the bar starts with the folder name; add sanitization case. Ensure the full suite passes.",
+      "updatedDate" : 1796239328.617831,
       "createdDate" : 1796238824.942591,
       "completed" : true,
-      "title" : "Rewrite terminal tests for folder-name header",
-      "completedDate" : 1796239328.6247358,
-      "updatedDate" : 1796239328.617831,
-      "id" : 69
+      "completedDate" : 1796239328.6247358
     },
     {
       "createdDate" : 1796238824.9476151,
-      "completedDate" : 1796239471.1037579,
-      "title" : "Update AGENTS.md for folder-name header",
-      "completed" : true,
       "id" : 70,
       "updatedDate" : 1796239471.0966859,
-      "description" : "Document that the watch-mode top status bar shows the current folder name instead of the tool name."
+      "completedDate" : 1796239471.1037579,
+      "completed" : true,
+      "description" : "Document that the watch-mode top status bar shows the current folder name instead of the tool name.",
+      "title" : "Update AGENTS.md for folder-name header"
     },
     {
-      "completedDate" : 1796242895.6234279,
-      "description" : "In the footer, we should see the currently checked out branch name.",
-      "title" : "add branch name to footer",
-      "completed" : true,
-      "createdDate" : 1796239042.2024269,
       "tags" : [
         "#feature",
         "#pin"
       ],
+      "id" : 71,
+      "completedDate" : 1796242895.6234279,
+      "createdDate" : 1796239042.2024269,
+      "completed" : true,
+      "description" : "In the footer, we should see the currently checked out branch name.",
       "updatedDate" : 1796239067.143831,
-      "id" : 71
+      "title" : "add branch name to footer"
     },
     {
-      "completed" : true,
+      "tags" : [
+        "#feature",
+        "#working"
+      ],
+      "description" : "Export getCurrentBranch(cwd): run git branch --show-current; empty output -> \"(detached)\"; command failure -> \"(unknown)\". Add unit tests in test\/git.test.js.",
+      "completedDate" : 1796241042.8140399,
       "updatedDate" : 1796240347.2289519,
-      "createdDate" : 1796240346.3130941,
+      "completed" : true,
       "id" : 72,
       "title" : "Add getCurrentBranch to git.js",
-      "completedDate" : 1796241042.8140399,
+      "createdDate" : 1796240346.3130941
+    },
+    {
       "tags" : [
         "#feature",
         "#working"
       ],
-      "description" : "Export getCurrentBranch(cwd): run git branch --show-current; empty output -> \"(detached)\"; command failure -> \"(unknown)\". Add unit tests in test\/git.test.js."
-    },
-    {
-      "createdDate" : 1796240346.3200531,
       "updatedDate" : 1796241042.820307,
       "id" : 73,
+      "completedDate" : 1796241640.0102959,
       "title" : "Rework footer layout in renderWatchFrame",
       "completed" : true,
-      "tags" : [
-        "#feature",
-        "#working"
-      ],
-      "description" : "renderWatchFrame takes a branchName param; bottom footer shows branch left-aligned (with H pan indicator) and \"Watching... (q to quit)\" right-aligned, truncating the branch with ellipsis when narrow; sanitize. Add tests in test\/terminal.test.js.",
-      "completedDate" : 1796241640.0102959
+      "createdDate" : 1796240346.3200531,
+      "description" : "renderWatchFrame takes a branchName param; bottom footer shows branch left-aligned (with H pan indicator) and \"Watching... (q to quit)\" right-aligned, truncating the branch with ellipsis when narrow; sanitize. Add tests in test\/terminal.test.js."
     },
     {
-      "updatedDate" : 1796241640.0182171,
-      "id" : 74,
-      "title" : "Wire branch through watch mode + docs",
-      "completedDate" : 1796242895.6151519,
+      "createdDate" : 1796240346.3251262,
       "tags" : [
         "#feature",
         "#working"
       ],
+      "updatedDate" : 1796241640.0182171,
+      "completedDate" : 1796242895.6151519,
+      "title" : "Wire branch through watch mode + docs",
       "completed" : true,
-      "createdDate" : 1796240346.3251262,
-      "description" : "Fetch branchName in scheduleRefresh alongside commitMessage, include in changed-detection comparison, pass to renderWatchFrame. Update AGENTS.md."
+      "description" : "Fetch branchName in scheduleRefresh alongside commitMessage, include in changed-detection comparison, pass to renderWatchFrame. Update AGENTS.md.",
+      "id" : 74
+    },
+    {
+      "title" : "commit what is visible",
+      "tags" : [
+        "#feature",
+        "#working"
+      ],
+      "createdDate" : 1796247047.4777551,
+      "completedDate" : 1796251945.078887,
+      "description" : "when the c key is pressed, a dialog box should pop up in the center of the screen asking for a commit message. after text is entered and enter is pressed, a git add --all is run and a commit occurrs using the provided message.",
+      "updatedDate" : 1796250151.9986091,
+      "id" : 75,
+      "completed" : true
+    },
+    {
+      "createdDate" : 1796250133.4632549,
+      "description" : "New commitChanges(cwd, message): run git add --all then git commit -m <message> via runGit. Add tests to test\/git.test.js (temp repo): stages modified + untracked and commits; rejects on failure.",
+      "tags" : [
+        "#feature"
+      ],
+      "updatedDate" : 1796250300.844995,
+      "completedDate" : 1796250300.8522611,
+      "title" : "Add commitChanges helper to src\/git.js",
+      "completed" : true,
+      "id" : 76
+    },
+    {
+      "tags" : [
+        "#feature"
+      ],
+      "id" : 77,
+      "title" : "Add centered commit dialog render helper to src\/terminal.js",
+      "completed" : true,
+      "completedDate" : 1796251346.9890552,
+      "createdDate" : 1796250133.4717541,
+      "description" : "Pure formatCommitDialog({ message, error, committing, cols, rows }) returning sanitized, width-limited lines for a centered box (title, input line with cursor, error line, hint line), plus a renderCommitDialog write helper. Add unit tests to test\/dialog.test.js."
+    },
+    {
+      "id" : 78,
+      "completedDate" : 1796251837.7837749,
+      "completed" : true,
+      "createdDate" : 1796250133.4788499,
+      "title" : "Wire commit dialog into watch mode key handling",
+      "description" : "In src\/watch.js runWatch: 'c' opens dialog (diff and tree views), dialog keys intercepted before existing handlers (printable chars, Backspace, Enter, Esc), empty message rejected inline, async commit with committing state, on success close + scheduleRefresh, on failure show error and allow retry. Extract pure applyDialogKey helper and unit test it.",
+      "tags" : [
+        "#feature"
+      ],
+      "updatedDate" : 1796251837.7771292
+    },
+    {
+      "tags" : [
+        "#documentation"
+      ],
+      "id" : 79,
+      "completedDate" : 1796251945.0716372,
+      "title" : "Update docs for commit dialog",
+      "updatedDate" : 1796251945.0634909,
+      "description" : "Update README.md (watch-mode keybindings + commit dialog section) and AGENTS.md (implemented capabilities).",
+      "completed" : true,
+      "createdDate" : 1796250133.4856172
     }
   ],
   "config" : {

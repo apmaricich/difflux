@@ -171,8 +171,11 @@ Terminal controls:
 - `j` / `k` — scroll down / up
 - `Page Up` / `Page Down` — scroll up / down by one page
 - `g` / `G` — jump to the top / bottom
+- `c` — open the commit dialog
 - `q` — quit the watcher
 - `Ctrl+C` — stop the watcher
+
+Pressing `c` in watch mode opens a centered commit dialog that asks for a commit message. Type the message and press `Enter` to commit — Difflux runs `git add --all` followed by `git commit -m <message>`. After a successful commit the status bar and scroll position summary refresh automatically. `Esc` cancels the dialog. Failures (including an empty message) are shown inside the dialog and can be retried. While a commit is in flight, all keys are ignored.
 
 ### Ignore Files with `.diffluxignore`
 

@@ -178,6 +178,176 @@ export function truncateLineToWidth(line, cols, startOffset = 0) {
 }
 
 /**
+ * Box height of the commit dialog: top border, title, input row, blank,
+ * error row, hint row, bottom border.
+ */
+const DIALOG_HEIGHT = 7;  
+
+/**
+ * Inner content width of the dialog box (border plus one padding column on
+ * each side).
+ * @param {number} width - Total box width in columns.
+ * @returns {number} Visible columns of dialog content.
+ */
+function dialogInnerWidth(width) {
+  return Math.max(0, width - 4); // eslint-disable-line no-magic-numbers
+}
+
+/**
+ * Pad an (ANSI-carrying) line out to a fixed visible width with spaces.
+ * Only pads; never shrinks.
+ * @param {string} line - Line that may contain ANSI SGR sequences.
+ * @param {number} width - Target visible width.
+ * @returns {string} Padded line.
+ */
+function padLineToWidth(line, width) {
+  const visible = lineVisibleWidth(line);
+  if (visible >= width) return line;
+  return line + " ".repeat(width - visible);
+}
+
+/**
+ * Truncate a plain (non-ANSI) line to a visible width, keeping the tail and
+ * prefixing an ellipsis.
+ * @param {string} text - Visible text (no ANSI).
+ * @param {number} width - Maximum visible width in columns.
+ * @returns {string} Truncated text.
+ */
+function truncateTail(text, width) {
+  if (width <= 0) return "";
+  if (text.length <= width) return text;
+  return `…${text.slice(text.length - (width - 1))}`;
+}
+
+/**
+ * Format a centered commit dialog.
+ * Pure function: sanitizes the inputs, computes the box geometry (clamped so
+ * the box never exceeds the terminal bounds) and renders each box line as a
+ * plain string. ANSI escapes inside the returned raw lines are allowed; the
+ * caller is responsible for absolute-positioning the box on screen.
+ * @param {object} options - Dialog options.
+ * @param {string} [options.message] - Single-line user-typed commit message.
+ * @param {string} [options.error] - Optional error message to render.
+ * @param {boolean} [options.committing] - Whether a commit is in flight.
+ * @param {number} [options.cols] - Terminal width in columns.
+ * @param {number} [options.rows] - Terminal height in rows.
+ * @returns {{lines: number, width: number, height: number, top: number, left: number, rawLines: string[]}} Box geometry and rendered lines.
+ */
+export function formatCommitDialog({ message = "", error = null, committing = false, cols = 80, rows = 24 } = {}) { // eslint-disable-line no-magic-numbers
+  // Single-line input: strip control characters and collapse newlines.
+  const safeMessage = sanitizeForTerminal(message ?? "").replace(/[\r\n]+/g, " ").trim();
+  const safeError = error ? sanitizeForTerminal(error).replace(/[\r\n]+/g, " ").trim() : "";
+
+  // Box width: 64 columns by default, at least 20 columns on normal terminals,
+  // shrunk for very small terminals so the box stays on screen.
+  let width = Math.min(64, Math.max(20, cols - 4)); // eslint-disable-line no-magic-numbers
+  if (width > cols - 2) { // eslint-disable-line no-magic-numbers
+    width = Math.max(cols - 2, 10); // eslint-disable-line no-magic-numbers
+  }
+  width = Math.min(width, cols);
+
+  const innerWidth = dialogInnerWidth(width);
+  const height = DIALOG_HEIGHT;
+
+  // Center the box on both axes, clamping so it never leaves the screen.
+  let left = Math.floor((cols - width) / 2); // eslint-disable-line no-magic-numbers
+  left = Math.max(0, Math.min(left, Math.max(0, cols - width)));
+  let top = Math.floor((rows - height) / 2); // eslint-disable-line no-magic-numbers
+  top = Math.max(1, Math.min(top, Math.max(1, rows - height)));
+
+  // Title row: "Commit" centered, bold.
+  const titleText = "Commit";
+  const titlePad = Math.max(0, Math.floor((innerWidth - titleText.length) / 2)); // eslint-disable-line no-magic-numbers
+  const titleContent = `${" ".repeat(titlePad)}${ANSI.BOLD}${titleText}${ANSI.RESET}${" ".repeat(Math.max(0, innerWidth - titleText.length - titlePad))}`;
+
+  // Input row: label + truncated message + block cursor (or committing note).
+  const label = "Message: ";
+  const cursor = "█";
+  let inputContent;
+  if (committing) {
+    const note = `${ANSI.DIM}Committing…${ANSI.RESET}`;
+    const noteVisible = "Committing…".length;  
+    const budget = Math.max(0, innerWidth - label.length - 1 - noteVisible);  
+    inputContent = `${label}${truncateTail(safeMessage, budget)} ${note}`;
+  } else {
+    const budget = Math.max(0, innerWidth - label.length - 1);  
+    inputContent = `${label}${truncateTail(safeMessage, budget)}${ANSI.BOLD}${cursor}${ANSI.RESET}`;
+  }
+
+  // Error row: red "Error: <message>" line, or a blank row.
+  let errorContent = "";
+  if (safeError) {
+    const errorPrefix = "Error: ";
+    const errorBudget = Math.max(0, innerWidth - errorPrefix.length);
+    errorContent = `${ANSI.RED}${errorPrefix}${truncateTail(safeError, errorBudget)}${ANSI.RESET}`;
+  }
+
+  // Hint row: dim key bindings, or the committing state.
+  const hintContent = committing
+    ? `${ANSI.DIM}Committing…${ANSI.RESET}`
+    : `${ANSI.DIM}Enter to commit · Esc to cancel${ANSI.RESET}`;
+
+  // Border lines: plain ASCII, kept within the box width.
+  const topBorder = truncateLineToWidth(`+${"-".repeat(Math.max(0, width - 2))}+`, width); // eslint-disable-line no-magic-numbers
+  const bottomBorder = topBorder;
+
+  // Build every box line: border, padded content rows, bottom border.
+  const rawLines = [
+    padLineToWidth(topBorder, width),
+    `| ${padLineToWidth(truncateLineToWidth(titleContent, innerWidth), innerWidth)} |`,
+    `| ${padLineToWidth(truncateLineToWidth(inputContent, innerWidth), innerWidth)} |`,
+    `| ${padLineToWidth("", innerWidth)} |`,
+    `| ${padLineToWidth(truncateLineToWidth(errorContent, innerWidth), innerWidth)} |`,
+    `| ${padLineToWidth(truncateLineToWidth(hintContent, innerWidth), innerWidth)} |`,
+    padLineToWidth(bottomBorder, width),
+  ];
+
+  return {
+    lines: rawLines.length,
+    width,
+    height,
+    top,
+    left,
+    rawLines,
+  };
+}
+
+/**
+ * Render a centered commit dialog to process.stdout.
+ * Writes the box with absolute cursor positioning (the caller has already
+ * rendered the watch frame) and leaves the cursor at the input row so it
+ * appears in-line. The screen is not cleared.
+ * @param {object} options - Dialog options (see formatCommitDialog).
+ * @param {string} [options.message] - Single-line user-typed commit message.
+ * @param {string} [options.error] - Optional error message to render.
+ * @param {boolean} [options.committing] - Whether a commit is in flight.
+ * @param {number} [options.cols] - Terminal width in columns.
+ * @param {number} [options.rows] - Terminal height in rows.
+ * @returns {void}
+ */
+export function renderCommitDialog({ message = "", error = null, committing = false, cols = 80, rows = 24 } = {}) { // eslint-disable-line no-magic-numbers
+  const dialog = formatCommitDialog({ message, error, committing, cols, rows });
+  const out = [];
+  for (let i = 0; i < dialog.rawLines.length; i++) {
+    out.push(`\x1b[${dialog.top + 1 + i};${dialog.left + 1}H`);
+    out.push(dialog.rawLines[i]);
+  }
+  // Leave the cursor at the input row (index 2), just past the input content.
+  const inputRowIndex = 2;  
+  const inputLine = dialog.rawLines[inputRowIndex];
+  // Strip the border frame ("| " on the left, padding and " |" on the right).
+  const inner = inputLine.replace(/^\| /, "").replace(/ \|$/, "");
+  const innerVisible = lineVisibleWidth(inner);
+  // Drop the padding spaces padded after the content (if any).
+  const trailingWhitespace = inner.match(/[ \t]+$/);
+  const contentEnd = Math.max(0, innerVisible - (trailingWhitespace ? trailingWhitespace[0].length : 0));
+  // Left border plus one padding column, then the content ends at contentEnd.
+  const cursorCol = Math.min(dialog.left + 2 + contentEnd, cols - 1) + 1; // eslint-disable-line no-magic-numbers
+  out.push(`\x1b[${dialog.top + 1 + inputRowIndex};${cursorCol}H`);  
+  process.stdout.write(out.join(""));
+}
+
+/**
  * Render a watch mode frame with scroll anchoring and status bars.
  * @param {string} content - Content to display.
  * @param {{scrollOffset: number}} state - Scroll state.

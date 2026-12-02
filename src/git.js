@@ -179,3 +179,14 @@ export async function getCurrentBranch(cwd) {
     return "(unknown)";
   }
 }
+
+/**
+ * Stage all changes (including untracked files) and commit with the given message.
+ * @param {string} cwd - Working directory.
+ * @param {string} message - Commit message.
+ * @returns {Promise<string>} stdout from the commit.
+ */
+export async function commitChanges(cwd, message) {
+  await runGit(["add", "--all"], cwd);
+  return runGit(["commit", "-m", message], cwd);
+}

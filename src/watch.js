@@ -6,9 +6,9 @@
 import fs from "fs";
 import path from "path";
 import chokidar from "chokidar";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus } from "./git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, commitChanges } from "./git.js";
 import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
-import { renderWatchFrame, setupRawInput, getTerminalDimensions, maxHorizontalOffset } from "./terminal.js";
+import { renderWatchFrame, renderCommitDialog, setupRawInput, getTerminalDimensions, maxHorizontalOffset } from "./terminal.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 
 /**
@@ -248,6 +248,73 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
   state.maxHOffset = maxHOffset;
 }
 
+/**
+ * Check whether a key string consists only of printable characters.
+ * Escape sequences (starting with ESC) are not printable; control characters
+ * (code < 0x20 or 0x7f) are not printable either.
+ * @param {string} key - Raw key string.
+ * @returns {boolean}
+ */
+const CONTROL_CHAR_LIMIT = 0x20; // control characters are code < 0x20
+const DELETE_CHAR_CODE = 0x7f;
+
+function isPrintableKey(key) {
+  if (!key || key.startsWith("\x1b")) return false;
+  for (const ch of key) {
+    const code = ch.codePointAt(0);
+    if (code < CONTROL_CHAR_LIMIT || code === DELETE_CHAR_CODE) return false;
+  }
+  return true;
+}
+
+/**
+ * Pure commit-dialog key handler. Maps a raw key (the result of
+ * `data.toString()`) against the dialog state and returns the next state plus
+ * a semantic action. No I/O, timers, or git calls happen here.
+ * @param {{open: boolean, message: string, error: string|null, committing: boolean}} dialogState - Current dialog state.
+ * @param {string} key - Raw key string.
+ * @returns {{dialogState: {open: boolean, message: string, error: string|null, committing: boolean}, action: "none"|"open"|"cancel"|"submit"}}
+ */
+export function applyDialogKey(dialogState, key) {
+  const state = dialogState ?? { open: false, message: "", error: null, committing: false };
+
+  // Dialog closed: only "c"/"C" opens it; everything else is ignored.
+  if (!state.open) {
+    if (key === "c" || key === "C") {
+      return { dialogState: { open: true, message: "", error: null, committing: false }, action: "open" };
+    }
+    return { dialogState: { ...state }, action: "none" };
+  }
+
+  // While committing, ignore every key.
+  if (state.committing) {
+    return { dialogState: { ...state }, action: "none" };
+  }
+
+  // Enter: submit request (caller validates the message).
+  if (key === "\r" || key === "\n") {
+    return { dialogState: { ...state }, action: "submit" };
+  }
+
+  // Esc and its common alternate forms: cancel, clearing the message.
+  if (key === "\x1b" || key === "\x1b[3~" || key === "\x1b[27;2u") {
+    return { dialogState: { open: false, message: "", error: null, committing: false }, action: "cancel" };
+  }
+
+  // Backspace: drop the last character (no-op when empty).
+  if (key === "\x7f" || key === "\b") {
+    return { dialogState: { ...state, message: state.message.slice(0, -1) }, action: "none" };
+  }
+
+  // Anything else printable is typed into the message (even "q" — the dialog
+  // owns all keys while open). Escape sequences and control chars are ignored.
+  if (isPrintableKey(key)) {
+    return { dialogState: { ...state, message: state.message + key }, action: "none" };
+  }
+
+  return { dialogState: { ...state }, action: "none" };
+}
+
 /** Default tree indent width (characters per connector/prefix). */
 const DEFAULT_TREE_INDENT = 3;
 
@@ -292,6 +359,8 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   let branchName = "";
   let summary = "";
 
+  let dialog = { open: false, message: "", error: null, committing: false };
+
   const scrollState = {
     scrollOffset: 0,
     maxScrollOffset: 0,
@@ -304,11 +373,43 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     normalizeScrollState(scrollState, content, getTerminalDimensions());
   }
 
+  // Draw the commit dialog on top of the watch frame, if it is open.
+  function renderDialog() {
+    if (!dialog.open) return;
+    const dims = getTerminalDimensions();
+    renderCommitDialog({ message: dialog.message, error: dialog.error, committing: dialog.committing, cols: dims.cols, rows: dims.rows });
+  }
+
   // Render the current content, no-op if nothing has been rendered yet.
   function render() {
-    if (prevContent === null) return;
+    if (prevContent === null) {
+      renderDialog();
+      return;
+    }
     normalizeScroll(prevContent);
     renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName);
+    renderDialog();
+  }
+
+  // Commit the staged changes with the typed message. Renders the dialog
+  // once when submitting and once when the result lands; never throws.
+  async function handleCommitSubmit() {
+    const trimmed = sanitizeForTerminal(dialog.message).replace(/[\r\n]+/g, " ").trim();
+    if (!trimmed) {
+      dialog = { ...dialog, error: "Commit message cannot be empty" };
+      render();
+      return;
+    }
+    dialog = { ...dialog, committing: true, error: null };
+    render();
+    try {
+      await commitChanges(currentDir, dialog.message);
+      dialog = { open: false, message: "", error: null, committing: false };
+      scheduleRefresh();
+    } catch (err) {
+      dialog = { ...dialog, error: err.message, committing: false };
+      render();
+    }
   }
 
   function scheduleRefresh() {
@@ -355,6 +456,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage || branchName !== prevBranchName) {
           normalizeScroll(content);
           renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName);
+          renderDialog();
           prevContent = content;
           prevSummary = summary;
           prevCommitMessage = commitMessage;
@@ -381,8 +483,29 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   // Keyboard handling
   const restoreTerminal = setupRawInput();
 
-  process.stdin.on("data", (data) => {
+  process.stdin.on("data", async (data) => {
     const key = data.toString();
+
+    // Commit dialog owns all keys while open — route before the normal
+    // key handlers so scroll keys are never swallowed or misinterpreted.
+    const { dialogState: newDialog, action } = applyDialogKey(dialog, key);
+    dialog = newDialog;
+    if (action === "cancel") {
+      render();
+      return;
+    }
+    if (action === "open") {
+      render();
+      return;
+    }
+    if (action === "submit") {
+      await handleCommitSubmit();
+      return;
+    }
+    if (dialog.open) {
+      render();
+      return;
+    }
 
     // Page Up: scroll up one full page
     if (key === "\x1b[5~") {

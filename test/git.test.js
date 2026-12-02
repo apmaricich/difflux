@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { parseNumstatOutput, getCurrentBranch } from "../src/git.js";
+import { parseNumstatOutput, getCurrentBranch, commitChanges } from "../src/git.js";
 
 describe("parseNumstatOutput", () => {
   test("parses normal text file changes", () => {
@@ -104,6 +104,49 @@ describe("getCurrentBranch", () => {
     try {
       const branch = await getCurrentBranch(dir);
       assert.strictEqual(branch, "(unknown)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("commitChanges", () => {
+  function makeRepo() {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-commit-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    writeFileSync(resolve(dir, "README.md"), "# Test\n");
+    execFileSync("git", ["add", "README.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "Initial commit"], { cwd: dir });
+    return dir;
+  }
+
+  test("stages modified and untracked files and commits with the given message", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "README.md"), "# Test\n\nModified\n");
+      writeFileSync(resolve(dir, "new-file.txt"), "untracked\n");
+      await commitChanges(dir, "My test commit");
+      const status = execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf-8" });
+      assert.strictEqual(status.trim(), "", "Working tree should be clean");
+      const subject = execFileSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf-8" }).trim();
+      assert.strictEqual(subject, "My test commit");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects with the git error message when there is nothing to commit", async () => {
+    const dir = makeRepo();
+    try {
+      await assert.rejects(
+        commitChanges(dir, "Should fail"),
+        (err) => {
+          assert(err instanceof Error);
+          return true;
+        }
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

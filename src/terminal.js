@@ -184,8 +184,9 @@ export function truncateLineToWidth(line, cols, startOffset = 0) {
  * @param {string} commitMessage - The most recent commit message.
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
+ * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  */
-export function renderWatchFrame(content, state, commitMessage, summary = null, folderName) {
+export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName) {
   const dims = getTerminalDimensions();
   const lines = content.split("\n");
   const totalLines = lines.length;
@@ -208,15 +209,38 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   // Top status bar (full width, with optional diff summary)
   const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
 
-  // Bottom status bar (truncated to terminal width so it never wraps)
-  const baseBottomText = "Watching... (q to quit)";
-  // Horizontal position indicator, kept at the left edge so it survives
-  // truncation on narrow terminals
-  const bottomText = maxHOffset > 0
-    ? `H ${hScrollOffset}/${maxHOffset} · ${baseBottomText}`
-    : baseBottomText;
+  // Bottom status bar: branch name (left) and the horizontal pan indicator
+  // (left), with the watching/quit text right-aligned. The watching text keeps
+  // right priority — the left segment is truncated with an ellipsis on narrow
+  // terminals, similar to formatTopStatusBar's left-truncation-first logic.
+  const rightText = "Watching... (q to quit)";
+  const branch = branchName ? sanitizeForTerminal(branchName) : "";
+  const panIndicator = maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset} · ` : "";
+  let leftText;
+  if (branch && panIndicator) leftText = `${branch} · ${panIndicator}`;
+  else if (branch) leftText = branch;
+  else leftText = panIndicator;
+
+  const maxWidth = dims.cols;
+  let right = rightText;
+  let left = leftText;
+  if (right.length > maxWidth - 1) {
+    // Watching text alone is too wide: give it the whole bar and truncate it.
+    // eslint-disable-next-line no-magic-numbers
+    right = `${right.slice(0, Math.max(0, maxWidth - 2))}…`;
+    left = "";
+  } else {
+    // Truncate the left segment to leave room for the right-aligned text.
+    const leftBudget = Math.max(0, maxWidth - right.length - 1);
+    if (left.length > leftBudget) {
+      left = `${left.slice(0, Math.max(0, leftBudget - 1))}…`;
+    }
+  }
+
+  const gap = Math.max(0, maxWidth - left.length - right.length);
+  const bottomVisible = `${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
   const bottomStatusBar = truncateLineToWidth(
-    `${ANSI.DIM}${bottomText}${ANSI.RESET}`,
+    `${ANSI.DIM}${bottomVisible}${ANSI.RESET}`,
     dims.cols,
   );
 

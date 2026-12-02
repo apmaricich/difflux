@@ -163,3 +163,19 @@ export async function listUntrackedFiles(cwd) {
     return [];
   }
 }
+
+/**
+ * Get the current branch name.
+ * @param {string} cwd - Working directory.
+ * @returns {Promise<string>} The trimmed branch name. Returns "(detached)" when the
+ *   HEAD is detached or has no commits, and "(unknown)" on any command failure.
+ */
+export async function getCurrentBranch(cwd) {
+  try {
+    const output = await runGit(["branch", "--show-current"], cwd);
+    const branch = output.trim();
+    return branch === "" ? "(detached)" : branch;
+  } catch {
+    return "(unknown)";
+  }
+}

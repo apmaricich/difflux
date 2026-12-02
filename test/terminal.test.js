@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, maxHorizontalOffset } from "../src/terminal.js";
+import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, maxHorizontalOffset, renderWatchFrame } from "../src/terminal.js";
 
 describe("getTerminalDimensions", () => {
   let originalLines;
@@ -273,5 +273,123 @@ describe("maxHorizontalOffset", () => {
 
   test("returns zero for empty content", () => {
     assert.strictEqual(maxHorizontalOffset([], 80), 0);
+  });
+});
+
+describe("renderWatchFrame footer", () => {
+  let originalLines;
+  let originalColumns;
+  let originalStdoutWrite;
+
+  function captureWrites(fn) {
+    const writes = [];
+    process.stdout.write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      fn();
+    } finally {
+      process.stdout.write = originalStdoutWrite;
+    }
+    return writes;
+  }
+
+  function bottomBarFrom(writes, rows) {
+    const idx = writes.findIndex((w) => w === `\x1b[${rows};1H`);
+    assert(idx !== -1, "Should write a cursor position for the bottom bar");
+    return writes[idx + 1];
+  }
+
+  beforeEach(() => {
+    originalLines = process.env.LINES;
+    originalColumns = process.env.COLUMNS;
+    originalStdoutWrite = process.stdout.write;
+    process.env.LINES = "10";
+    process.env.COLUMNS = "80";
+  });
+
+  afterEach(() => {
+    if (originalLines === undefined) {
+      delete process.env.LINES;
+    } else {
+      process.env.LINES = originalLines;
+    }
+    if (originalColumns === undefined) {
+      delete process.env.COLUMNS;
+    } else {
+      process.env.COLUMNS = originalColumns;
+    }
+    process.stdout.write = originalStdoutWrite;
+  });
+
+  function stripAnsi(s) {
+    return s.replace(/\x1b\[[0-9;]*m/g, "");
+  }
+
+  test("shows branch name left-aligned and watching text right-aligned", () => {
+    process.env.COLUMNS = "80";
+    const state = { scrollOffset: 0 };
+    const writes = captureWrites(() => {
+      renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo", "feature/login");
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("feature/login"), "Should include branch name");
+    assert(plain.includes("Watching... (q to quit)"), "Should include watching text");
+    assert(plain.endsWith("Watching... (q to quit)"), "Watching text should be right-aligned");
+    assert(plain.length <= 80, "Should fit within 80 columns");
+  });
+
+  test("truncates a long branch name with an ellipsis and keeps the right-aligned watching text", () => {
+    process.env.COLUMNS = "40";
+    const state = { scrollOffset: 0 };
+    const writes = captureWrites(() => {
+      renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo", "a-very-long-feature-branch-name-that-overflows-the-terminal");
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("…"), "Branch segment should be truncated with an ellipsis");
+    assert(plain.includes("Watching... (q to quit)"), "Watching text should still be present");
+    assert(plain.length <= 40, "Should fit within 40 columns");
+    assert(plain.endsWith("Watching... (q to quit)"), "Watching text should stay right-aligned");
+  });
+
+  test("shows the horizontal pan indicator left-aligned when maxHOffset > 0", () => {
+    process.env.COLUMNS = "60";
+    const content = "a".repeat(100);
+    const state = { scrollOffset: 0, hScrollOffset: 5 };
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main");
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("H 5/40"), "Should show the horizontal pan indicator");
+    assert(plain.includes("main"), "Should show the branch name");
+    assert(plain.includes("Watching... (q to quit)"), "Watching text should still be present");
+    assert(plain.length <= 60, "Should fit within 60 columns");
+  });
+
+  test("sanitizes the branch name (strips ANSI and control characters)", () => {
+    process.env.COLUMNS = "80";
+    const state = { scrollOffset: 0 };
+    const writes = captureWrites(() => {
+      renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo", "fe\x1b[32mature\x07\x1b[1m");
+    });
+    const bottom = bottomBarFrom(writes, 10);
+    assert(!bottom.includes("\x07"), "Should not contain control characters");
+    assert(!bottom.includes("\x1b[32m"), "Should not contain ANSI escape sequences");
+    assert(!bottom.includes("\x1b[1m"), "Should not contain bold sequences");
+    assert(stripAnsi(bottom).includes("feature"), "Should strip ANSI and keep the text");
+  });
+
+  test("works without a branch name (backward compatible)", () => {
+    process.env.COLUMNS = "80";
+    const state = { scrollOffset: 0 };
+    const writes = captureWrites(() => {
+      renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo");
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(!plain.includes("·"), "Should not show a separator without a branch");
+    assert(plain.trim() === "Watching... (q to quit)", "Should show just the watching text, right-aligned");
+    assert(plain.endsWith("Watching... (q to quit)"));
+    assert(plain.length <= 80);
   });
 });

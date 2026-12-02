@@ -1,6 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert";
-import { parseNumstatOutput } from "../src/git.js";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { parseNumstatOutput, getCurrentBranch } from "../src/git.js";
 
 describe("parseNumstatOutput", () => {
   test("parses normal text file changes", () => {
@@ -56,6 +60,52 @@ describe("parseNumstatOutput", () => {
     for (const r of results) {
       assert(!Number.isNaN(r.additions), `additions is NaN for ${r.path}`);
       assert(!Number.isNaN(r.deletions), `deletions is NaN for ${r.path}`);
+    }
+  });
+});
+
+describe("getCurrentBranch", () => {
+  function makeRepo() {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-branch-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    writeFileSync(resolve(dir, "README.md"), "# Test\n");
+    execFileSync("git", ["add", "README.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "Initial commit"], { cwd: dir });
+    return dir;
+  }
+
+  test("returns the current branch name", async () => {
+    const dir = makeRepo();
+    try {
+      const branch = await getCurrentBranch(dir);
+      const expected = execFileSync("git", ["branch", "--show-current"], { cwd: dir, encoding: "utf-8" }).trim();
+      assert.strictEqual(branch, expected);
+      assert(branch !== "", "Expected a branch name");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns (detached) when HEAD is detached", async () => {
+    const dir = makeRepo();
+    try {
+      execFileSync("git", ["checkout", "-q", "--detach", "HEAD"], { cwd: dir });
+      const branch = await getCurrentBranch(dir);
+      assert.strictEqual(branch, "(detached)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns (unknown) when cwd is not a git repo", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-branch-notrepo-"));
+    try {
+      const branch = await getCurrentBranch(dir);
+      assert.strictEqual(branch, "(unknown)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

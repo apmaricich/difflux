@@ -6,7 +6,7 @@
 import fs from "fs";
 import path from "path";
 import chokidar from "chokidar";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, listUntrackedFiles, listFileStatus } from "./git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus } from "./git.js";
 import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
 import { renderWatchFrame, setupRawInput, getTerminalDimensions, maxHorizontalOffset } from "./terminal.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
@@ -286,8 +286,10 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   let prevContent = null;
   let prevSummary = "";
   let prevCommitMessage = "";
+  let prevBranchName = "";
   let refreshTriggered = false;
   let commitMessage = "";
+  let branchName = "";
   let summary = "";
 
   const scrollState = {
@@ -306,7 +308,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   function render() {
     if (prevContent === null) return;
     normalizeScroll(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName);
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName);
   }
 
   function scheduleRefresh() {
@@ -327,8 +329,9 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         }
         lastPoll = Date.now();
 
-        // Fetch latest commit message and summary on each refresh
+        // Fetch latest commit message and branch name on each refresh
         commitMessage = await getLatestCommitMessage(currentDir);
+        branchName = await getCurrentBranch(currentDir);
         summary = "";
 
         if (command === "tree") {
@@ -349,12 +352,13 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         }
 
         // Detect changes
-        if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage) {
+        if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage || branchName !== prevBranchName) {
           normalizeScroll(content);
-          renderWatchFrame(content, scrollState, commitMessage, summary, folderName);
+          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName);
           prevContent = content;
           prevSummary = summary;
           prevCommitMessage = commitMessage;
+          prevBranchName = branchName;
         }
       } catch {
         // Ignore transient errors during watch

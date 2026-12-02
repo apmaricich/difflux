@@ -14,8 +14,8 @@
 - Live watch mode: `difflux --watch [path]` and `difflux tree --watch [path]` — uses `chokidar` filesystem notifications plus periodic `git diff` polling (default 1000ms, configurable via `--interval=1..60000`) to refresh automatically. `--interval` is validated as a finite positive integer between 1 and 60000 milliseconds.
 - `.diffluxignore` support: a `.diffluxignore` file in the working directory lists gitignore-style patterns to exclude from watch/diff output. Blank lines and lines starting with `#` are ignored. Default ignores (applied always): `node_modules/`, `.git/`, `dist/`, `build/`, `tmp/`, `coverage/`, `.cache/`, `.next/`, `.nuxt/`, `.vite/`, `__pycache__/`, `*.pyc`, `*.log`, `.DS_Store`.
 - Plugin-tree directory: `plugin-tree/` contains an OpenCode TUI plugin (`src/index.ts`, `src/tui.tsx`, `src/ansi.ts`) that displays the changed-files tree in the OpenCode sidebar. Install by copying `plugin-tree/` into `~/.config/opencode/plugins/` and adding it to the OpenCode server config's `plugins` array.
-- Custom terminal renderer with scroll anchoring: `↑`/`↓` (or `k`/`j`) to scroll, `Page Up`/`Page Down` to scroll by page, `g`/`G` to jump to top/bottom, `r` to refresh while retaining position, `q` or `Ctrl+C` to quit. Shows "New changes available — press r to refresh" when scrolled up.
-- Watch mode shows a persistent top status bar (latest commit message) and a bottom status bar with scroll position/refresh prompts.
+- Custom terminal renderer with scroll anchoring: `↑`/`↓` (or `k`/`j`) to scroll, `Page Up`/`Page Down` to scroll by page, `g`/`G` to jump to top/bottom, `q` or `Ctrl+C` to quit.
+- Watch mode shows a persistent top status bar (latest commit message) and a bottom status bar with scroll position.
 - Git exit code 1 from `git diff` is treated as success (no changes); actual failures are rejected.
 - `--no-ext-diff` is passed to Git to prevent external diff programs from executing.
 - `--context=N` specifies the number of context lines in diff output (default 0, max 100). CLI flag overrides config.

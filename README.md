@@ -164,14 +164,13 @@ Customize the polling interval:
 difflux tree --watch --interval=250
 ```
 
-Watch mode displays a persistent top status bar showing the most recent commit message and a bottom status bar with scroll position and refresh prompts. The top status bar remains visible while scrolling.
+Watch mode displays a persistent top status bar showing the most recent commit message and a bottom status bar with scroll position. The top status bar remains visible while scrolling.
 
 Terminal controls:
 
 - `j` / `k` — scroll down / up
 - `Page Up` / `Page Down` — scroll up / down by one page
 - `g` / `G` — jump to the top / bottom
-- `r` — refresh while retaining the current relative scroll position
 - `q` — quit the watcher
 - `Ctrl+C` — stop the watcher
 

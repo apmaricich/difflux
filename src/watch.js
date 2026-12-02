@@ -405,15 +405,6 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       process.exit(0);
     }
 
-    // r to refresh
-    if (key === "r" || key === "R") {
-      scrollState.scrollOffset = scrollState.maxScrollOffset;
-      prevContent = null;
-      prevSummary = "";
-      prevCommitMessage = "";
-      scheduleRefresh();
-    }
-
     // Up arrow: scroll up (show earlier content)
     if (key === "k") {
       if (scrollState.scrollOffset > 0) {

@@ -207,17 +207,14 @@ export function renderWatchFrame(content, state, commitMessage, summary = null) 
   const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols);
 
   // Bottom status bar (truncated to terminal width so it never wraps)
-  const atBottom = startLine >= maxOffset;
-  const baseBottomText = !atBottom
-    ? "New changes available — press r to refresh"
-    : "Watching... (q to quit)";
+  const baseBottomText = "Watching... (q to quit)";
   // Horizontal position indicator, kept at the left edge so it survives
   // truncation on narrow terminals
   const bottomText = maxHOffset > 0
     ? `H ${hScrollOffset}/${maxHOffset} · ${baseBottomText}`
     : baseBottomText;
   const bottomStatusBar = truncateLineToWidth(
-    `${!atBottom ? `${ANSI.BOLD}${ANSI.UNDERLINE}` : ANSI.DIM}${bottomText}${ANSI.RESET}`,
+    `${ANSI.DIM}${bottomText}${ANSI.RESET}`,
     dims.cols,
   );
 

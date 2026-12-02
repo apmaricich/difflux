@@ -19,7 +19,7 @@ writeFileSync(TEST_CONFIG_PATH, JSON.stringify({ context: 0 }));
 function runCli(args, cwd) {
   try {
     // Always pass an explicit config path so user's config doesn't interfere
-    const allArgs = [...args, "--config=" + TEST_CONFIG_PATH, "--cwd=" + cwd];
+    const allArgs = [...args, `--config=${TEST_CONFIG_PATH}`, `--cwd=${cwd}`];
     const stdout = execFileSync(
       "node",
       [CLI, ...allArgs],
@@ -44,7 +44,7 @@ function runCli(args, cwd) {
  */
 function runCliWithConfig(configPath, args, cwd) {
   try {
-    const allArgs = ["--config=" + configPath, ...args, "--cwd=" + cwd];
+    const allArgs = [`--config=${configPath}`, ...args, `--cwd=${cwd}`];
     const stdout = execFileSync(
       "node",
       [CLI, ...allArgs],

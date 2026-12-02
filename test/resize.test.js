@@ -228,7 +228,7 @@ describe("file header offset helpers", () => {
 
 describe("horizontal pan state", () => {
   const content = Array.from({ length: 20 }, (_, i) =>
-    i === 5 ? "wide line " + "x".repeat(80) : `line ${i}`,
+    i === 5 ? `wide line ${"x".repeat(80)}` : `line ${i}`,
   ).join("\n");
 
   test("normalizes hScrollOffset to the widest line's overflow", () => {

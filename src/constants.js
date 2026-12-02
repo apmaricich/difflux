@@ -26,6 +26,7 @@ export const ANSI = {
   UNDERLINE: "\x1b[4m",
   BG_LIGHT_GRAY: "\x1b[48;5;250m",
   FG_BLACK: "\x1b[30m",
+  STRIKE: "\x1b[9m",
 };
 
 export const TERMINAL = {

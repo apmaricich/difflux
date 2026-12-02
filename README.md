@@ -18,6 +18,7 @@ The tool was built to make it easier to review what an AI agent is changing in a
 ## Features
 
 - Display a complete diff between `HEAD` and the current working tree.
+- Render each hunk line with side-by-side old/new line numbers (`old │ new  <content>`) and collapse changed lines into a single line with word-level inline highlighting — inserted words highlighted green, deleted words struck-through red.
 - Limit output to a specific file or directory.
 - View changed files as a sorted directory tree with addition and deletion counts, including untracked files labeled "(New)".
 - Watch a repository for live changes using filesystem notifications plus periodic polling.
@@ -202,6 +203,22 @@ The diff view shows no context lines by default. Use `--context=N` to include `N
 difflux --context=3
 difflux --context=3 src
 ```
+
+### Side-by-side Line Numbers
+
+Each line in the diff view shows the old and new line numbers in a gutter, separated by a box-drawing pipe: `<old> │ <new>  <content>`. Context lines show both numbers in plain text; a missing number is shown as an em dash.
+
+Changed lines (a run of deletions followed by a run of additions in one hunk) collapse into a single output line with a word-level inline diff — the inserted words are highlighted green (background green), the deleted words are struck-through red, and matched words render as plain text.
+
+```text
+3 │ 3  function render(input) {
+5 │ 5  let timeout = 5000;
+— │ 6  handle("fatal")
+```
+
+The middle line is a changed line: the inserted word (`5000`) is highlighted green and the deleted word (`1000`) is struck-through red; matched words render as plain text. A context line shows both numbers in plain text, and a missing number is an em dash.
+
+Unpaired deletions render as `<old> │ —` with the whole line struck-through red; unpaired additions render as `— │ <new>` with the whole line highlighted green. `\ No newline at end of file` markers still render dim as metadata, with no line number.
 
 ### Configuration File
 

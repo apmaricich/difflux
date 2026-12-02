@@ -7,7 +7,8 @@
 
 ## Implemented capabilities
 
-- One-shot diff view: `difflux [path]` — shows colored diff between HEAD and working tree.
+- One-shot diff view: `difflux [path]` — shows colored diff between HEAD and working tree; each hunk line renders with a side-by-side old/new line-number gutter (`<old> │ <new>  <content>`).
+- Changed lines (a run of deletions followed by a run of additions in one hunk) collapse into one output line with a word-level inline diff: inserted words are highlighted green, deleted words are struck-through red, matched words render as plain text. Unpaired deletions render as `<old> │ —` with the line struck-through red; unpaired additions render as `— │ <new>` with the line highlighted green. Context lines show both numbers in plain text; `\ No newline at end of file` markers still render dim with no line number.
 - Changed-files tree view: `difflux tree [path]` — shows directory tree of changed files with addition/deletion counts.
 - Untracked files appear in the tree view with an "(New)" label; when both modified and untracked files exist, they are shown in separate "Modified:" and "Untracked:" sections (uses `git ls-files -o --exclude-standard -z`).
 - Live watch mode: `difflux --watch [path]` and `difflux tree --watch [path]` — uses `chokidar` filesystem notifications plus periodic `git diff` polling (default 1000ms, configurable via `--interval=1..60000`) to refresh automatically. `--interval` is validated as a finite positive integer between 1 and 60000 milliseconds.

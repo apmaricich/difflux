@@ -8,6 +8,9 @@ import assert from "node:assert";
 
 const CLI = resolve(fileURLToPath(import.meta.url), "../..", "index.js");
 
+// Strip ANSI escape sequences so content assertions can match plain text.
+const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
 // Create an empty config file to prevent the user's config from affecting tests
 const TEST_CONFIG_DIR = mkdtempSync(resolve(tmpdir(), "difflux-test-config-"));
 const TEST_CONFIG_PATH = resolve(TEST_CONFIG_DIR, "config.json");
@@ -129,8 +132,9 @@ describe("difflux", () => {
     try {
       writeFileSync(resolve(repo, "README.md"), "# Test\nChanged\n");
       const result = runCli([], repo);
-      assert(result.stdout.includes("README.md"), "Should show modified file");
-      assert(result.stdout.includes("+Changed"), "Should show added line");
+      const out = stripAnsi(result.stdout);
+      assert(out.includes("README.md"), "Should show modified file");
+      assert(out.includes("Changed"), "Should show added line");
     } finally {
       rmSync(repo, { recursive: true });
     }
@@ -221,18 +225,19 @@ describe("difflux", () => {
     try {
       modifyLine5(repo);
       const result = runCli([], repo);
+      const out = stripAnsi(result.stdout);
 
       // With context=0, difflux shows only the modified line(s)
-      assert(result.stdout.includes("line 5 MODIFIED"), "Should show modified line");
-      assert(result.stdout.includes("line 5"), "Should show original line number");
+      assert(out.includes("line 5 MODIFIED"), "Should show modified line");
+      assert(out.includes("line 5"), "Should show original line number");
 
       // No context lines should appear
       assert(
-        !result.stdout.includes("line 3"),
+        !out.includes("line 3"),
         "Default context=0 should not show line 3 as context"
       );
       assert(
-        !result.stdout.includes("line 7"),
+        !out.includes("line 7"),
         "Default context=0 should not show line 7 as context"
       );
     } finally {
@@ -245,15 +250,16 @@ describe("difflux", () => {
     try {
       modifyLine5(repo);
       const result = runCli(["--context=2"], repo);
+      const out = stripAnsi(result.stdout);
 
       // With context=2, difflux shows 2 lines above and below
-      assert(result.stdout.includes("line 5 MODIFIED"), "Should show modified line");
+      assert(out.includes("line 5 MODIFIED"), "Should show modified line");
       assert(
-        result.stdout.includes("line 3"),
+        out.includes("line 3"),
         "Context=2 should show line 3 (above)"
       );
       assert(
-        result.stdout.includes("line 7"),
+        out.includes("line 7"),
         "Context=2 should show line 7 (below)"
       );
     } finally {
@@ -270,15 +276,16 @@ describe("difflux", () => {
 
       modifyLine5(repo);
       const result = runCliWithConfig(configPath, [], repo);
+      const out = stripAnsi(result.stdout);
 
       // With config context=3, should show 3 lines above and below
-      assert(result.stdout.includes("line 5 MODIFIED"), "Should show modified line");
+      assert(out.includes("line 5 MODIFIED"), "Should show modified line");
       assert(
-        result.stdout.includes("line 2"),
+        out.includes("line 2"),
         "Config context=3 should show line 2 (above)"
       );
       assert(
-        result.stdout.includes("line 8"),
+        out.includes("line 8"),
         "Config context=3 should show line 8 (below)"
       );
     } finally {
@@ -299,20 +306,21 @@ describe("difflux", () => {
 
       // Use CLI --context=1 (overrides config's 5)
       const result = runCliWithConfig(configPath, ["--context=1"], repo);
+      const out = stripAnsi(result.stdout);
 
       // Should show context=1 behavior (1 line above and below)
-      assert(result.stdout.includes("line 5 MODIFIED"), "Should show modified line");
+      assert(out.includes("line 5 MODIFIED"), "Should show modified line");
       assert(
-        result.stdout.includes("line 4"),
+        out.includes("line 4"),
         "CLI context=1 should show line 4 (above)"
       );
       assert(
-        result.stdout.includes("line 6"),
+        out.includes("line 6"),
         "CLI context=1 should show line 6 (below)"
       );
       // Should NOT show 5 context lines (would include line 1 and line 10)
       assert(
-        !result.stdout.includes("line 1"),
+        !out.includes("line 1"),
         "CLI context=1 should not show line 1 (would require context=5)"
       );
     } finally {
@@ -341,12 +349,13 @@ describe("difflux", () => {
       // --context=2.5 should be truncated to 2 by parseInt
       const result = runCli(["--context=2.5"], repo);
       // Truncated to 2, so should show context=2 behavior
+      const out = stripAnsi(result.stdout);
       assert(
-        result.stdout.includes("line 5 MODIFIED"),
+        out.includes("line 5 MODIFIED"),
         "Should show modified line with truncated context"
       );
       assert(
-        result.stdout.includes("line 3"),
+        out.includes("line 3"),
         "Context=2.5 should be truncated to 2 and show line 3"
       );
     } finally {
@@ -372,14 +381,15 @@ describe("difflux", () => {
     try {
       modifyLine5(repo);
       const result = runCli(["--context=0"], repo);
-      assert(result.stdout.includes("line 5 MODIFIED"), "Should show modified line");
+      const out = stripAnsi(result.stdout);
+      assert(out.includes("line 5 MODIFIED"), "Should show modified line");
       // With explicit context=0, no surrounding context
       assert(
-        !result.stdout.includes("line 3"),
+        !out.includes("line 3"),
         "Explicit --context=0 should not show line 3"
       );
       assert(
-        !result.stdout.includes("line 7"),
+        !out.includes("line 7"),
         "Explicit --context=0 should not show line 7"
       );
     } finally {
@@ -392,14 +402,15 @@ describe("difflux", () => {
     try {
       modifyLine5(repo);
       const result = runCli(["--context=100"], repo);
-      assert(result.stdout.includes("line 5 MODIFIED"), "Should show modified line");
+      const out = stripAnsi(result.stdout);
+      assert(out.includes("line 5 MODIFIED"), "Should show modified line");
       // With context=100, should include all lines (10 is well within limit)
       assert(
-        result.stdout.includes("line 1"),
+        out.includes("line 1"),
         "Context=100 should include line 1 as context"
       );
       assert(
-        result.stdout.includes("line 10"),
+        out.includes("line 10"),
         "Context=100 should include line 10 as context"
       );
     } finally {
@@ -416,13 +427,14 @@ describe("difflux", () => {
 
       modifyLine5(repo);
       const result = runCliWithConfig(configPath, [], repo);
-      assert(result.stdout.includes("line 5 MODIFIED"), "Should show modified line");
+      const out = stripAnsi(result.stdout);
+      assert(out.includes("line 5 MODIFIED"), "Should show modified line");
       assert(
-        !result.stdout.includes("line 3"),
+        !out.includes("line 3"),
         "Config context=0 should not show line 3"
       );
       assert(
-        !result.stdout.includes("line 7"),
+        !out.includes("line 7"),
         "Config context=0 should not show line 7"
       );
     } finally {

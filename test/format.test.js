@@ -9,6 +9,9 @@ import {
   formatTreeSummary,
 } from "../src/format.js";
 
+// Strip ANSI escape sequences so content assertions can match plain text.
+const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
 describe("sanitizeForTerminal", () => {
   test("preserves plain text unchanged", () => {
     assert.strictEqual(sanitizeForTerminal("hello world"), "hello world");
@@ -61,9 +64,10 @@ describe("formatDiffOutput", () => {
       "",
     ].join("\n");
     const out = formatDiffOutput(diff);
+    const text = stripAnsi(out);
     assert(out.includes("./file.txt"), "Should show the file path");
-    assert(out.includes("+new line"), "Should show the added line");
-    assert(out.includes("-old line"), "Should show the deleted line");
+    assert(text.includes("new"), "Should show the added line");
+    assert(text.includes("old"), "Should show the deleted line");
     assert(out.includes("+1"), "Should show addition count");
     assert(out.includes("-1"), "Should show deletion count");
   });
@@ -512,5 +516,104 @@ describe("formatTreeSummary", () => {
   test("returns empty string when there is nothing to show", () => {
     assert.strictEqual(formatTreeSummary([], []), "");
     assert.strictEqual(formatTreeSummary([], undefined), "");
+  });
+});
+
+describe("line renderer", () => {
+  const diff = (inner) => [
+    "diff --git a/file.txt b/file.txt",
+    "index 111..222 100644",
+    "--- a/file.txt",
+    "+++ b/file.txt",
+    ...inner,
+    "",
+  ].join("\n");
+
+  const gutterLines = (out) => out.split("\n").filter((l) => l.includes("│"));
+
+  test("single modified line renders as ONE output line with word-level highlight", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1 +1 @@",
+      "-old line",
+      "+new line",
+    ]));
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 1, "Changed line should render as a single line, not one per diff line");
+    assert(out.includes("1 │ 1"), "Gutter should show both old and new numbers");
+    assert(out.includes("\x1b[32m"), "Inserted word should be highlighted with green text");
+    assert(out.includes("\x1b[9m"), "Deleted word should be struck-through");
+  });
+
+  test("context lines show both old and new numbers", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,3 +1,3 @@",
+      " line 1",
+      "-line 2",
+      "+line two",
+      " line 3",
+    ]));
+    assert(out.includes("1 │ 1"), "Context line above should show both numbers");
+    assert(out.includes("2 │ 2"), "Changed line should show both numbers");
+    assert(out.includes("3 │ 3"), "Context line below should show both numbers");
+    assert(out.includes("line 1"), "Context line above should be rendered");
+    assert(out.includes("line 3"), "Context line below should be rendered");
+  });
+
+  test("unpaired deletion renders with old number, em dash, and struck-through text", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,1 @@",
+      "-line 1",
+      "-line 2",
+      " line 3",
+    ]));
+    assert(out.includes("1 │ —  "), "Unpaired deletion should show old number with em dash new column");
+    assert(out.includes("2 │ —  "), "Second unpaired deletion should show old number with em dash new column");
+    assert(out.includes("\x1b[9m\x1b[31mline 1"), "Deleted text should be struck-through red");
+    const deletedLines = gutterLines(out).filter((l) => l.includes("line 1") || l.includes("line 2"));
+    assert(deletedLines.length === 2, "Both deleted lines should render");
+    for (const line of deletedLines) {
+      assert(line.includes("│ —"), "Deleted lines should show an em dash in the new column");
+    }
+  });
+
+  test("unpaired addition renders with em dash, new number, and green text", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,1 +1,2 @@",
+      " line 1",
+      "+line 2",
+      "+line 3",
+    ]));
+    assert(out.includes("— │ 2  "), "Unpaired addition should show em dash old column");
+    assert(out.includes("— │ 3  "), "Second unpaired addition should show em dash old column");
+    assert(out.includes("\x1b[32mline 2"), "Added text should be rendered with green text");
+    assert(!gutterLines(out).some((l) => l.includes("line 2") && /^\s*\d+/.test(l)), "Added lines should not gain an old-column number");
+  });
+
+  test("pair with differing old/new numbers renders both", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -47,1 +41,1 @@",
+      "-old",
+      "+new",
+    ]));
+    assert(out.includes("47 │ 41"), "Gutter should show old and new line numbers");
+  });
+
+  test("'\\\\ No newline at end of file' renders as dim no-gutter metadata", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,1 +1,1 @@",
+      "-old",
+      "\\ No newline at end of file",
+      "+new",
+      "\\ No newline at end of file",
+    ]));
+    const lines = out.split("\n");
+    const metadataLines = lines.filter((l) => l.includes("No newline at end of file"));
+    assert.strictEqual(metadataLines.length, 2, "Both no-newline markers should render");
+    for (const line of metadataLines) {
+      assert(line.includes("\x1b[2m"), "Metadata line should render dim");
+      assert(!/^\s*\d/.test(line), "Metadata line should not carry a line number");
+      assert(!line.includes("\x1b[32m") && !line.includes("\x1b[9m") && !line.includes("\x1b[31m"), "Metadata line should not carry highlighting");
+    }
+    assert(gutterLines(out).length === 1, "Metadata lines should not count as content lines");
   });
 });

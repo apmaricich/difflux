@@ -28,6 +28,115 @@ export function formatLineCounts(additions, deletions) {
 }
 
 /**
+ * Split a line into word and whitespace tokens.
+ * Words are runs of non-whitespace characters; whitespace is kept as
+ * separate tokens so the rendered output preserves the original spacing.
+ * Empty input yields no tokens; whitespace-only input yields just the
+ * whitespace tokens.
+ * @param {string} text - Line to tokenize.
+ * @returns {string[]} Ordered tokens, each either a word or a whitespace run.
+ */
+export function tokenizeWords(text) {
+  if (!text) return [];
+  return text.match(/\S+|\s+/g) ?? [];
+}
+
+/**
+ * Render a word-level diff between an old and a new line.
+ * The two token sequences are partitioned into maximal regions via an LCS:
+ * matched regions (kept tokens) separated by edit blocks. Within an edit
+ * block, new-side inserted tokens render highlighted green (green text) and old-side deleted tokens render struck-through red; matched
+ * tokens render as plain text. Whitespace tokens are always plain, never
+ * highlighted.
+ * @param {string} oldText - Original line.
+ * @param {string} newText - Replacement line.
+ * @returns {string} Rendered line with ANSI highlighting.
+ */
+export function renderWordDiff(oldText, newText) {
+  const oldTokens = tokenizeWords(oldText);
+  const newTokens = tokenizeWords(newText);
+
+  // LCS DP table: dp[i][j] = length of the longest common subsequence of
+  // oldTokens[i:] and newTokens[j:].
+  const m = oldTokens.length;
+  const n = newTokens.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      if (oldTokens[i] === newTokens[j]) {
+        dp[i][j] = dp[i + 1][j + 1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+  }
+
+  // Partition into maximal regions of matched tokens and edit blocks.
+  const regions = []; // { kind: "matched", tokens: [] } | { kind: "edit", oldSide: [], newSide: [] }
+  let currentRegion = null;
+  let i = 0;
+  let j = 0;
+  while (i < m || j < n) {
+    if (i < m && j < n && oldTokens[i] === newTokens[j]) {
+      if (!currentRegion || currentRegion.kind !== "matched") {
+        currentRegion = { kind: "matched", tokens: [] };
+        regions.push(currentRegion);
+      }
+      currentRegion.tokens.push(oldTokens[i]);
+      i++;
+      j++;
+    } else {
+      if (!currentRegion || currentRegion.kind !== "edit") {
+        currentRegion = { kind: "edit", oldSide: [], newSide: [] };
+        regions.push(currentRegion);
+      }
+      if (i < m && (j >= n || (dp[i + 1][j] > dp[i][j + 1]))) {
+        currentRegion.oldSide.push(oldTokens[i]);
+        i++;
+      } else {
+        currentRegion.newSide.push(newTokens[j]);
+        j++;
+      }
+    }
+  }
+
+  const parts = [];
+  for (const region of regions) {
+    if (region.kind === "matched") {
+      parts.push(region.tokens.join(""));
+      continue;
+    }
+    const bothSides = region.oldSide.length > 0 && region.newSide.length > 0;
+    // Trailing whitespace of the inserted side is redundant when the deleted
+    // side follows: a single plain space separates them.
+    const newSide = [...region.newSide];
+    if (bothSides) {
+      while (newSide.length && /\s/.test(newSide[newSide.length - 1])) {
+        newSide.pop();
+      }
+    }
+    const render = (tokens, highlight) =>
+      tokens
+        .map((token) => {
+          if (/\s/.test(token)) return token;
+          return highlight === "inserted"
+            ? `${ANSI.GREEN}${token}${ANSI.RESET}`
+            : `${ANSI.STRIKE}${ANSI.RED}${token}${ANSI.RESET}`;
+        })
+        .join("");
+    const newText = render(newSide, "inserted");
+    const oldText = render(region.oldSide, "deleted");
+    parts.push(newText);
+    if (bothSides) {
+      parts.push(" ");
+    }
+    parts.push(oldText);
+  }
+
+  return parts.join("");
+}
+
+/**
  * Count additions and deletions in a raw per-file diff block.
  * @param {string} file - Raw diff content for one file.
  * @returns {{additions: number, deletions: number}}
@@ -151,27 +260,91 @@ function formatFile(file, statusMap) {
 
     let oldLine = hunk.oldStart;
     let newLine = hunk.newStart;
-    const formattedLines = hunk.lines.map((line) => {
-      // "\\ No newline at end of file" is metadata, not a content line
+
+    // Build typed records in diff order: context / deletion / addition / metadata.
+    const records = [];
+    for (const line of hunk.lines) {
       if (line.startsWith("\\ No newline")) {
-        return `${ANSI.DIM}${line}${ANSI.RESET}`;
+        records.push({ type: "metadata", text: line });
+      } else if (line.startsWith("+")) {
+        records.push({ type: "addition", text: line.slice(1), newLine: newLine++ });
+      } else if (line.startsWith("-")) {
+        records.push({ type: "deletion", text: line.slice(1), oldLine: oldLine++ });
+      } else {
+        // Context line: strip the leading diff marker space.
+        const text = line.startsWith(" ") ? line.slice(1) : line;
+        records.push({ type: "context", text, oldLine: oldLine++, newLine: newLine++ });
       }
-      if (line.startsWith("+")) {
-        const lineNum = String(newLine).padStart(padWidth);
-        newLine++;
-        return `${lineNum}  ${ANSI.GREEN}+${line.slice(1)}${ANSI.RESET}`;
+    }
+
+    // Gutter: <old> │ <new>  <content>, columns padded to padWidth. A missing
+    // number is an em dash, left-padded to padWidth.
+    const gutter = (oldCol, newCol) => `${oldCol} \u2502 ${newCol}  `;
+    const pad = (value) => String(value).padStart(padWidth);
+    const missing = () => "\u2014".padStart(padWidth);
+
+    const renderContext = (rec) =>
+      `${gutter(pad(rec.oldLine), pad(rec.newLine))}${rec.text}`;
+    const renderPair = (deletion, addition) =>
+      `${gutter(pad(deletion.oldLine), pad(addition.newLine))}${renderWordDiff(deletion.text, addition.text)}`;
+    const renderUnpairedDeletion = (deletion) =>
+      `${gutter(pad(deletion.oldLine), missing())}${ANSI.STRIKE}${ANSI.RED}${deletion.text}${ANSI.RESET}`;
+    const renderUnpairedAddition = (addition) =>
+      `${gutter(missing(), pad(addition.newLine))}${ANSI.GREEN}${addition.text}${ANSI.RESET}`;
+    const renderMetadata = (meta) => `${ANSI.DIM}${meta.text}${ANSI.RESET}`;
+
+    const formattedLines = [];
+    let current = null;
+
+    const flushBlock = () => {
+      if (!current) return;
+      const pairs = Math.min(current.deletions.length, current.additions.length);
+      for (let k = 0; k < pairs; k++) {
+        formattedLines.push(renderPair(current.deletions[k], current.additions[k]));
       }
-      if (line.startsWith("-")) {
-        const lineNum = String(oldLine).padStart(padWidth);
-        oldLine++;
-        return `${lineNum}  ${ANSI.RED}-${line.slice(1)}${ANSI.RESET}`;
+      for (let k = pairs; k < current.deletions.length; k++) {
+        formattedLines.push(renderUnpairedDeletion(current.deletions[k]));
       }
-      // Context line: show new line number
-      const lineNum = String(newLine).padStart(padWidth);
-      oldLine++;
-      newLine++;
-      return `${lineNum}  ${line}`;
-    });
+      for (let k = pairs; k < current.additions.length; k++) {
+        formattedLines.push(renderUnpairedAddition(current.additions[k]));
+      }
+      for (const meta of current.trailing) {
+        formattedLines.push(renderMetadata(meta));
+      }
+      current = null;
+    };
+
+    for (const rec of records) {
+      if (rec.type === "context") {
+        flushBlock();
+        formattedLines.push(renderContext(rec));
+        continue;
+      }
+      if (rec.type === "metadata") {
+        if (current) {
+          current.trailing.push(rec);
+        } else {
+          formattedLines.push(renderMetadata(rec));
+        }
+        continue;
+      }
+      if (rec.type === "deletion") {
+        if (current && current.additions.length === 0) {
+          current.deletions.push(rec);
+        } else {
+          flushBlock();
+          current = { deletions: [rec], additions: [], trailing: [] };
+        }
+        continue;
+      }
+      // Addition: extends an active block (deletion run or pure addition run).
+      if (current) {
+        current.additions.push(rec);
+      } else {
+        current = { deletions: [], additions: [rec], trailing: [] };
+      }
+    }
+    flushBlock();
 
     hunkBlocks.push([...blockLines, anchor, ...formattedLines].join("\n"));
   });

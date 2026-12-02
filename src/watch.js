@@ -262,6 +262,7 @@ const DEFAULT_TREE_INDENT = 3;
  * @param {number} [treeIndent] - Number of characters inserted after the angle/vertical glyph in the tree connector/prefix
  */
 export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT) {
+  const folderName = path.basename(currentDir) || ".";
   const customPatterns = readIgnorePatterns(currentDir);
   const ignoreFn = createIgnoreFunction(currentDir, customPatterns);
 
@@ -305,7 +306,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   function render() {
     if (prevContent === null) return;
     normalizeScroll(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage, summary);
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName);
   }
 
   function scheduleRefresh() {
@@ -350,7 +351,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         // Detect changes
         if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage) {
           normalizeScroll(content);
-          renderWatchFrame(content, scrollState, commitMessage, summary);
+          renderWatchFrame(content, scrollState, commitMessage, summary, folderName);
           prevContent = content;
           prevSummary = summary;
           prevCommitMessage = commitMessage;

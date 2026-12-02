@@ -101,31 +101,38 @@ describe("getTerminalDimensions", () => {
 
 describe("formatTopStatusBar", () => {
   test("formats with commit message", () => {
-    const bar = formatTopStatusBar("fix: resolve terminal size bug");
-    assert(bar.includes("difflux: fix: resolve terminal size bug"), "Should include commit message");
+    const bar = formatTopStatusBar("fix: resolve terminal size bug", null, null, "myrepo");
+    assert(bar.includes("myrepo: fix: resolve terminal size bug"), "Should include commit message");
     assert(bar.includes("\x1b[48;5;250m"), "Should have light gray background");
     assert(bar.includes("\x1b[30m"), "Should have black foreground");
     assert(bar.includes("\x1b[1m"), "Should be bold");
   });
 
   test("formats without commit message", () => {
-    const bar = formatTopStatusBar("");
-    assert(bar.includes("difflux: no commits"), "Should show 'no commits' when empty");
+    const bar = formatTopStatusBar("", null, null, "myrepo");
+    assert(bar.includes("myrepo: no commits"), "Should show 'no commits' when empty");
   });
 
   test("formats with null commit message", () => {
-    const bar = formatTopStatusBar(null);
-    assert(bar.includes("difflux: no commits"), "Should show 'no commits' when null");
+    const bar = formatTopStatusBar(null, null, null, "myrepo");
+    assert(bar.includes("myrepo: no commits"), "Should show 'no commits' when null");
+  });
+
+  test("sanitizes the folder name", () => {
+    const bar = formatTopStatusBar("fix: bug", null, null, "\x1b[32mmyrepo\x1b[0m\x07\x1b[1m");
+    assert(bar.includes("myrepo: fix: bug"), "Should strip ANSI and control characters from the folder name");
+    assert(!bar.includes("\x1b[32m"), "Bar should not carry folder-name SGR");
+    assert(!bar.includes("\x07"), "Bar should not carry folder-name control characters");
   });
 
   describe("formatTopStatusBar with summary", () => {
     test("includes the summary inline when maxWidth is not given", () => {
-      const bar = formatTopStatusBar("fix: terminal size", "2 files changed, +3 -2");
-      assert(bar.includes("difflux: fix: terminal size · 2 files changed, +3 -2"), "Bar should show message and summary");
+      const bar = formatTopStatusBar("fix: terminal size", "2 files changed, +3 -2", null, "myrepo");
+      assert(bar.includes("myrepo: fix: terminal size · 2 files changed, +3 -2"), "Bar should show message and summary");
     });
 
     test("strips ANSI codes from the summary", () => {
-      const bar = formatTopStatusBar("msg", "\x1b[1m2 files changed\x1b[0m, \x1b[32m+3\x1b[0m \x1b[31m-2\x1b[0m");
+      const bar = formatTopStatusBar("msg", "\x1b[1m2 files changed\x1b[0m, \x1b[32m+3\x1b[0m \x1b[31m-2\x1b[0m", null, "myrepo");
       // The summary's own green/red sequences must not leak into the bar
       assert(!bar.includes("\x1b[32m"), "Bar should not carry summary green SGR");
       assert(!bar.includes("\x1b[31m"), "Bar should not carry summary red SGR");
@@ -133,22 +140,22 @@ describe("formatTopStatusBar", () => {
     });
 
     test("omits separator when summary is empty", () => {
-      const bar = formatTopStatusBar("fix: bug", "");
+      const bar = formatTopStatusBar("fix: bug", "", null, "myrepo");
       assert(!bar.includes("·"), "Should not show the separator without a summary");
-      assert(bar.includes("difflux: fix: bug"));
+      assert(bar.includes("myrepo: fix: bug"));
     });
 
     test("right-aligns the summary when maxWidth is provided", () => {
-      const bar = formatTopStatusBar("fix: terminal size", "2 files changed, +3 -2", 60);
+      const bar = formatTopStatusBar("fix: terminal size", "2 files changed, +3 -2", 60, "myrepo");
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
-      assert(plain.startsWith(" difflux: fix: terminal size"), "Message should start the bar");
+      assert(plain.startsWith(" myrepo: fix: terminal size"), "Message should start the bar");
       assert(plain.endsWith("2 files changed, +3 -2"), "Summary should be right-aligned to the end");
       assert(!plain.includes("·"), "Right-aligned bar should not use the inline separator");
       assert.strictEqual(plain.length, 60, "Bar should fill the width");
     });
 
     test("truncates the commit message, not the summary, when both compete for width", () => {
-      const bar = formatTopStatusBar("a very long commit message that will not fit", "9 files changed, +100 -40", 40);
+      const bar = formatTopStatusBar("a very long commit message that will not fit", "9 files changed, +100 -40", 40, "myrepo");
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
       assert(plain.endsWith("9 files changed, +100 -40"), "Summary must stay intact");
       assert(plain.includes("…"), "Message must be truncated with an ellipsis");
@@ -156,28 +163,28 @@ describe("formatTopStatusBar", () => {
     });
 
     test("leaves room for the summary when truncating the message", () => {
-      const bar = formatTopStatusBar("a very long commit message that will not fit", "9 files changed, +100 -40", 30);
+      const bar = formatTopStatusBar("a very long commit message that will not fit", "9 files changed, +100 -40", 30, "myrepo");
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
       assert(plain.endsWith("9 files changed, +100 -40"), "Summary must stay intact");
       assert(plain.length <= 30, "Bar must stay within the width");
     });
 
     test("truncates the summary itself when it is too wide for the terminal", () => {
-      const bar = formatTopStatusBar("fix: bug", "9 files changed, +100 -40", 15);
+      const bar = formatTopStatusBar("fix: bug", "9 files changed, +100 -40", 15, "myrepo");
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
       assert(plain.length <= 15, "Bar must stay within the width");
       assert(plain.includes("…"), "Summary must be truncated with an ellipsis");
     });
 
     test("pads to full width when maxWidth is provided and there is no summary", () => {
-      const bar = formatTopStatusBar("msg", null, 60);
+      const bar = formatTopStatusBar("msg", null, 60, "myrepo");
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
       assert.strictEqual(plain.length, 60, "Bar should fill the terminal width");
-      assert(plain.startsWith(" difflux: msg"));
+      assert(plain.startsWith(" myrepo: msg"));
     });
 
     test("pads to full width when maxWidth is provided", () => {
-      const bar = formatTopStatusBar("msg", "1 file changed, +1 -0", 60);
+      const bar = formatTopStatusBar("msg", "1 file changed, +1 -0", 60, "myrepo");
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
       assert.strictEqual(plain.length, 60, "Bar should fill the terminal width");
     });

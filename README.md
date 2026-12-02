@@ -27,7 +27,7 @@ The tool was built to make it easier to review what an AI agent is changing in a
 - Configurable number of context lines per diff (via `--context` or the config file).
 - Exclude files and directories with `.diffluxignore` (gitignore-style patterns).
 - Sanitize terminal control characters from repository content before displaying it.
-- Persistent top status bar showing the most recent commit message in watch mode.
+- Persistent top status bar showing the current folder name followed by the most recent commit message in watch mode.
 - An OpenCode TUI plugin that renders the changed-file tree in the sidebar.
 
 ![Live watch mode](./docs/screenshots/live-watch.png)
@@ -164,7 +164,7 @@ Customize the polling interval:
 difflux tree --watch --interval=250
 ```
 
-Watch mode displays a persistent top status bar showing the most recent commit message and a bottom status bar with scroll position. The top status bar remains visible while scrolling.
+Watch mode displays a persistent top status bar showing the current folder name followed by the most recent commit message, and a bottom status bar with scroll position. The top status bar remains visible while scrolling.
 
 Terminal controls:
 

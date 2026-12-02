@@ -36,19 +36,20 @@ export function getTerminalDimensions() {
 
 /**
  * Format the top status bar text.
- * The bar shows `difflux: <commit message>` on the left and the diff
+ * The bar shows `<folder name>: <commit message>` on the left and the diff
  * summary (file/total counts) right-aligned, so the two never bleed
  * together. Plain text keeps the bar compact and lets it be truncated
  * to maxWidth — the commit message truncates first, the summary wins.
  * @param {string} commitMessage - The most recent commit message.
  * @param {string} [summary] - Optional diff summary (e.g. "3 files changed, +86 -101").
  * @param {number} [maxWidth] - Optional max visible width; text is truncated with an ellipsis.
+ * @param {string} folderName - Name of the folder the command was run within (sanitized before display).
  * @returns {string} Formatted top status bar.
  */
-export function formatTopStatusBar(commitMessage, summary = null, maxWidth = null) {
+export function formatTopStatusBar(commitMessage, summary = null, maxWidth = null, folderName) {
   const message = commitMessage ? sanitizeForTerminal(commitMessage) : "no commits";
   const summaryText = summary ? sanitizeForTerminal(summary) : "";
-  const leftBase = `difflux: ${message}`;
+  const leftBase = `${sanitizeForTerminal(folderName)}: ${message}`;
 
   if (!maxWidth) {
     const content = summaryText ? `${leftBase} · ${summaryText}` : leftBase;
@@ -182,8 +183,9 @@ export function truncateLineToWidth(line, cols, startOffset = 0) {
  * @param {{scrollOffset: number}} state - Scroll state.
  * @param {string} commitMessage - The most recent commit message.
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
+ * @param {string} folderName - Name of the folder the command was run within.
  */
-export function renderWatchFrame(content, state, commitMessage, summary = null) {
+export function renderWatchFrame(content, state, commitMessage, summary = null, folderName) {
   const dims = getTerminalDimensions();
   const lines = content.split("\n");
   const totalLines = lines.length;
@@ -204,7 +206,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null) 
   state.maxHOffset = maxHOffset;
 
   // Top status bar (full width, with optional diff summary)
-  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols);
+  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
 
   // Bottom status bar (truncated to terminal width so it never wraps)
   const baseBottomText = "Watching... (q to quit)";

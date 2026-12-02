@@ -10,9 +10,12 @@ import { homedir } from "node:os";
 const CONFIG_DIR = join(homedir(), ".config", "difflux");
 const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 
+const MAX_TREE_INDENT = 10;
+
 const DEFAULT_CONFIG = {
   context: 0,
   hScrollStep: 1,
+  treeIndent: 3,
 };
 
 /**
@@ -22,6 +25,7 @@ const DEFAULT_CONFIG = {
  * @throws {Error} If the config file exists but contains invalid JSON.
  * @throws {Error} If the context value is not a non-negative integer.
  * @throws {Error} If the hScrollStep value is not a positive integer.
+ * @throws {Error} If the treeIndent value is not a non-negative integer between 0 and 10.
  */
 export function readConfig(configPath = null) {
   const file = configPath || CONFIG_FILE;
@@ -47,6 +51,18 @@ export function readConfig(configPath = null) {
       ) {
         throw new Error(
           `Invalid config: "hScrollStep" must be a positive integer, got ${JSON.stringify(config.hScrollStep)}.`,
+        );
+      }
+    }
+
+    if (config.treeIndent !== undefined) {
+      if (
+        !Number.isInteger(config.treeIndent) ||
+        config.treeIndent < 0 ||
+        config.treeIndent > MAX_TREE_INDENT
+      ) {
+        throw new Error(
+          `Invalid config: "treeIndent" must be a non-negative integer between 0 and ${MAX_TREE_INDENT}, got ${JSON.stringify(config.treeIndent)}.`,
         );
       }
     }

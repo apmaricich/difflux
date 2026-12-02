@@ -22,6 +22,7 @@ async function main() {
       intervalMs,
       contextLines,
       hScrollStep,
+      treeIndent,
     } = parseArgs(process.argv);
 
     if (isHelpRequested) {
@@ -30,7 +31,7 @@ async function main() {
     }
 
     if (isWatchMode) {
-      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep);
+      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent);
       return;
     }
 
@@ -40,7 +41,7 @@ async function main() {
         listUntrackedFiles(currentDir),
       ]);
       const changedFiles = parseNumstatOutput(output);
-      process.stdout.write(`${formatTreeOutput(changedFiles, untracked)}\n`);
+      process.stdout.write(`${formatTreeOutput(changedFiles, untracked, treeIndent)}\n`);
       return;
     }
 

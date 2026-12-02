@@ -509,19 +509,25 @@ function buildTree(changedFiles) {
   return root;
 }
 
+/** Default tree indent (characters inserted after the angle/vertical glyph). */
+const DEFAULT_INDENT = 3;
+
 /**
  * Render a directory tree structure as formatted text.
  * @param {Map} directory - Nested directory structure.
  * @param {string} prefix - Current indentation prefix.
+ * @param {number} [indent=3] - Number of characters inserted after the angle/vertical glyph.
  * @returns {string[]} Formatted lines.
  */
-function renderDirectory(directory, prefix) {
+function renderDirectory(directory, prefix, indent = DEFAULT_INDENT) {
   return [...directory.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, children], index, entries) => {
       const last = index === entries.length - 1;
-      const connector = last ? "└── " : "├── ";
-      const childPrefix = prefix + (last ? "    " : "│   ");
+      const connector = indent <= 0
+        ? (last ? "└" : "├")
+        : `${last ? "└" : "├"}${"─".repeat(indent - 1)} `;
+      const childPrefix = prefix + (last ? " ".repeat(indent + 1) : `│${" ".repeat(indent)}`);
 
       if (!(children instanceof Map)) {
         return `${prefix}${connector}${name} ${formatLineCounts(children.additions, children.deletions)}`;
@@ -529,7 +535,7 @@ function renderDirectory(directory, prefix) {
 
       return [
         `${prefix}${connector}${name}/`,
-        ...renderDirectory(children, childPrefix),
+        ...renderDirectory(children, childPrefix, indent),
       ];
     })
     .flat();
@@ -539,9 +545,10 @@ function renderDirectory(directory, prefix) {
  * Format changed files as a directory tree with addition/deletion counts.
  * @param {Array<{path: string, additions: number, deletions: number}>} changedFiles
  * @param {Array<{path: string}>} [untrackedFiles] - Optional list of untracked files.
+ * @param {number} [indent=3] - Number of characters inserted after the angle/vertical glyph.
  * @returns {string} Formatted tree output.
  */
-export function formatTreeOutput(changedFiles, untrackedFiles) {
+export function formatTreeOutput(changedFiles, untrackedFiles, indent = DEFAULT_INDENT) {
   if (!changedFiles.length) {
     if (untrackedFiles && untrackedFiles.length) {
       const untrackedRoot = buildTree(
@@ -550,14 +557,14 @@ export function formatTreeOutput(changedFiles, untrackedFiles) {
       return [
         "Untracked:",
         ".",
-        ...renderUntracked(untrackedRoot, ""),
+        ...renderUntracked(untrackedRoot, "", indent),
       ].join("\n");
     }
     return "Working tree clean.";
   }
 
   const changedRoot = buildTree(changedFiles);
-  let output = [".", ...renderDirectory(changedRoot, "")].join("\n");
+  let output = [".", ...renderDirectory(changedRoot, "", indent)].join("\n");
 
   if (untrackedFiles && untrackedFiles.length) {
     const untrackedRoot = buildTree(
@@ -569,7 +576,7 @@ export function formatTreeOutput(changedFiles, untrackedFiles) {
       "",
       "Untracked:",
       ".",
-      ...renderUntracked(untrackedRoot, ""),
+      ...renderUntracked(untrackedRoot, "", indent),
     ].join("\n");
   }
 
@@ -580,15 +587,18 @@ export function formatTreeOutput(changedFiles, untrackedFiles) {
  * Render untracked files in tree format with (New) labels.
  * @param {Map} directory - Nested directory structure.
  * @param {string} prefix - Current indentation prefix.
+ * @param {number} [indent=3] - Number of characters inserted after the angle/vertical glyph.
  * @returns {string[]} Formatted lines.
  */
-function renderUntracked(directory, prefix) {
+function renderUntracked(directory, prefix, indent = DEFAULT_INDENT) {
   return [...directory.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([name, children], index, entries) => {
       const last = index === entries.length - 1;
-      const connector = last ? "└── " : "├── ";
-      const childPrefix = prefix + (last ? "    " : "│   ");
+      const connector = indent <= 0
+        ? (last ? "└" : "├")
+        : `${last ? "└" : "├"}${"─".repeat(indent - 1)} `;
+      const childPrefix = prefix + (last ? " ".repeat(indent + 1) : `│${" ".repeat(indent)}`);
 
       if (!(children instanceof Map)) {
         return `${prefix}${connector}${name} (New)`;
@@ -596,7 +606,7 @@ function renderUntracked(directory, prefix) {
 
       return [
         `${prefix}${connector}${name}/`,
-        ...renderUntracked(children, childPrefix),
+        ...renderUntracked(children, childPrefix, indent),
       ];
     })
     .flat();
@@ -630,6 +640,7 @@ Config file:
   Difflux reads settings from ~/.config/difflux/config.json. Available settings:
     { "context": 3 }  // default context lines (0-100)
     { "hScrollStep": 2 }  // horizontal pan step in watch mode (default: 1, positive integer)
+    { "treeIndent": 1 }  // tree view connector/indent width in chars (0-10, default: 3)
   CLI flags override config file values.
 
 Keyboard shortcuts (watch mode):

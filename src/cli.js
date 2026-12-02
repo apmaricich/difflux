@@ -111,6 +111,7 @@ export function parseArgs(argv) {
   // Read config file for defaults
   const config = readConfig(configPath);
   const hScrollStep = config.hScrollStep;
+  const treeIndent = config.treeIndent;
 
   // --context= overrides the config file's context value.
   const contextRaw = flags.get("context");
@@ -159,5 +160,6 @@ export function parseArgs(argv) {
     intervalMs,
     contextLines,
     hScrollStep,
+    treeIndent,
   };
 }

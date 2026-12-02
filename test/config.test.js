@@ -22,6 +22,7 @@ describe("readConfig", () => {
     const config = readConfig(resolve(tmpDir, "nonexistent.json"));
     assert.strictEqual(config.context, 0);
     assert.strictEqual(config.hScrollStep, 1);
+    assert.strictEqual(config.treeIndent, 3);
   });
 
   test("valid config with context and hScrollStep returns both", () => {
@@ -29,6 +30,7 @@ describe("readConfig", () => {
     const config = readConfig(configPath);
     assert.strictEqual(config.context, 3);
     assert.strictEqual(config.hScrollStep, 2);
+    assert.strictEqual(config.treeIndent, 3);
   });
 
   test("config with only hScrollStep keeps default context", () => {
@@ -36,6 +38,37 @@ describe("readConfig", () => {
     const config = readConfig(configPath);
     assert.strictEqual(config.context, 0);
     assert.strictEqual(config.hScrollStep, 4);
+  });
+
+  test("config with only treeIndent keeps other defaults", () => {
+    writeFileSync(configPath, JSON.stringify({ treeIndent: 5 }));
+    const config = readConfig(configPath);
+    assert.strictEqual(config.treeIndent, 5);
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.hScrollStep, 1);
+  });
+
+  test("valid treeIndent value returns N", () => {
+    writeFileSync(configPath, JSON.stringify({ treeIndent: 6 }));
+    const config = readConfig(configPath);
+    assert.strictEqual(config.treeIndent, 6);
+  });
+
+  test("invalid treeIndent values throw descriptive error", () => {
+    const invalidValues = [-1, 2.5, "3", null, 11, 100];
+    for (const value of invalidValues) {
+      writeFileSync(configPath, JSON.stringify({ treeIndent: value }));
+      assert.throws(
+        () => readConfig(configPath),
+        (err) => {
+          assert.match(err.message, /"treeIndent"/);
+          assert.match(err.message, /non-negative integer/);
+          assert.match(err.message, /between 0 and 10/);
+          return true;
+        },
+        `expected error for treeIndent=${JSON.stringify(value)}`,
+      );
+    }
   });
 
   test("invalid hScrollStep values throw descriptive error", () => {

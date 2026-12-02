@@ -248,6 +248,9 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
   state.maxHOffset = maxHOffset;
 }
 
+/** Default tree indent width (characters per connector/prefix). */
+const DEFAULT_TREE_INDENT = 3;
+
 /**
  * Create and manage a watch mode session.
  * @param {string} currentDir - Working directory.
@@ -256,8 +259,9 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
  * @param {number} intervalMs - Polling interval.
  * @param {number} [contextLines] - Number of context lines (default: 0).
  * @param {number} [hScrollStep] - Horizontal pan step in characters (default: 1).
+ * @param {number} [treeIndent] - Number of characters inserted after the angle/vertical glyph in the tree connector/prefix
  */
-export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1) {
+export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT) {
   const customPatterns = readIgnorePatterns(currentDir);
   const ignoreFn = createIgnoreFunction(currentDir, customPatterns);
 
@@ -332,7 +336,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
             listUntrackedFiles(currentDir),
           ]);
           const changedFiles = parseNumstatOutput(output);
-          content = formatTreeOutput(changedFiles, untracked);
+          content = formatTreeOutput(changedFiles, untracked, treeIndent);
           summary = formatTreeSummary(changedFiles, untracked);
         } else {
           const [output, statusMap] = await Promise.all([

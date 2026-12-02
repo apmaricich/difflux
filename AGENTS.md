@@ -19,7 +19,7 @@
 - Git exit code 1 from `git diff` is treated as success (no changes); actual failures are rejected.
 - `--no-ext-diff` is passed to Git to prevent external diff programs from executing.
 - `--context=N` specifies the number of context lines in diff output (default 0, max 100). CLI flag overrides config.
-- Config file support: reads `~/.config/difflux/config.json` for default values (e.g., `{"context": 3, "hScrollStep": 2}`). `hScrollStep` controls the horizontal pan step in watch mode (positive integer, default 1, no CLI flag override). CLI flags override config.
+- Config file support: reads `~/.config/difflux/config.json` for default values (e.g., `{"context": 3, "hScrollStep": 2, "treeIndent": 1}`). `hScrollStep` controls the horizontal pan step in watch mode (positive integer, default 1, no CLI flag override). `treeIndent` controls the tree view connector/indent width in characters (0-10, default 3, no CLI flag override), applied to both one-shot and watch tree views. CLI flags override config.
 - Terminal control characters are sanitized from repository content before display, and output is sanitized/rendered safely.
 - Node built-in `node:test` coverage exists for CLI behavior, interval validation, path validation, empty/changed state, .diffluxignore handling, git parsing, formatting/sanitization, and terminal rendering.
 - `chokidar@^5.0.0` is used for filesystem monitoring, compatible with Node.js `>=20.19.0`.

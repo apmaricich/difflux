@@ -222,19 +222,21 @@ Unpaired deletions render as `<old> │ —` with the whole line struck-through 
 
 ### Configuration File
 
-Difflux reads defaults from `~/.config/difflux/config.json`. Two settings are supported: `context` and `hScrollStep`:
+Difflux reads defaults from `~/.config/difflux/config.json`. Three settings are supported: `context`, `hScrollStep`, and `treeIndent`:
 
 ```json
 {
   "context": 3,
-  "hScrollStep": 2
+  "hScrollStep": 2,
+  "treeIndent": 1
 }
 ```
 
 - `context` — default number of context lines per hunk (`0`–`100`).
 - `hScrollStep` — horizontal pan step in watch mode; how many characters the view pans left/right per `h`/`l` or arrow key press (positive integer, default `1`). No CLI flag overrides it.
+- `treeIndent` — characters inserted after the angle/vertical glyph in the tree view connector and prefix; `0` = single-character `├`/`└` connector, `3` = current default (range `0`–`10`). No CLI flag overrides it.
 
-The CLI `--context` flag overrides the config file's context value; `hScrollStep` has no CLI flag. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
+The CLI `--context` flag overrides the config file's context value; `hScrollStep` and `treeIndent` have no CLI flag. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
 
 ### Display Help
 

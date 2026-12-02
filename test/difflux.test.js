@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import { execFileSync } from "node:child_process";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import assert from "node:assert";
 
@@ -159,6 +159,53 @@ describe("difflux", () => {
       assert(result.stdout.includes("README.md"), "tree should show changed file");
     } finally {
       rmSync(repo, { recursive: true });
+    }
+  });
+
+  test("tree view uses treeIndent=1 from config (no double-dash connector)", async () => {
+    const repo = await setupRepo();
+    const tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-"));
+    try {
+      const configPath = resolve(tmpDir, "config.json");
+      writeFileSync(configPath, JSON.stringify({ treeIndent: 1 }));
+
+      mkdirSync(resolve(repo, "src"), { recursive: true });
+      writeFileSync(resolve(repo, "src", "a.js"), "export {};\n");
+      gitSync(["add", "src/a.js"], repo);
+      gitSync(["commit", "-q", "-m", "Add nested file"], repo);
+      writeFileSync(resolve(repo, "src", "a.js"), "export {};\n// changed\n");
+
+      const result = runCliWithConfig(configPath, ["tree"], repo);
+      const out = stripAnsi(result.stdout);
+
+      assert(!out.includes("──"), "treeIndent=1 should not render double-dash connectors");
+      assert(out.includes("a.js"), "tree should show nested file name");
+    } finally {
+      rmSync(repo, { recursive: true });
+      rmSync(tmpDir, { recursive: true });
+    }
+  });
+
+  test("tree view default indent renders double-dash connector", async () => {
+    const repo = await setupRepo();
+    const tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-"));
+    try {
+      const configPath = resolve(tmpDir, "config.json");
+      writeFileSync(configPath, JSON.stringify({}));
+
+      mkdirSync(resolve(repo, "src"), { recursive: true });
+      writeFileSync(resolve(repo, "src", "a.js"), "export {};\n");
+      gitSync(["add", "src/a.js"], repo);
+      gitSync(["commit", "-q", "-m", "Add nested file"], repo);
+      writeFileSync(resolve(repo, "src", "a.js"), "export {};\n// changed\n");
+
+      const result = runCliWithConfig(configPath, ["tree"], repo);
+      const out = stripAnsi(result.stdout);
+
+      assert(out.includes("──"), "Default treeIndent=3 should render double-dash connectors");
+    } finally {
+      rmSync(repo, { recursive: true });
+      rmSync(tmpDir, { recursive: true });
     }
   });
 

@@ -339,6 +339,64 @@ describe("watch-mode diff helpers", () => {
   });
 });
 
+describe("formatTreeOutput with custom indent", () => {
+  const changedFiles = [
+    { path: "b/z.js", additions: 1, deletions: 0 },
+    { path: "a/b.js", additions: 2, deletions: 1 },
+    { path: "a/a.js", additions: 1, deletions: 0 },
+  ];
+
+  test("indent 1: connectors have no \u2500\u2500 and nested prefix is 2 chars wide", () => {
+    const out = stripAnsi(formatTreeOutput(changedFiles, undefined, 1));
+    const lines = out.split("\n");
+    for (const line of lines) {
+      assert(!line.includes("\u2500\u2500"), `connector should not contain double \u2500: ${line}`);
+    }
+    assert(lines.some((l) => l.trimStart().startsWith("\u251c") || l.trimStart().startsWith("\u2514")), "should contain a connector line");
+    const nested = lines.find((l) => l.includes("a.js"));
+    assert(nested, "should render a.js");
+    const prefix = nested.slice(0, nested.indexOf("\u251c") !== -1 ? nested.indexOf("\u251c") : nested.indexOf("\u2514"));
+    assert.strictEqual(prefix.length, 2, `nested file prefix should be indent+1 = 2 chars, got: ${JSON.stringify(prefix)}`);
+  });
+
+  test("indent 0: connectors are the single glyph", () => {
+    const out = stripAnsi(formatTreeOutput(changedFiles, undefined, 0));
+    const lines = out.split("\n");
+    for (const line of lines) {
+      assert(!line.includes("\u2500"), `connector should not contain dashes: ${line}`);
+      assert(!line.includes("\u251c ") && !line.includes("\u2514 "), `connector should not have a trailing space: ${line}`);
+    }
+    assert(lines.some((l) => l.trimStart().startsWith("\u251c") || l.trimStart().startsWith("\u2514")), "should render \u251c / \u2514");
+    const connectorLines = lines.filter((l) => {
+      const trimmed = l.trimStart();
+      return trimmed.startsWith("\u251c") || trimmed.startsWith("\u2514");
+    });
+    for (const line of connectorLines) {
+      const trimmed = line.trimStart();
+      const connector = trimmed.slice(0, 1);
+      assert(connector === "\u251c" || connector === "\u2514", `connector should be exactly the glyph: ${line}`);
+      assert.notStrictEqual(trimmed[1], " ", `no space between glyph and name: ${line}`);
+    }
+  });
+
+  test("untracked rendering with custom indent honors the same formula", () => {
+    const out = stripAnsi(formatTreeOutput([], [{ path: "dir/new.txt" }], 1));
+    const lines = out.split("\n");
+    for (const line of lines) {
+      assert(!line.includes("\u2500\u2500"), `connector should not contain double \u2500: ${line}`);
+    }
+    const nested = lines.find((l) => l.includes("new.txt (New)"));
+    assert(nested, "untracked file should render with (New) label");
+    const prefix = nested.slice(0, nested.indexOf("\u251c") !== -1 ? nested.indexOf("\u251c") : nested.indexOf("\u2514"));
+    assert.strictEqual(prefix.length, 2, `untracked nested prefix should be 2 chars, got: ${JSON.stringify(prefix)}`);
+  });
+
+  test("default (undefined) indent equals explicit indent 3", () => {
+    assert.strictEqual(formatTreeOutput(changedFiles), formatTreeOutput(changedFiles, undefined, 3));
+    assert.strictEqual(formatTreeOutput([], [{ path: "a/b.txt" }]), formatTreeOutput([], [{ path: "a/b.txt" }], 3));
+  });
+});
+
 describe("formatTreeOutput", () => {
   test("empty tree shows Working tree clean", () => {
     assert.strictEqual(formatTreeOutput([]), "Working tree clean.");

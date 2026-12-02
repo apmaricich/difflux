@@ -629,6 +629,7 @@ Arguments:
 Config file:
   Difflux reads settings from ~/.config/difflux/config.json. Available settings:
     { "context": 3 }  // default context lines (0-100)
+    { "hScrollStep": 2 }  // horizontal pan step in watch mode (default: 1, positive integer)
   CLI flags override config file values.
 
 Keyboard shortcuts (watch mode):

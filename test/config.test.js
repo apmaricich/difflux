@@ -1,0 +1,68 @@
+import { describe, test, before, after } from "node:test";
+import assert from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { resolve } from "node:path";
+import { readConfig } from "../src/config.js";
+
+describe("readConfig", () => {
+  let tmpDir;
+  let configPath;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-"));
+    configPath = resolve(tmpDir, "config.json");
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("missing file returns defaults", () => {
+    const config = readConfig(resolve(tmpDir, "nonexistent.json"));
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.hScrollStep, 1);
+  });
+
+  test("valid config with context and hScrollStep returns both", () => {
+    writeFileSync(configPath, JSON.stringify({ context: 3, hScrollStep: 2 }));
+    const config = readConfig(configPath);
+    assert.strictEqual(config.context, 3);
+    assert.strictEqual(config.hScrollStep, 2);
+  });
+
+  test("config with only hScrollStep keeps default context", () => {
+    writeFileSync(configPath, JSON.stringify({ hScrollStep: 4 }));
+    const config = readConfig(configPath);
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.hScrollStep, 4);
+  });
+
+  test("invalid hScrollStep values throw descriptive error", () => {
+    const invalidValues = [0, -1, "3", 2.5, null];
+    for (const value of invalidValues) {
+      writeFileSync(configPath, JSON.stringify({ hScrollStep: value }));
+      assert.throws(
+        () => readConfig(configPath),
+        (err) => {
+          assert.match(err.message, /"hScrollStep"/);
+          assert.match(err.message, /positive integer/);
+          return true;
+        },
+        `expected error for hScrollStep=${JSON.stringify(value)}`,
+      );
+    }
+  });
+
+  test("valid context behavior unchanged", () => {
+    writeFileSync(configPath, JSON.stringify({ context: 5 }));
+    const config = readConfig(configPath);
+    assert.strictEqual(config.context, 5);
+    assert.strictEqual(config.hScrollStep, 1);
+
+    writeFileSync(configPath, JSON.stringify({}));
+    const defaults = readConfig(configPath);
+    assert.strictEqual(defaults.context, 0);
+    assert.strictEqual(defaults.hScrollStep, 1);
+  });
+});

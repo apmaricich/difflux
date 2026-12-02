@@ -208,7 +208,7 @@ difflux --context=3 src
 
 Each line in the diff view shows the old and new line numbers in a gutter, separated by a box-drawing pipe: `<old> │ <new>  <content>`. Context lines show both numbers in plain text; a missing number is shown as an em dash.
 
-Changed lines (a run of deletions followed by a run of additions in one hunk) collapse into a single output line with a word-level inline diff — the inserted words are highlighted green (background green), the deleted words are struck-through red, and matched words render as plain text.
+Changed lines (a run of deletions followed by a run of additions in one hunk) collapse into a single output line with a word-level inline diff — the inserted words render in green text, the deleted words are struck-through red, and matched words render as plain text.
 
 ```text
 3 │ 3  function render(input) {
@@ -216,21 +216,25 @@ Changed lines (a run of deletions followed by a run of additions in one hunk) co
 — │ 6  handle("fatal")
 ```
 
-The middle line is a changed line: the inserted word (`5000`) is highlighted green and the deleted word (`1000`) is struck-through red; matched words render as plain text. A context line shows both numbers in plain text, and a missing number is an em dash.
+The middle line is a changed line: the inserted word (`5000`) is rendered in green text and the deleted word (`1000`) is struck-through red; matched words render as plain text. A context line shows both numbers in plain text, and a missing number is an em dash.
 
-Unpaired deletions render as `<old> │ —` with the whole line struck-through red; unpaired additions render as `— │ <new>` with the whole line highlighted green. `\ No newline at end of file` markers still render dim as metadata, with no line number.
+Unpaired deletions render as `<old> │ —` with the whole line struck-through red; unpaired additions render as `— │ <new>` with the whole line rendered in green text. `\ No newline at end of file` markers still render dim as metadata, with no line number.
 
 ### Configuration File
 
-Difflux reads defaults from `~/.config/difflux/config.json`. The only supported setting is `context`:
+Difflux reads defaults from `~/.config/difflux/config.json`. Two settings are supported: `context` and `hScrollStep`:
 
 ```json
 {
-  "context": 3
+  "context": 3,
+  "hScrollStep": 2
 }
 ```
 
-CLI flags override config file values. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
+- `context` — default number of context lines per hunk (`0`–`100`).
+- `hScrollStep` — horizontal pan step in watch mode; how many characters the view pans left/right per `h`/`l` or arrow key press (positive integer, default `1`). No CLI flag overrides it.
+
+The CLI `--context` flag overrides the config file's context value; `hScrollStep` has no CLI flag. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
 
 ### Display Help
 

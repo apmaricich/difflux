@@ -21,6 +21,7 @@ async function main() {
       isWatchMode,
       intervalMs,
       contextLines,
+      hScrollStep,
     } = parseArgs(process.argv);
 
     if (isHelpRequested) {
@@ -29,7 +30,7 @@ async function main() {
     }
 
     if (isWatchMode) {
-      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines);
+      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep);
       return;
     }
 

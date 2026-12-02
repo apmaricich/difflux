@@ -252,8 +252,9 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
  * @param {string} command - Command type ("tree" or undefined).
  * @param {number} intervalMs - Polling interval.
  * @param {number} [contextLines] - Number of context lines (default: 0).
+ * @param {number} [hScrollStep] - Horizontal pan step in characters (default: 1).
  */
-export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines) {
+export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1) {
   const customPatterns = readIgnorePatterns(currentDir);
   const ignoreFn = createIgnoreFunction(currentDir, customPatterns);
 
@@ -456,16 +457,14 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
     // Left arrow / h: show earlier columns (pan toward the far left)
     if (key === "\x1b[D" || key === "h") {
-      if (scrollState.hScrollOffset > 0) {
-        scrollState.hScrollOffset--;
-      }
+      scrollState.hScrollOffset = Math.max(0, scrollState.hScrollOffset - hScrollStep);
       render();
     }
 
     // Right arrow / l: show later columns (pan toward the far right)
     if (key === "\x1b[C" || key === "l") {
       scrollState.hScrollOffset = Math.min(
-        scrollState.hScrollOffset + 1,
+        scrollState.hScrollOffset + hScrollStep,
         scrollState.maxHOffset,
       );
       render();

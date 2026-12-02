@@ -12,6 +12,7 @@ const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 
 const DEFAULT_CONFIG = {
   context: 0,
+  hScrollStep: 1,
 };
 
 /**
@@ -20,6 +21,7 @@ const DEFAULT_CONFIG = {
  * @returns {object} Validated configuration object.
  * @throws {Error} If the config file exists but contains invalid JSON.
  * @throws {Error} If the context value is not a non-negative integer.
+ * @throws {Error} If the hScrollStep value is not a positive integer.
  */
 export function readConfig(configPath = null) {
   const file = configPath || CONFIG_FILE;
@@ -34,6 +36,17 @@ export function readConfig(configPath = null) {
       ) {
         throw new Error(
           `Invalid config: "context" must be a non-negative integer, got ${JSON.stringify(config.context)}.`,
+        );
+      }
+    }
+
+    if (config.hScrollStep !== undefined) {
+      if (
+        !Number.isInteger(config.hScrollStep) ||
+        config.hScrollStep < 1
+      ) {
+        throw new Error(
+          `Invalid config: "hScrollStep" must be a positive integer, got ${JSON.stringify(config.hScrollStep)}.`,
         );
       }
     }

@@ -177,6 +177,23 @@ describe("file header offset helpers", () => {
     assert.strictEqual(nextFileOffset([0, 5, 10], 7), 9, "one line above the next header from mid-file");
   });
 
+  test("consecutive J jumps advance past the current header", () => {
+    const headers = [0, 4, 7, 9];
+    const first = nextFileOffset(headers, 0);
+    assert.strictEqual(first, 3, "0 -> one line above header at 4");
+    const second = nextFileOffset(headers, first);
+    assert.strictEqual(second, 6, "3 -> one line above header at 7");
+    const third = nextFileOffset(headers, second);
+    assert.strictEqual(third, 8, "6 -> one line above header at 9");
+    assert.strictEqual(nextFileOffset(headers, third), undefined, "8 -> no header below 9");
+  });
+
+  test("cursor exactly one above a header advances to the next header", () => {
+    // cursor at header - 1 must not re-land on the same header
+    assert.strictEqual(nextFileOffset([0, 4, 7, 9], 3), 6, "cursor at 3 (above header 4) jumps to header 7");
+    assert.strictEqual(nextFileOffset([0, 4, 7, 9], 8), undefined, "cursor at 8 (above header 9) has no header below");
+  });
+
   test("prevFileOffset lands one line above the previous header", () => {
     assert.strictEqual(prevFileOffset([0, 5, 10], 10), 4, "one line above the header at 5");
     assert.strictEqual(prevFileOffset([0, 5, 10], 5), 0, "one line above the header at 0 (clamped)");

@@ -175,16 +175,19 @@ export function findFileHeaderOffsets(lines) {
 
 /**
  * Offset to scroll to for the next file header. Returns the line one above
- * the smallest header strictly greater than currentOffset, so the header
+ * the smallest header strictly greater than currentOffset + 1, so the header
  * renders below the static status bar instead of flush against it
- * (clamped to 0); undefined when there is no such header.
+ * (clamped to 0); undefined when there is no such header. The extra +1
+ * skips the header the cursor is already positioned just above (offset
+ * = header - 1), so consecutive J presses advance to the following header
+ * instead of re-landing on the same one.
  * @param {number[]} headerOffsets - Sorted header offsets.
  * @param {number} currentOffset - Current top-line offset.
  * @returns {number|undefined}
  */
 export function nextFileOffset(headerOffsets, currentOffset) {
   for (const offset of headerOffsets) {
-    if (offset > currentOffset) {
+    if (offset > currentOffset + 1) {
       return Math.max(0, offset - 1);
     }
   }

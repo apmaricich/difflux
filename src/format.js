@@ -264,7 +264,7 @@ function formatFile(file, statusMap) {
     // Build typed records in diff order: context / deletion / addition / metadata.
     const records = [];
     for (const line of hunk.lines) {
-      if (line.startsWith("\\ No newline")) {
+      if (line.startsWith("\\")) {
         records.push({ type: "metadata", text: line });
       } else if (line.startsWith("+")) {
         records.push({ type: "addition", text: line.slice(1), newLine: newLine++ });
@@ -393,22 +393,68 @@ function renderDiffBody(files, statusMap) {
 }
 
 /**
+ * Join the tracked diff and untracked synthetic blocks into one parseable string.
+ * Empty inputs are treated as empty strings; blocks are appended after the diff
+ * only when both are present.
+ * @param {string} diff - Raw tracked diff output (may be empty).
+ * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle.
+ * @returns {string} Combined diff string, or an empty string when both are empty.
+ */
+function combineDiffAndBlocks(diff, untracked) {
+  const blocks = untracked?.blocks ?? "";
+  if (!diff && !blocks) return "";
+  if (!diff) return blocks;
+  if (!blocks) return diff;
+  return `${diff}\n\n${blocks}`;
+}
+
+/**
+ * Build the plain-text untracked segment for the summary line.
+ * @param {{files?: Array<{additions?: number}>}} [untracked] - Optional untracked-files bundle.
+ * @returns {string} "N untracked (+K)", or an empty string when there are no files.
+ */
+function untrackedSummarySegment(untracked) {
+  const files = untracked?.files ?? [];
+  if (!files.length) return "";
+  const additions = files.reduce((sum, file) => sum + (file.additions ?? 0), 0);
+  return `${files.length} untracked (+${additions})`;
+}
+
+/**
+ * Build the summary for the tracked diff plus a separate untracked segment.
+ * Tracked counts come from the tracked diff only; untracked counts come from
+ * the untracked bundle's file list (plain text, uncolored).
+ * @param {string} diff - Raw tracked diff output.
+ * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle.
+ * @returns {string} Summary line, or an empty string when there is nothing to show.
+ */
+function buildCombinedSummary(diff, untracked) {
+  const trackedFiles = diff ? parseDiffFiles(diff) : [];
+  const segment = untrackedSummarySegment(untracked);
+  if (!trackedFiles.length) return segment;
+  const tracked = buildSummary(trackedFiles);
+  return segment ? `${tracked} · ${segment}` : tracked;
+}
+
+/**
  * Format complete git diff output with color and structure.
  * @param {string} diff - Raw git diff output.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
+ * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
  * @returns {string} Formatted, colorized diff.
  */
-export function formatDiffOutput(diff, statusMap = null) {
-  if (!diff) {
+export function formatDiffOutput(diff, statusMap = null, untracked = null) {
+  const combined = combineDiffAndBlocks(diff, untracked);
+  if (!combined) {
     return diff;
   }
 
-  const files = parseDiffFiles(diff);
+  const files = parseDiffFiles(combined);
   if (!files.length) {
     return "";
   }
 
-  const summary = buildSummary(files);
+  const summary = buildCombinedSummary(diff, untracked);
   const body = renderDiffBody(files, statusMap);
 
   return `${summary}\n\n${body}\n`;
@@ -418,14 +464,16 @@ export function formatDiffOutput(diff, statusMap = null) {
  * Format the diff body without the summary line.
  * @param {string} diff - Raw git diff output.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
+ * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
  * @returns {string} Formatted body.
  */
-export function formatDiffBody(diff, statusMap = null) {
-  if (!diff) {
+export function formatDiffBody(diff, statusMap = null, untracked = null) {
+  const combined = combineDiffAndBlocks(diff, untracked);
+  if (!combined) {
     return diff;
   }
 
-  const files = parseDiffFiles(diff);
+  const files = parseDiffFiles(combined);
   if (!files.length) {
     return "";
   }
@@ -436,19 +484,11 @@ export function formatDiffBody(diff, statusMap = null) {
 /**
  * Build the summary line for a raw git diff (no body).
  * @param {string} diff - Raw git diff output.
+ * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its file count and addition total are appended as a plain-text segment.
  * @returns {string} Colorized "N files changed, +X -Y" summary, or empty string.
  */
-export function formatDiffSummary(diff) {
-  if (!diff) {
-    return "";
-  }
-
-  const files = parseDiffFiles(diff);
-  if (!files.length) {
-    return "";
-  }
-
-  return buildSummary(files);
+export function formatDiffSummary(diff, untracked = null) {
+  return buildCombinedSummary(diff, untracked);
 }
 
 /**

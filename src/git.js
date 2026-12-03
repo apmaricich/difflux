@@ -4,6 +4,8 @@
  */
 
 import { execFile } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   GIT_NO_COLOR,
   GIT_NO_EXT_DIFF,
@@ -147,21 +149,97 @@ export async function getLatestCommitMessage(cwd) {
 }
 
 /**
- * List untracked files in the working tree.
+ * List untracked files in the working tree, filtered to the target path.
+ * @param {string} target - Repo-relative POSIX path ("" for the repo root).
  * @param {string} cwd - Working directory.
- * @returns {Promise<string[]>} Array of untracked file paths, or empty array if none.
+ * @returns {Promise<Array<{path: string}>>} Array of untracked file entries.
+ *   Returns an empty array if none or on error.
  */
-export async function listUntrackedFiles(cwd) {
+export async function listUntrackedFiles(target, cwd) {
   const args = ["ls-files", "-o", "--exclude-standard", "-z"];
   try {
     const output = await runGit(args, cwd);
-    return output
+    const files = output
       .split("\0")
       .filter(Boolean)
       .map((path) => ({ path }));
+    if (!target) return files;
+    return files.filter(
+      ({ path }) => path === target || path.startsWith(`${target}/`),
+    );
   } catch {
     return [];
   }
+}
+
+/**
+ * Build synthetic diff blocks for untracked files.
+ * @param {string} target - Repo-relative POSIX path ("" for the repo root).
+ * @param {string} cwd - Working directory.
+ * @param {function} [ignoreFn] - Optional predicate; return true to skip a file.
+ * @returns {Promise<{files: Array<{path: string, additions: number, kind: "text"|"binary"|"empty"}>, blocks: string}>}
+ */
+export async function buildUntrackedDiffBlocks(target, cwd, ignoreFn = () => false) {
+  const untracked = await listUntrackedFiles(target, cwd);
+  const files = [];
+  const chunks = [];
+
+  for (const { path } of untracked) {
+    if (ignoreFn(path)) continue;
+    let content;
+    try {
+      content = await readFile(join(cwd, path));
+    } catch {
+      continue; // file disappeared or is unreadable — skip silently
+    }
+
+    const isBinary = content.includes("\0");
+    const text = content.toString("utf-8");
+    let kind;
+    let lineCount;
+    if (isBinary) {
+      kind = "binary";
+      lineCount = 0;
+    } else {
+      const lines = text.split(/\r?\n/);
+      if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+      lineCount = lines.length;
+      kind = lineCount === 0 ? "empty" : "text";
+    }
+
+    files.push({ path, additions: kind === "text" ? lineCount : 0, kind });
+
+    if (kind === "text") {
+      const lines = text.split(/\r?\n/);
+      if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+      const body = lines.map((l) => `+${l}`).join("\n");
+      chunks.push([
+        `diff --git a/${path} b/${path}`,
+        "--- /dev/null",
+        `+++ b/${path}`,
+        `@@ -0,0 +1,${lineCount} @@`,
+        body,
+      ].join("\n"));
+    } else if (kind === "binary") {
+      chunks.push([
+        `diff --git a/${path} b/${path}`,
+        "--- /dev/null",
+        `+++ b/${path}`,
+        "@@ -0,0 +1,0 @@",
+        `\\ Binary file (${content.length} bytes)`,
+      ].join("\n"));
+    } else {
+      chunks.push([
+        `diff --git a/${path} b/${path}`,
+        "--- /dev/null",
+        `+++ b/${path}`,
+        "@@ -0,0 +1,0 @@",
+        "\\ (empty file)",
+      ].join("\n"));
+    }
+  }
+
+  return { files, blocks: chunks.join("\n\n") };
 }
 
 /**

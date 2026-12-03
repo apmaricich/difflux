@@ -7,7 +7,8 @@
  */
 
 import { parseArgs } from "./src/cli.js";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrackedFiles, listFileStatus } from "./src/git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks } from "./src/git.js";
+import { readIgnorePatterns, createIgnoreFunction } from "./src/ignore.js";
 import { formatDiffOutput, formatTreeOutput, formatHelp } from "./src/format.js";
 import { runWatch } from "./src/watch.js";
 
@@ -38,7 +39,7 @@ async function main() {
     if (command === "tree") {
       const [output, untracked] = await Promise.all([
         runGit(buildNumstatArgs(relativeTarget), currentDir),
-        listUntrackedFiles(currentDir),
+        listUntrackedFiles(relativeTarget, currentDir),
       ]);
       const changedFiles = parseNumstatOutput(output);
       process.stdout.write(`${formatTreeOutput(changedFiles, untracked, treeIndent)}\n`);
@@ -49,7 +50,10 @@ async function main() {
       runGit(buildDiffArgs(relativeTarget, contextLines), currentDir),
       listFileStatus(relativeTarget, currentDir),
     ]);
-    process.stdout.write(formatDiffOutput(diff, statusMap));
+    const ignoreFn = createIgnoreFunction(currentDir, readIgnorePatterns(currentDir));
+    const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
+    for (const f of untracked.files) statusMap.set(f.path, "A");
+    process.stdout.write(formatDiffOutput(diff, statusMap, untracked));
   } catch (err) {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);

@@ -675,3 +675,245 @@ describe("line renderer", () => {
     assert(gutterLines(out).length === 1, "Metadata lines should not count as content lines");
   });
 });
+
+describe("untracked metadata rendering", () => {
+  test("backslash-led hunk lines render as dim metadata", () => {
+    const diff = [
+      "diff --git a/bin.dat b/bin.dat",
+      "--- /dev/null",
+      "+++ b/bin.dat",
+      "@@ -0,0 +1,0 @@",
+      "\\ Binary file (12 bytes)",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    const lines = out.split("\n");
+    const meta = lines.find((l) => l.includes("Binary file (12 bytes)"));
+    assert(meta, "Should show the binary sentinel line");
+    assert(meta.includes("\x1b[2m"), "Metadata line should render dim");
+    assert(!/^\s*\d+/.test(meta), "Metadata line should not carry a line number");
+  });
+
+  test("empty-file sentinel line renders as dim metadata too", () => {
+    const diff = [
+      "diff --git a/empty.txt b/empty.txt",
+      "--- /dev/null",
+      "+++ b/empty.txt",
+      "@@ -0,0 +1,0 @@",
+      "\\ (empty file)",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    const lines = out.split("\n");
+    const meta = lines.find((l) => l.includes("empty file"));
+    assert(meta, "Should show the empty-file sentinel line");
+    assert(meta.includes("\x1b[2m"), "Metadata line should render dim");
+  });
+
+  test("'\\ No newline' still renders as dim metadata", () => {
+    const diff = [
+      "diff --git a/file.txt b/file.txt",
+      "index 111..222 100644",
+      "--- a/file.txt",
+      "+++ b/file.txt",
+      "@@ -1,2 +1,2 @@",
+      "-old line",
+      "\\ No newline at end of file",
+      "+new line",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff);
+    const lines = out.split("\n");
+    const meta = lines.find((l) => l.includes("No newline at end of file"));
+    assert(meta, "Should show the no-newline marker");
+    assert(meta.includes("\x1b[2m"), "Metadata line should render dim");
+  });
+});
+
+describe("formatDiffSummary with untracked", () => {
+  const trackedDiff = [
+    "diff --git a/a.txt b/a.txt",
+    "index 111..222 100644",
+    "--- a/a.txt",
+    "+++ b/a.txt",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "",
+  ].join("\n");
+
+  test("tracked-only output is byte-identical to the legacy path", () => {
+    const legacy = formatDiffSummary(trackedDiff);
+    assert.strictEqual(formatDiffSummary(trackedDiff, { files: [], blocks: "" }), legacy);
+    assert.strictEqual(formatDiffSummary(trackedDiff, null), legacy);
+  });
+
+  test("appends the untracked segment with N and +K", () => {
+    const untracked = {
+      files: [
+        { path: "new1.txt", additions: 2, kind: "text" },
+        { path: "new2.txt", additions: 3, kind: "text" },
+      ],
+      blocks: "",
+    };
+    const summary = formatDiffSummary(trackedDiff, untracked);
+    assert(summary.includes("1 file changed"), "Tracked segment should be present");
+    assert(summary.includes("2 untracked (+5)"), "Untracked segment should sum additions and files");
+    assert(summary.includes(" · "), "Segments should be separator-joined");
+  });
+
+  test("no tracked files + untracked files → segment only", () => {
+    const untracked = {
+      files: [{ path: "new.txt", additions: 4, kind: "text" }],
+      blocks: "",
+    };
+    const summary = formatDiffSummary("", untracked);
+    assert(summary.includes("1 untracked (+4)"), "Should show the untracked segment");
+    assert(!summary.includes("file changed"), "Should not show the tracked prefix");
+  });
+
+  test("neither tracked nor untracked → empty string", () => {
+    assert.strictEqual(formatDiffSummary("", null), "");
+    assert.strictEqual(formatDiffSummary(null, null), "");
+    assert.strictEqual(formatDiffSummary("", { files: [], blocks: "" }), "");
+  });
+});
+
+describe("formatDiffOutput with untracked", () => {
+  const trackedDiff = [
+    "diff --git a/a.txt b/a.txt",
+    "index 111..222 100644",
+    "--- a/a.txt",
+    "+++ b/a.txt",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "",
+  ].join("\n");
+
+  const textUntracked = {
+    files: [{ path: "new.txt", additions: 2, kind: "text" }],
+    blocks: [
+      "diff --git a/new.txt b/new.txt",
+      "--- /dev/null",
+      "+++ b/new.txt",
+      "@@ -0,0 +1,2 @@",
+      "+line one",
+      "+line two",
+    ].join("\n"),
+  };
+
+  test("untracked files render as file-header blocks with green additions", () => {
+    const out = formatDiffOutput("", new Map([["new.txt", "A"]]), textUntracked);
+    assert(out.includes("● A ./new.txt"), "Untracked header should show the A marker");
+    const text = stripAnsi(out);
+    assert(text.includes("line one"), "Should render the first added line");
+    assert(text.includes("line two"), "Should render the second added line");
+    assert(out.includes("\x1b[32m"), "Additions should render highlighted green");
+  });
+
+  test("tracked-only summary keeps byte-identical tracked formatting", () => {
+    const map = new Map([["a.txt", "M"]]);
+    const legacy = formatDiffOutput(trackedDiff, map);
+    const withEmpty = formatDiffOutput(trackedDiff, map, { files: [], blocks: "" });
+    assert.strictEqual(withEmpty, legacy);
+  });
+
+  test("untracked-only case shows the segment in the summary", () => {
+    const out = formatDiffOutput("", new Map([["new.txt", "A"]]), textUntracked);
+    const text = stripAnsi(out);
+    assert(text.includes("1 untracked (+2)"), "Summary should show the untracked segment");
+    assert(!text.includes("files changed"), "Should not show the files-changed prefix");
+  });
+
+  test("mixed tracked + untracked renders both and combines the summary", () => {
+    const map = new Map([["a.txt", "M"], ["new.txt", "A"]]);
+    const out = formatDiffOutput(trackedDiff, map, textUntracked);
+    const text = stripAnsi(out);
+    assert(text.includes("./a.txt"), "Should render the tracked file");
+    assert(text.includes("./new.txt"), "Should render the untracked file");
+    assert(text.includes("1 file changed"), "Summary should keep the tracked count");
+    assert(text.includes("1 untracked (+2)"), "Summary should append the untracked segment");
+    assert(text.includes(" · "), "Segments should be separator-joined");
+  });
+
+  test("legacy path is unchanged (no untracked argument)", () => {
+    const map = new Map([["a.txt", "M"]]);
+    assert.strictEqual(formatDiffOutput(trackedDiff, map), formatDiffOutput(trackedDiff, map, null));
+  });
+});
+
+describe("formatDiffBody with untracked", () => {
+  const trackedDiff = [
+    "diff --git a/a.txt b/a.txt",
+    "index 111..222 100644",
+    "--- a/a.txt",
+    "+++ b/a.txt",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "",
+  ].join("\n");
+
+  const textUntracked = {
+    files: [{ path: "new.txt", additions: 2, kind: "text" }],
+    blocks: [
+      "diff --git a/new.txt b/new.txt",
+      "--- /dev/null",
+      "+++ b/new.txt",
+      "@@ -0,0 +1,2 @@",
+      "+line one",
+      "+line two",
+    ].join("\n"),
+  };
+
+  test("renders untracked files as file-header blocks", () => {
+    const out = formatDiffBody("", new Map([["new.txt", "A"]]), textUntracked);
+    const text = stripAnsi(out);
+    assert(text.includes("./new.txt"), "Should render the untracked file");
+    assert(text.includes("line one"), "Should render the added lines");
+    assert(text.includes("line two"), "Should render the second added line");
+    assert(out.includes("● A ./new.txt"), "Header should show the A marker");
+  });
+
+  test("legacy path is unchanged (no untracked argument)", () => {
+    const map = new Map([["a.txt", "M"]]);
+    assert.strictEqual(formatDiffBody(trackedDiff, map), formatDiffBody(trackedDiff, map, null));
+  });
+});
+
+describe("binary and empty synthetic blocks", () => {
+  test("binary synthetic block renders a dim sentinel", () => {
+    const untracked = {
+      files: [{ path: "bin.dat", additions: 0, kind: "binary" }],
+      blocks: [
+        "diff --git a/bin.dat b/bin.dat",
+        "--- /dev/null",
+        "+++ b/bin.dat",
+        "@@ -0,0 +1,0 @@",
+        "\\ Binary file (4 bytes)",
+      ].join("\n"),
+    };
+    const out = formatDiffBody("", new Map([["bin.dat", "A"]]), untracked);
+    assert(out.includes("Binary file ("), "Should show the binary sentinel");
+    const meta = out.split("\n").find((l) => l.includes("Binary file ("));
+    assert(meta.includes("\x1b[2m"), "Binary sentinel should render dim");
+  });
+
+  test("empty synthetic block renders a dim sentinel", () => {
+    const untracked = {
+      files: [{ path: "empty.txt", additions: 0, kind: "empty" }],
+      blocks: [
+        "diff --git a/empty.txt b/empty.txt",
+        "--- /dev/null",
+        "+++ b/empty.txt",
+        "@@ -0,0 +1,0 @@",
+        "\\ (empty file)",
+      ].join("\n"),
+    };
+    const out = formatDiffBody("", new Map(), untracked);
+    assert(out.includes("empty file"), "Should show the empty-file sentinel");
+    const meta = out.split("\n").find((l) => l.includes("empty file"));
+    assert(meta.includes("\x1b[2m"), "Empty-file sentinel should render dim");
+  });
+});

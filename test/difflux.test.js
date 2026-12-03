@@ -735,3 +735,179 @@ describe("difflux", () => {
     }
   });
 });
+
+
+describe("UNTRACKED FILES IN ONE-SHOT DIFF VIEW TESTS", () => {
+  test("untracked text file appears in one-shot diff view", async () => {
+    const repo = await setupRepo();
+    try {
+      writeFileSync(resolve(repo, "new-file.txt"), "new untracked content\n");
+
+      const result = runCli([], repo);
+
+      assert(
+        result.stdout.includes("● A ./new-file.txt"),
+        "Should show untracked file header with A status"
+      );
+      assert(
+        result.stdout.includes("new untracked content"),
+        "Should show untracked file content line"
+      );
+      assert(
+        result.stdout.includes("1 untracked (+1)"),
+        "Should show untracked summary segment"
+      );
+    } finally {
+      rmSync(repo, { recursive: true });
+    }
+  });
+
+  test("binary untracked file renders header and note, not raw bytes", async () => {
+    const repo = await setupRepo();
+    try {
+      writeFileSync(resolve(repo, "bin.dat"), Buffer.from([0x00, 0x01, 0x02, 0xff]));
+
+      const result = runCli([], repo);
+
+      assert(
+        result.stdout.includes("● A ./bin.dat"),
+        "Should show binary untracked file header"
+      );
+      assert(
+        result.stdout.includes("Binary file ("),
+        "Should show binary file note"
+      );
+      assert(
+        !result.stdout.includes("\x00"),
+        "Should not include raw binary bytes"
+      );
+    } finally {
+      rmSync(repo, { recursive: true });
+    }
+  });
+
+  test("empty untracked file renders header and note", async () => {
+    const repo = await setupRepo();
+    try {
+      writeFileSync(resolve(repo, "empty.txt"), "");
+
+      const result = runCli([], repo);
+
+      assert(
+        result.stdout.includes("● A ./empty.txt"),
+        "Should show empty untracked file header"
+      );
+      assert(
+        result.stdout.includes("empty file"),
+        "Should show empty file note"
+      );
+    } finally {
+      rmSync(repo, { recursive: true });
+    }
+  });
+
+  test("tracked modification and untracked file render together", async () => {
+    const repo = await setupRepo();
+    try {
+      writeFileSync(resolve(repo, "README.md"), "# Test\nChanged\n");
+      writeFileSync(resolve(repo, "new-file.txt"), "untracked\n");
+
+      const result = runCli([], repo);
+
+      assert(
+        result.stdout.includes("● M ./README.md"),
+        "Should show tracked modified file header"
+      );
+      assert(
+        result.stdout.includes("● A ./new-file.txt"),
+        "Should show untracked file header"
+      );
+      assert(
+        result.stdout.includes("file changed"),
+        "Should show tracked summary segment"
+      );
+      assert(
+        result.stdout.includes("1 untracked (+1)"),
+        "Should show untracked summary segment"
+      );
+    } finally {
+      rmSync(repo, { recursive: true });
+    }
+  });
+
+  test(".diffluxignore excludes untracked files from diff view", async () => {
+    const repo = await setupRepo();
+    try {
+      writeFileSync(resolve(repo, ".diffluxignore"), "*.log\n");
+      writeFileSync(resolve(repo, "notes.log"), "ignored content\n");
+      writeFileSync(resolve(repo, "keep.txt"), "kept content\n");
+
+      const result = runCli([], repo);
+
+      assert(
+        !result.stdout.includes("notes.log"),
+        "Should not show untracked file matching .diffluxignore"
+      );
+      assert(
+        result.stdout.includes("keep.txt"),
+        "Should show untracked file not matching .diffluxignore"
+      );
+    } finally {
+      rmSync(repo, { recursive: true });
+    }
+  });
+
+  test("default ignores exclude untracked files from diff view", async () => {
+    const repo = await setupRepo();
+    try {
+      writeFileSync(resolve(repo, "notes.log"), "ignored content\n");
+
+      const result = runCli([], repo);
+
+      assert(
+        !result.stdout.includes("notes.log"),
+        "Should not show untracked file matching default ignore patterns"
+      );
+    } finally {
+      rmSync(repo, { recursive: true });
+    }
+  });
+
+  test("target filter applies to untracked files in diff view", async () => {
+    const repo = await setupRepo();
+    try {
+      mkdirSync(resolve(repo, "sub"), { recursive: true });
+      writeFileSync(resolve(repo, "sub/inner.txt"), "inner\n");
+      writeFileSync(resolve(repo, "outside.txt"), "outside\n");
+
+      const result = runCli(["sub"], repo);
+
+      assert(
+        result.stdout.includes("sub/inner.txt"),
+        "Should show untracked file under target path"
+      );
+      assert(
+        !result.stdout.includes("outside.txt"),
+        "Should not show untracked file outside target path"
+      );
+    } finally {
+      rmSync(repo, { recursive: true });
+    }
+  });
+
+  test("summary counts lines in untracked files", async () => {
+    const repo = await setupRepo();
+    try {
+      writeFileSync(resolve(repo, "three-lines.txt"), "one\ntwo\nthree\n");
+
+      const result = runCli([], repo);
+
+      assert(
+        result.stdout.includes("1 untracked (+3)"),
+        "Should show untracked summary with correct line count"
+      );
+    } finally {
+      rmSync(repo, { recursive: true });
+    }
+  });
+});

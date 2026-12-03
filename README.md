@@ -18,6 +18,7 @@ The tool was built to make it easier to review what an AI agent is changing in a
 ## Features
 
 - Display a complete diff between `HEAD` and the current working tree.
+- Render untracked files as green additions in the diff view (binary files as a header plus a "Binary file (N bytes)" note, empty files as a dim "(empty file)" note), with a separate `· N untracked (+K)` summary segment.
 - Render each hunk line with side-by-side old/new line numbers (`old │ new  <content>`) and collapse changed lines into a single line with word-level inline highlighting — inserted words highlighted green, deleted words struck-through red.
 - Limit output to a specific file or directory.
 - View changed files as a sorted directory tree with addition and deletion counts, including untracked files labeled "(New)".
@@ -104,6 +105,12 @@ Display all unstaged and staged changes relative to `HEAD`:
 difflux
 ```
 
+Untracked files appear as green additions rendered from synthetic per-file diff blocks, after the tracked diff. Plain-text files show their content; binary files render as a header plus a dim `Binary file (N bytes)` note (no raw bytes); empty files render as a header plus a dim `(empty file)` note. Tracked files still come from `git diff`, and the summary line combines tracked counts with a separate untracked segment:
+
+```text
+1 file changed, +1 -0 · 1 untracked (+1)
+```
+
 Or run the repository-local copy:
 
 ```bash
@@ -118,11 +125,11 @@ Limit the diff to a file or directory inside the current working directory:
 difflux src/agents
 ```
 
-A clean path produces no diff output.
+The target also filters untracked files in the diff view (and in the tree view). A clean path produces no diff output.
 
 ### Show Changed Files as a Tree
 
-Use the `tree` command to display a tree of changed files with their addition and deletion counts. Untracked files appear under an `Untracked:` section labeled "(New)":
+Use the `tree` command to display a tree of changed files with their addition and deletion counts. Untracked files appear under an `Untracked:` section labeled "(New)", and the target path filters untracked files too:
 
 ```bash
 difflux tree
@@ -136,7 +143,7 @@ difflux tree src
 
 ### Watch for Live Changes
 
-Run the normal diff view in watch mode:
+Run the normal diff view in watch mode — untracked files render the same way as in one-shot mode:
 
 ```bash
 difflux --watch
@@ -179,7 +186,7 @@ Pressing `c` in watch mode opens a centered commit dialog that asks for a commit
 
 ### Ignore Files with `.diffluxignore`
 
-Create a `.diffluxignore` file to tell Difflux to ignore specific files and directories when watching for changes. This is useful for excluding build output, generated files, or other noise.
+Create a `.diffluxignore` file to tell Difflux to ignore specific files and directories when watching for changes and when rendering the diff view. This is useful for excluding build output, generated files, or other noise. It filters untracked files in the diff view (tracked-file ignore filtering is not yet implemented).
 
 ```bash
 echo "dist/" > .diffluxignore

@@ -63,7 +63,7 @@ describe("formatDiffOutput", () => {
       "+new line",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     const text = stripAnsi(out);
     assert(out.includes("./file.txt"), "Should show the file path");
     assert(text.includes("new"), "Should show the added line");
@@ -86,7 +86,7 @@ describe("formatDiffOutput", () => {
       "+new line",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(out.includes("./new-name.txt"), "Display path should use the b/ (new) path");
     assert(!out.includes("./old-name.txt"), "Display path should not use the a/ (old) path");
   });
@@ -98,7 +98,7 @@ describe("formatDiffOutput", () => {
       "Binary files a/img.png and b/img.png differ",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(out.includes("./img.png"), "Should show the binary file path");
     assert(!out.includes("Binary files"), "Raw 'Binary files' line should not leak into output");
     assert(!out.includes("differ"), "Raw binary hunk line should not leak into output");
@@ -115,7 +115,7 @@ describe("formatDiffOutput", () => {
       "+evil line",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(!out.includes("\x1b[38;5;123m"), "Raw injected escape sequence should be stripped");
     assert(!out.includes("\x07"), "Raw control character should be stripped");
     assert(out.includes("evil.txt"), "Sanitized path should still be displayed");
@@ -140,7 +140,7 @@ describe("formatDiffOutput", () => {
       "+d",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(out.includes("./a.txt"), "Should show first file");
     assert(out.includes("./b.txt"), "Should show second file");
   });
@@ -169,7 +169,7 @@ describe("summary header and status markers", () => {
       "+d3",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(out.includes("2 files changed"), "Should count 2 files");
     assert(out.includes("+5"), "Should sum additions across files");
     assert(out.includes("-2"), "Should sum deletions across files");
@@ -186,7 +186,7 @@ describe("summary header and status markers", () => {
       "+b",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(out.includes("1 file changed"), "Should use singular for one file");
     assert(!out.includes("1 files changed"), "Should not pluralize for one file");
   });
@@ -202,7 +202,7 @@ describe("summary header and status markers", () => {
       "+new",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff, new Map([["file.txt", "M"]]));
+    const out = formatDiffOutput(diff, new Map([["file.txt", "M"]]), null, "inline");
     assert(out.includes("● M ./file.txt"), "Header should show the status marker");
   });
 
@@ -217,7 +217,7 @@ describe("summary header and status markers", () => {
       "+new",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(out.includes("● ./file.txt"), "Header should render without marker");
     assert(!out.includes("● M"), "Should not invent a marker");
   });
@@ -233,7 +233,7 @@ describe("summary header and status markers", () => {
       "+hello",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff, new Map([["new.txt", "A"]]));
+    const out = formatDiffOutput(diff, new Map([["new.txt", "A"]]), null, "inline");
     assert(out.includes("● A ./new.txt"), "Header should show A marker");
   });
 
@@ -245,7 +245,7 @@ describe("summary header and status markers", () => {
       "--- a/gone.txt",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff, new Map([["gone.txt", "D"]]));
+    const out = formatDiffOutput(diff, new Map([["gone.txt", "D"]]), null, "inline");
     assert(out.includes("● D ./gone.txt"), "Header should show D marker");
     assert(out.includes("1 file changed"), "Summary should count the file");
   });
@@ -264,7 +264,7 @@ describe("summary header and status markers", () => {
       "+new",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff, new Map([["new-name.txt", "R"]]));
+    const out = formatDiffOutput(diff, new Map([["new-name.txt", "R"]]), null, "inline");
     assert(out.includes("● R ./new-name.txt"), "Header should show R marker keyed on new path");
     assert(!out.includes("./old-name.txt"), "Display path should not use the old path");
   });
@@ -280,7 +280,7 @@ describe("summary header and status markers", () => {
       "+new",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff, new Map([["other.txt", "M"]]));
+    const out = formatDiffOutput(diff, new Map([["other.txt", "M"]]), null, "inline");
     assert(out.includes("● ./file.txt"), "Header should render with no marker");
   });
 });
@@ -308,7 +308,7 @@ describe("watch-mode diff helpers", () => {
   ].join("\n");
 
   test("formatDiffBody omits the summary line but keeps the files", () => {
-    const body = formatDiffBody(twoFileDiff);
+    const body = formatDiffBody(twoFileDiff, null, null, "inline");
     assert(!body.includes("files changed"), "Body must not contain the summary");
     assert(!body.includes("+3"), "Body must not contain summary totals");
     assert(body.includes("./a.txt"), "Should keep the first file");
@@ -328,8 +328,8 @@ describe("watch-mode diff helpers", () => {
   });
 
   test("formatDiffBody matches the body portion of one-shot output", () => {
-    const oneShot = formatDiffOutput(twoFileDiff);
-    const body = formatDiffBody(twoFileDiff);
+    const oneShot = formatDiffOutput(twoFileDiff, null, null, "inline");
+    const body = formatDiffBody(twoFileDiff, null, null, "inline");
     const summaryLine = formatDiffSummary(twoFileDiff);
     assert.strictEqual(oneShot, `${summaryLine}\n\n${body}\n`);
   });
@@ -474,7 +474,7 @@ describe("hunk anchors and gap markers", () => {
       "+new line",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(out.includes("@@ -10,4 +10,4 @@"), "Should show the hunk anchor line");
   });
 
@@ -492,7 +492,7 @@ describe("hunk anchors and gap markers", () => {
       "+d",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(out.includes("17 unchanged lines"), "Should show the unchanged line count between hunks");
     const gapIndex = out.indexOf("17 unchanged lines");
     const secondAnchorIndex = out.indexOf("@@ -20,2 +20,2 @@");
@@ -515,7 +515,7 @@ describe("hunk anchors and gap markers", () => {
       "+d",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     assert(!out.includes("unchanged lines"), "No gap marker for hunks 1-2 lines apart");
   });
 
@@ -532,7 +532,7 @@ describe("hunk anchors and gap markers", () => {
       "\\ No newline at end of file",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     const lines = out.split("\n");
     const noNewlineLine = lines.find((l) => l.includes("No newline at end of file"));
     assert(noNewlineLine, "Should show the no-newline marker");
@@ -594,12 +594,13 @@ describe("line renderer", () => {
       "@@ -1 +1 @@",
       "-old line",
       "+new line",
-    ]));
+    ]), null, null, "inline");
     const lines = gutterLines(out);
     assert.strictEqual(lines.length, 1, "Changed line should render as a single line, not one per diff line");
     assert(out.includes("1 │ 1"), "Gutter should show both old and new numbers");
     assert(out.includes("\x1b[32m"), "Inserted word should be highlighted with green text");
-    assert(out.includes("\x1b[9m"), "Deleted word should be struck-through");
+    assert(out.includes("\x1b[31m"), "Deleted word should be highlighted with red text");
+    assert(!out.includes("\x1b[9m"), "Deleted word should not be struck-through");
   });
 
   test("context lines show both old and new numbers", () => {
@@ -609,7 +610,7 @@ describe("line renderer", () => {
       "-line 2",
       "+line two",
       " line 3",
-    ]));
+    ]), null, null, "inline");
     assert(out.includes("1 │ 1"), "Context line above should show both numbers");
     assert(out.includes("2 │ 2"), "Changed line should show both numbers");
     assert(out.includes("3 │ 3"), "Context line below should show both numbers");
@@ -617,16 +618,17 @@ describe("line renderer", () => {
     assert(out.includes("line 3"), "Context line below should be rendered");
   });
 
-  test("unpaired deletion renders with old number, em dash, and struck-through text", () => {
+  test("unpaired deletion renders with old number, em dash, and red text", () => {
     const out = formatDiffOutput(diff([
       "@@ -1,2 +1,1 @@",
       "-line 1",
       "-line 2",
       " line 3",
-    ]));
+    ]), null, null, "inline");
     assert(out.includes("1 │ —  "), "Unpaired deletion should show old number with em dash new column");
     assert(out.includes("2 │ —  "), "Second unpaired deletion should show old number with em dash new column");
-    assert(out.includes("\x1b[9m\x1b[31mline 1"), "Deleted text should be struck-through red");
+    assert(out.includes("\x1b[31mline 1"), "Deleted text should be rendered red");
+    assert(!out.includes("\x1b[9m"), "Deleted text should not be struck-through");
     const deletedLines = gutterLines(out).filter((l) => l.includes("line 1") || l.includes("line 2"));
     assert(deletedLines.length === 2, "Both deleted lines should render");
     for (const line of deletedLines) {
@@ -640,7 +642,7 @@ describe("line renderer", () => {
       " line 1",
       "+line 2",
       "+line 3",
-    ]));
+    ]), null, null, "inline");
     assert(out.includes("— │ 2  "), "Unpaired addition should show em dash old column");
     assert(out.includes("— │ 3  "), "Second unpaired addition should show em dash old column");
     assert(out.includes("\x1b[32mline 2"), "Added text should be rendered with green text");
@@ -652,7 +654,7 @@ describe("line renderer", () => {
       "@@ -47,1 +41,1 @@",
       "-old",
       "+new",
-    ]));
+    ]), null, null, "inline");
     assert(out.includes("47 │ 41"), "Gutter should show old and new line numbers");
   });
 
@@ -663,7 +665,7 @@ describe("line renderer", () => {
       "\\ No newline at end of file",
       "+new",
       "\\ No newline at end of file",
-    ]));
+    ]), null, null, "inline");
     const lines = out.split("\n");
     const metadataLines = lines.filter((l) => l.includes("No newline at end of file"));
     assert.strictEqual(metadataLines.length, 2, "Both no-newline markers should render");
@@ -686,7 +688,7 @@ describe("untracked metadata rendering", () => {
       "\\ Binary file (12 bytes)",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     const lines = out.split("\n");
     const meta = lines.find((l) => l.includes("Binary file (12 bytes)"));
     assert(meta, "Should show the binary sentinel line");
@@ -703,7 +705,7 @@ describe("untracked metadata rendering", () => {
       "\\ (empty file)",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     const lines = out.split("\n");
     const meta = lines.find((l) => l.includes("empty file"));
     assert(meta, "Should show the empty-file sentinel line");
@@ -722,7 +724,7 @@ describe("untracked metadata rendering", () => {
       "+new line",
       "",
     ].join("\n");
-    const out = formatDiffOutput(diff);
+    const out = formatDiffOutput(diff, null, null, "inline");
     const lines = out.split("\n");
     const meta = lines.find((l) => l.includes("No newline at end of file"));
     assert(meta, "Should show the no-newline marker");
@@ -804,7 +806,7 @@ describe("formatDiffOutput with untracked", () => {
   };
 
   test("untracked files render as file-header blocks with green additions", () => {
-    const out = formatDiffOutput("", new Map([["new.txt", "A"]]), textUntracked);
+    const out = formatDiffOutput("", new Map([["new.txt", "A"]]), textUntracked, "inline");
     assert(out.includes("● A ./new.txt"), "Untracked header should show the A marker");
     const text = stripAnsi(out);
     assert(text.includes("line one"), "Should render the first added line");
@@ -814,13 +816,13 @@ describe("formatDiffOutput with untracked", () => {
 
   test("tracked-only summary keeps byte-identical tracked formatting", () => {
     const map = new Map([["a.txt", "M"]]);
-    const legacy = formatDiffOutput(trackedDiff, map);
-    const withEmpty = formatDiffOutput(trackedDiff, map, { files: [], blocks: "" });
+    const legacy = formatDiffOutput(trackedDiff, map, null, "inline");
+    const withEmpty = formatDiffOutput(trackedDiff, map, { files: [], blocks: "" }, "inline");
     assert.strictEqual(withEmpty, legacy);
   });
 
   test("untracked-only case shows the segment in the summary", () => {
-    const out = formatDiffOutput("", new Map([["new.txt", "A"]]), textUntracked);
+    const out = formatDiffOutput("", new Map([["new.txt", "A"]]), textUntracked, "inline");
     const text = stripAnsi(out);
     assert(text.includes("1 untracked (+2)"), "Summary should show the untracked segment");
     assert(!text.includes("files changed"), "Should not show the files-changed prefix");
@@ -828,7 +830,7 @@ describe("formatDiffOutput with untracked", () => {
 
   test("mixed tracked + untracked renders both and combines the summary", () => {
     const map = new Map([["a.txt", "M"], ["new.txt", "A"]]);
-    const out = formatDiffOutput(trackedDiff, map, textUntracked);
+    const out = formatDiffOutput(trackedDiff, map, textUntracked, "inline");
     const text = stripAnsi(out);
     assert(text.includes("./a.txt"), "Should render the tracked file");
     assert(text.includes("./new.txt"), "Should render the untracked file");
@@ -868,7 +870,7 @@ describe("formatDiffBody with untracked", () => {
   };
 
   test("renders untracked files as file-header blocks", () => {
-    const out = formatDiffBody("", new Map([["new.txt", "A"]]), textUntracked);
+    const out = formatDiffBody("", new Map([["new.txt", "A"]]), textUntracked, "inline");
     const text = stripAnsi(out);
     assert(text.includes("./new.txt"), "Should render the untracked file");
     assert(text.includes("line one"), "Should render the added lines");
@@ -894,7 +896,7 @@ describe("binary and empty synthetic blocks", () => {
         "\\ Binary file (4 bytes)",
       ].join("\n"),
     };
-    const out = formatDiffBody("", new Map([["bin.dat", "A"]]), untracked);
+    const out = formatDiffBody("", new Map([["bin.dat", "A"]]), untracked, "inline");
     assert(out.includes("Binary file ("), "Should show the binary sentinel");
     const meta = out.split("\n").find((l) => l.includes("Binary file ("));
     assert(meta.includes("\x1b[2m"), "Binary sentinel should render dim");
@@ -911,9 +913,117 @@ describe("binary and empty synthetic blocks", () => {
         "\\ (empty file)",
       ].join("\n"),
     };
-    const out = formatDiffBody("", new Map(), untracked);
+    const out = formatDiffBody("", new Map(), untracked, "inline");
     assert(out.includes("empty file"), "Should show the empty-file sentinel");
     const meta = out.split("\n").find((l) => l.includes("empty file"));
     assert(meta.includes("\x1b[2m"), "Empty-file sentinel should render dim");
+  });
+});
+
+describe("stacked hunk display", () => {
+  const diff = (inner) => [
+    "diff --git a/file.txt b/file.txt",
+    "index 111..222 100644",
+    "--- a/file.txt",
+    "+++ b/file.txt",
+    ...inner,
+    "",
+  ].join("\n");
+
+  const gutterLines = (out) => out.split("\n").filter((l) => l.includes("│"));
+
+  test("paired block renders one line per deletion and one per addition", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1 +1 @@",
+      "-old line",
+      "+new line",
+    ]), null, null, "stacked", "inline");
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 2, "Paired block should render as two lines");
+    assert(lines[0].includes("1 │ —"), "Deletion line should show old number with em dash new column");
+    assert(lines[0].includes("old line"), "Deletion line should show the deleted text");
+    assert(lines[1].includes("— │ 1"), "Addition line should show em dash old column with new number");
+    assert(lines[1].includes("new line"), "Addition line should show the added text");
+  });
+
+  test("deletion and addition lines use full-line red and green text", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1 +1 @@",
+      "-old line",
+      "+new line",
+    ]), null, null, "stacked", "inline");
+    const lines = gutterLines(out);
+    assert(lines[0].includes("\x1b[31mold line"), "Deletion line should render text red");
+    assert(lines[1].includes("\x1b[32mnew line"), "Addition line should render text green");
+    assert(!out.includes("\x1b[9m"), "Stacked mode should never render strikethrough");
+  });
+
+  test("stacked mode does not use word-level diff", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1 +1 @@",
+      "-old line",
+      "+new line",
+    ]), null, null, "stacked", "inline");
+    // A word-level diff would only highlight the changed tokens; a full-line
+    // render colors the whole token run, and each line renders separately.
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 2, "Word-level diff would render one line per pair");
+    assert(lines[0].indexOf("old line") !== -1, "Deletion line should contain the full deleted text");
+    assert(!/\x1b\[31m(old|line)\x1b\[0m\s+\x1b\[32m/.test(lines[0]), "Deletion line should not carry mixed word-diff coloring");
+  });
+
+  test("multiple deletions and additions pair in order", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,2 @@",
+      "-first",
+      "-second",
+      "+first new",
+      "+second new",
+    ]), null, null, "stacked", "inline");
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 4, "Two paired lines should render as four lines");
+    const deleted = lines.filter((l) => (l.includes("first") || l.includes("second")) && !l.includes("new"));
+    const added = lines.filter((l) => l.includes("first new") || l.includes("second new"));
+    assert.strictEqual(deleted.length, 2);
+    assert.strictEqual(added.length, 2);
+    assert(deleted[0].includes("1 │ —"), "First deletion should show old line 1");
+    assert(deleted[1].includes("2 │ —"), "Second deletion should show old line 2");
+    assert(added[0].includes("— │ 1"), "First addition should show new line 1");
+    assert(added[1].includes("— │ 2"), "Second addition should show new line 2");
+  });
+
+  test("unpaired lines render on their own lines in stacked mode", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,1 @@",
+      "-line 1",
+      "-line 2",
+      " line 3",
+    ]), null, null, "stacked", "inline");
+    const lines = gutterLines(out);
+    assert(lines.some((l) => l.includes("1 │ —") && l.includes("line 1")), "Unpaired deletion should render alone");
+    assert(lines.some((l) => l.includes("2 │ —") && l.includes("line 2")), "Second unpaired deletion should render alone");
+    assert(!lines.some((l) => l.includes("line 1") && /^\s*\d+ │ \d+/.test(l)), "Unpaired deletions should not render with a paired gutter");
+  });
+
+  test("formatDiffBody threads stacked mode through", () => {
+    const out = formatDiffBody(diff([
+      "@@ -1 +1 @@",
+      "-old line",
+      "+new line",
+    ]), null, null, "stacked", "inline");
+    assert(out.includes("1 │ —"), "Deletion line should show old number");
+    assert(out.includes("— │ 1"), "Addition line should show new number");
+    assert(!out.includes("\x1b[9m"), "No strikethrough in stacked mode");
+  });
+
+  test("inline mode is unchanged with explicit inline hunkDisplay", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1 +1 @@",
+      "-old line",
+      "+new line",
+    ]), null, null, "inline");
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 1, "Inline mode should render one line per pair");
+    assert(out.includes("1 │ 1"), "Inline gutter should show both numbers");
   });
 });

@@ -16,6 +16,7 @@ const DEFAULT_CONFIG = {
   context: 0,
   hScrollStep: 1,
   treeIndent: 3,
+  hunkDisplay: "stacked",
 };
 
 /**
@@ -26,6 +27,7 @@ const DEFAULT_CONFIG = {
  * @throws {Error} If the context value is not a non-negative integer.
  * @throws {Error} If the hScrollStep value is not a positive integer.
  * @throws {Error} If the treeIndent value is not a non-negative integer between 0 and 10.
+ * @throws {Error} If the hunkDisplay value is not "inline" or "stacked".
  */
 export function readConfig(configPath = null) {
   const file = configPath || CONFIG_FILE;
@@ -53,6 +55,12 @@ export function readConfig(configPath = null) {
           `Invalid config: "hScrollStep" must be a positive integer, got ${JSON.stringify(config.hScrollStep)}.`,
         );
       }
+    }
+
+    if (config.hunkDisplay !== undefined && config.hunkDisplay !== "inline" && config.hunkDisplay !== "stacked") {
+      throw new Error(
+        `Invalid config: "hunkDisplay" must be "inline" or "stacked", got ${JSON.stringify(config.hunkDisplay)}.`,
+      );
     }
 
     if (config.treeIndent !== undefined) {

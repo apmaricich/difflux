@@ -19,7 +19,7 @@ The tool was built to make it easier to review what an AI agent is changing in a
 
 - Display a complete diff between `HEAD` and the current working tree.
 - Render untracked files as green additions in the diff view (binary files as a header plus a "Binary file (N bytes)" note, empty files as a dim "(empty file)" note), with a separate `· N untracked (+K)` summary segment.
-- Render each hunk line with side-by-side old/new line numbers (`old │ new  <content>`) and collapse changed lines into a single line with word-level inline highlighting — inserted words highlighted green, deleted words struck-through red.
+- Render each hunk line with side-by-side old/new line numbers (`old │ new  <content>`). In the default "stacked" mode each paired deletion renders on its own red line and each paired addition on its own green line (full-line coloring, no word-level diff). The "inline" mode collapses each pair into a single line with word-level highlighting — inserted words highlighted green, deleted words rendered red.
 - Limit output to a specific file or directory.
 - View changed files as a sorted directory tree with addition and deletion counts, including untracked files labeled "(New)".
 - Watch a repository for live changes using filesystem notifications plus periodic polling.
@@ -217,7 +217,14 @@ difflux --context=3 src
 
 Each line in the diff view shows the old and new line numbers in a gutter, separated by a box-drawing pipe: `<old> │ <new>  <content>`. Context lines show both numbers in plain text; a missing number is shown as an em dash.
 
-Changed lines (a run of deletions followed by a run of additions in one hunk) collapse into a single output line with a word-level inline diff — the inserted words render in green text, the deleted words are struck-through red, and matched words render as plain text.
+Changed lines (a run of deletions followed by a run of additions in one hunk) render differently in the two hunk modes. In the default "stacked" mode, each paired deletion renders on its own line as red text with gutter `<old> │ —`, followed by the paired addition as green text with gutter `— │ <new>` — full-line coloring, no word-level diff:
+
+```text
+5 │ —  let timeout = 1000;
+— │ 5  let timeout = 5000;
+```
+
+In the "inline" mode, changed lines collapse into a single output line with a word-level inline diff — the inserted words render in green text, the deleted words are rendered red, and matched words render as plain text.
 
 ```text
 3 │ 3  function render(input) {
@@ -225,27 +232,31 @@ Changed lines (a run of deletions followed by a run of additions in one hunk) co
 — │ 6  handle("fatal")
 ```
 
-The middle line is a changed line: the inserted word (`5000`) is rendered in green text and the deleted word (`1000`) is struck-through red; matched words render as plain text. A context line shows both numbers in plain text, and a missing number is an em dash.
+The middle line in the inline example is a changed line: the inserted word (`5000`) is rendered in green text and the deleted word (`1000`) is rendered in red; matched words render as plain text. A context line shows both numbers in plain text, and a missing number is an em dash.
 
-Unpaired deletions render as `<old> │ —` with the whole line struck-through red; unpaired additions render as `— │ <new>` with the whole line rendered in green text. `\ No newline at end of file` markers still render dim as metadata, with no line number.
+Unpaired deletions render as `<old> │ —` with the whole line rendered in red text; unpaired additions render as `— │ <new>` with the whole line rendered in green text. Deleted lines never render with strikethrough.
+
+`\ No newline at end of file` markers still render dim as metadata, with no line number.
 
 ### Configuration File
 
-Difflux reads defaults from `~/.config/difflux/config.json`. Three settings are supported: `context`, `hScrollStep`, and `treeIndent`:
+Difflux reads defaults from `~/.config/difflux/config.json`. Four settings are supported: `context`, `hScrollStep`, `treeIndent`, and `hunkDisplay`:
 
 ```json
 {
   "context": 3,
   "hScrollStep": 2,
-  "treeIndent": 1
+  "treeIndent": 1,
+  "hunkDisplay": "stacked"
 }
 ```
 
 - `context` — default number of context lines per hunk (`0`–`100`).
 - `hScrollStep` — horizontal pan step in watch mode; how many characters the view pans left/right per `h`/`l` or arrow key press (positive integer, default `1`). No CLI flag overrides it.
 - `treeIndent` — characters inserted after the angle/vertical glyph in the tree view connector and prefix; `0` = single-character `├`/`└` connector, `3` = current default (range `0`–`10`). No CLI flag overrides it.
+- `hunkDisplay` — how paired deletions and additions render. `"stacked"` (default) renders one line per deletion (red, gutter `<old> │ —`) followed by one line per addition (green, gutter `— │ <new>`), full-line coloring, no word-level diff; `"inline"` renders one line per pair with a word-level diff. No CLI flag overrides it.
 
-The CLI `--context` flag overrides the config file's context value; `hScrollStep` and `treeIndent` have no CLI flag. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
+The CLI `--context` flag overrides the config file's context value; `hScrollStep`, `treeIndent`, and `hunkDisplay` have no CLI flag. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
 
 ### Display Help
 

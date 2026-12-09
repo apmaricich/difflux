@@ -207,8 +207,9 @@ const DEFAULT_TREE_INDENT = 3;
  * @param {number} [contextLines] - Number of context lines (default: 0).
  * @param {number} [hScrollStep] - Horizontal pan step in characters (default: 1).
  * @param {number} [treeIndent] - Number of characters inserted after the angle/vertical glyph in the tree connector/prefix
+ * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
  */
-export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT) {
+export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, hunkDisplay = "stacked") {
   const folderName = path.basename(currentDir) || ".";
   const customPatterns = readIgnorePatterns(currentDir);
   const ignoreFn = createIgnoreFunction(currentDir, customPatterns);
@@ -331,7 +332,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           const ignoreFn = createIgnoreFunction(currentDir, readIgnorePatterns(currentDir));
           const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
           for (const f of untracked.files) statusMap.set(f.path, "A");
-          content = formatDiffBody(output, statusMap, untracked);
+          content = formatDiffBody(output, statusMap, untracked, hunkDisplay);
           summary = formatDiffSummary(output, untracked);
         }
 

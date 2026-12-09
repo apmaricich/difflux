@@ -24,6 +24,7 @@ async function main() {
       contextLines,
       hScrollStep,
       treeIndent,
+      hunkDisplay,
     } = parseArgs(process.argv);
 
     if (isHelpRequested) {
@@ -32,7 +33,7 @@ async function main() {
     }
 
     if (isWatchMode) {
-      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent);
+      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, hunkDisplay);
       return;
     }
 
@@ -53,7 +54,7 @@ async function main() {
     const ignoreFn = createIgnoreFunction(currentDir, readIgnorePatterns(currentDir));
     const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
     for (const f of untracked.files) statusMap.set(f.path, "A");
-    process.stdout.write(formatDiffOutput(diff, statusMap, untracked));
+    process.stdout.write(formatDiffOutput(diff, statusMap, untracked, hunkDisplay));
   } catch (err) {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);

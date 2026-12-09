@@ -99,3 +99,58 @@ describe("readConfig", () => {
     assert.strictEqual(defaults.hScrollStep, 1);
   });
 });
+
+describe("readConfig hunkDisplay", () => {
+  let tmpDir;
+  let configPath;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-hunk-"));
+    configPath = resolve(tmpDir, "config.json");
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("default hunkDisplay is stacked", () => {
+    const config = readConfig(resolve(tmpDir, "nonexistent.json"));
+    assert.strictEqual(config.hunkDisplay, "stacked");
+  });
+
+  test("valid hunkDisplay values are accepted", () => {
+    for (const value of ["inline", "stacked"]) {
+      writeFileSync(configPath, JSON.stringify({ hunkDisplay: value }));
+      const config = readConfig(configPath);
+      assert.strictEqual(config.hunkDisplay, value);
+    }
+  });
+
+  test("invalid hunkDisplay values throw descriptive error", () => {
+    const invalidValues = ["list", "stacked2", 1, true, null];
+    for (const value of invalidValues) {
+      writeFileSync(configPath, JSON.stringify({ hunkDisplay: value }));
+      assert.throws(
+        () => readConfig(configPath),
+        (err) => {
+          assert.match(err.message, /"hunkDisplay"/);
+          assert.match(err.message, /"inline" or "stacked"/);
+          return true;
+        },
+        `expected error for hunkDisplay=${JSON.stringify(value)}`,
+      );
+    }
+  });
+
+  test("non-string hunkDisplay throws", () => {
+    writeFileSync(configPath, JSON.stringify({ hunkDisplay: 42 }));
+    assert.throws(
+      () => readConfig(configPath),
+      (err) => {
+        assert.match(err.message, /"hunkDisplay"/);
+        assert.match(err.message, /got 42/);
+        return true;
+      },
+    );
+  });
+});

@@ -45,7 +45,7 @@ export function tokenizeWords(text) {
  * Render a word-level diff between an old and a new line.
  * The two token sequences are partitioned into maximal regions via an LCS:
  * matched regions (kept tokens) separated by edit blocks. Within an edit
- * block, new-side inserted tokens render highlighted green (green text) and old-side deleted tokens render struck-through red; matched
+ * block, new-side inserted tokens render highlighted green (green text) and old-side deleted tokens render red; matched
  * tokens render as plain text. Whitespace tokens are always plain, never
  * highlighted.
  * @param {string} oldText - Original line.
@@ -121,7 +121,7 @@ export function renderWordDiff(oldText, newText) {
           if (/\s/.test(token)) return token;
           return highlight === "inserted"
             ? `${ANSI.GREEN}${token}${ANSI.RESET}`
-            : `${ANSI.STRIKE}${ANSI.RED}${token}${ANSI.RESET}`;
+            : `${ANSI.RED}${token}${ANSI.RESET}`;
         })
         .join("");
     const newText = render(newSide, "inserted");
@@ -195,9 +195,10 @@ function parseHunks(lines) {
  * Format a single diff file with color, line numbers, and hunk elision.
  * @param {string} file - Raw diff content for one file.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
+ * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "inline" (word-level diff on one line per pair) or "stacked" (one line per deletion and one per addition).
  * @returns {string} Formatted file diff.
  */
-function formatFile(file, statusMap) {
+function formatFile(file, statusMap, hunkDisplay = "stacked") {
   const lines = file.split(/\r?\n/);
   const rawHeader = lines[0].replace(/^diff --git /, "");
 
@@ -285,10 +286,17 @@ function formatFile(file, statusMap) {
 
     const renderContext = (rec) =>
       `${gutter(pad(rec.oldLine), pad(rec.newLine))}${rec.text}`;
-    const renderPair = (deletion, addition) =>
+    const renderPairInline = (deletion, addition) =>
       `${gutter(pad(deletion.oldLine), pad(addition.newLine))}${renderWordDiff(deletion.text, addition.text)}`;
+    const renderPairStackedDeletion = (deletion) =>
+      `${gutter(pad(deletion.oldLine), missing())}${ANSI.RED}${deletion.text}${ANSI.RESET}`;
+    const renderPairStackedAddition = (addition) =>
+      `${gutter(missing(), pad(addition.newLine))}${ANSI.GREEN}${addition.text}${ANSI.RESET}`;
+    const renderPair = hunkDisplay === "stacked"
+      ? (deletion, addition) => [renderPairStackedDeletion(deletion), renderPairStackedAddition(addition)]
+      : (deletion, addition) => [renderPairInline(deletion, addition)];
     const renderUnpairedDeletion = (deletion) =>
-      `${gutter(pad(deletion.oldLine), missing())}${ANSI.STRIKE}${ANSI.RED}${deletion.text}${ANSI.RESET}`;
+      `${gutter(pad(deletion.oldLine), missing())}${ANSI.RED}${deletion.text}${ANSI.RESET}`;
     const renderUnpairedAddition = (addition) =>
       `${gutter(missing(), pad(addition.newLine))}${ANSI.GREEN}${addition.text}${ANSI.RESET}`;
     const renderMetadata = (meta) => `${ANSI.DIM}${meta.text}${ANSI.RESET}`;
@@ -300,7 +308,7 @@ function formatFile(file, statusMap) {
       if (!current) return;
       const pairs = Math.min(current.deletions.length, current.additions.length);
       for (let k = 0; k < pairs; k++) {
-        formattedLines.push(renderPair(current.deletions[k], current.additions[k]));
+        formattedLines.push(...renderPair(current.deletions[k], current.additions[k]));
       }
       for (let k = pairs; k < current.deletions.length; k++) {
         formattedLines.push(renderUnpairedDeletion(current.deletions[k]));
@@ -388,8 +396,8 @@ function buildSummary(files) {
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @returns {string} Formatted body.
  */
-function renderDiffBody(files, statusMap) {
-  return files.map((file) => formatFile(file, statusMap)).join("\n\n\n");
+function renderDiffBody(files, statusMap, hunkDisplay = "stacked") {
+  return files.map((file) => formatFile(file, statusMap, hunkDisplay)).join("\n\n\n");
 }
 
 /**
@@ -441,9 +449,10 @@ function buildCombinedSummary(diff, untracked) {
  * @param {string} diff - Raw git diff output.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
+ * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
  * @returns {string} Formatted, colorized diff.
  */
-export function formatDiffOutput(diff, statusMap = null, untracked = null) {
+export function formatDiffOutput(diff, statusMap = null, untracked = null, hunkDisplay = "stacked") {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -455,7 +464,7 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null) {
   }
 
   const summary = buildCombinedSummary(diff, untracked);
-  const body = renderDiffBody(files, statusMap);
+  const body = renderDiffBody(files, statusMap, hunkDisplay);
 
   return `${summary}\n\n${body}\n`;
 }
@@ -465,9 +474,10 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null) {
  * @param {string} diff - Raw git diff output.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
+ * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
  * @returns {string} Formatted body.
  */
-export function formatDiffBody(diff, statusMap = null, untracked = null) {
+export function formatDiffBody(diff, statusMap = null, untracked = null, hunkDisplay = "stacked") {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -478,7 +488,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null) {
     return "";
   }
 
-  return renderDiffBody(files, statusMap);
+  return renderDiffBody(files, statusMap, hunkDisplay);
 }
 
 /**
@@ -681,6 +691,7 @@ Config file:
     { "context": 3 }  // default context lines (0-100)
     { "hScrollStep": 2 }  // horizontal pan step in watch mode (default: 1, positive integer)
     { "treeIndent": 1 }  // tree view connector/indent width in chars (0-10, default: 3)
+    { "hunkDisplay": "stacked" }  // hunk rendering: "stacked" (default) or "inline"
   CLI flags override config file values.
 
 Keyboard shortcuts (watch mode):

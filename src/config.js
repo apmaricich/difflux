@@ -17,6 +17,7 @@ const DEFAULT_CONFIG = {
   hScrollStep: 1,
   treeIndent: 3,
   hunkDisplay: "stacked",
+  typewriterCursor: false,
 };
 
 /**
@@ -28,6 +29,7 @@ const DEFAULT_CONFIG = {
  * @throws {Error} If the hScrollStep value is not a positive integer.
  * @throws {Error} If the treeIndent value is not a non-negative integer between 0 and 10.
  * @throws {Error} If the hunkDisplay value is not "inline" or "stacked".
+ * @throws {Error} If the typewriterCursor value is not a boolean.
  */
 export function readConfig(configPath = null) {
   const file = configPath || CONFIG_FILE;
@@ -60,6 +62,12 @@ export function readConfig(configPath = null) {
     if (config.hunkDisplay !== undefined && config.hunkDisplay !== "inline" && config.hunkDisplay !== "stacked") {
       throw new Error(
         `Invalid config: "hunkDisplay" must be "inline" or "stacked", got ${JSON.stringify(config.hunkDisplay)}.`,
+      );
+    }
+
+    if (config.typewriterCursor !== undefined && typeof config.typewriterCursor !== "boolean") {
+      throw new Error(
+        `Invalid config: "typewriterCursor" must be a boolean, got ${JSON.stringify(config.typewriterCursor)}.`,
       );
     }
 

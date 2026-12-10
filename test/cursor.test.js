@@ -162,6 +162,64 @@ describe("normalizeScrollState", () => {
   });
 });
 
+describe("normalizeScrollState typewriterCursor", () => {
+  test("mid-content: offset follows the cursor to the middle of the window", () => {
+    const state = { cursor: 50, scrollOffset: 0 };
+    normalizeScrollState(state, CONTENT, DIMS, { typewriterCursor: true });
+    assert.strictEqual(state.cursor, 50, "Cursor preserved at its absolute index");
+    assert.strictEqual(state.scrollOffset, 46, "Offset derived as cursor - middleRow: 50 - 4");
+  });
+
+  test("boundary: cursor 4 -> offset 0; cursor 5 -> offset 1", () => {
+    const state4 = { cursor: 4, scrollOffset: 0 };
+    normalizeScrollState(state4, CONTENT, DIMS, { typewriterCursor: true });
+    assert.strictEqual(state4.cursor, 4);
+    assert.strictEqual(state4.scrollOffset, 0, "cursor - middleRow = 0, clamped at top");
+
+    const state5 = { cursor: 5, scrollOffset: 0 };
+    normalizeScrollState(state5, CONTENT, DIMS, { typewriterCursor: true });
+    assert.strictEqual(state5.cursor, 5);
+    assert.strictEqual(state5.scrollOffset, 1, "cursor - middleRow = 1");
+  });
+
+  test("top edge: cursor 2 -> offset 0 (clamped), cursor stays 2", () => {
+    const state = { cursor: 2, scrollOffset: 0 };
+    normalizeScrollState(state, CONTENT, DIMS, { typewriterCursor: true });
+    assert.strictEqual(state.cursor, 2);
+    assert.strictEqual(state.scrollOffset, 0, "Offset clamped to 0 (cursor - middleRow < 0)");
+  });
+
+  test("bottom edge: cursor 99 -> offset 92 (min(99 - 4, maxOffset 92))", () => {
+    const state = { cursor: 99, scrollOffset: 0 };
+    normalizeScrollState(state, CONTENT, DIMS, { typewriterCursor: true });
+    assert.strictEqual(state.cursor, 99);
+    assert.strictEqual(state.scrollOffset, 92, "Offset clamped to maxOffset: 99 - 4 = 95 -> 92");
+  });
+
+  test("followBottom: pinned cursor keeps the offset clamped at maxOffset", () => {
+    const state = { cursor: 99, followBottom: true, scrollOffset: 0 };
+    normalizeScrollState(state, CONTENT, DIMS, { typewriterCursor: true });
+    assert.strictEqual(state.cursor, 99, "Cursor pinned to the last line");
+    assert.strictEqual(state.scrollOffset, 92, "Offset clamped to maxOffset");
+  });
+
+  test("blank-line snap: cursor on a blank line snaps first, then the offset derives from the snapped cursor", () => {
+    // 20 lines, lines 9-10 blank; cursor lands on blank line 9.
+    const content = Array.from({ length: 20 }, (_, i) => (i === 9 || i === 10 ? "" : "line"));
+    const state = { cursor: 9, scrollOffset: 0 };
+    normalizeScrollState(state, content.join("\n"), DIMS, { typewriterCursor: true });
+    assert.strictEqual(state.cursor, 11, "Cursor snapped past blank lines 9-10 to 11");
+    assert.strictEqual(state.scrollOffset, 7, "Offset derived from the snapped cursor: 11 - 4");
+  });
+
+  test("default mode (options omitted) is unchanged", () => {
+    const state = { cursor: 50, scrollOffset: 0 };
+    normalizeScrollState(state, CONTENT, DIMS);
+    assert.strictEqual(state.cursor, 50);
+    assert.strictEqual(state.scrollOffset, 43, "ensureCursorVisible: 50 - 8 + 1");
+  });
+});
+
 describe("blank-line helpers", () => {
   test("isBlankLine is true for ANSI-only lines", () => {
     assert.strictEqual(isBlankLine("\x1b[1m\x1b[0m"), true, "SGR-only line is blank");

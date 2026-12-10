@@ -25,6 +25,7 @@ async function main() {
       hScrollStep,
       treeIndent,
       hunkDisplay,
+      typewriterCursor,
     } = parseArgs(process.argv);
 
     if (isHelpRequested) {
@@ -33,7 +34,7 @@ async function main() {
     }
 
     if (isWatchMode) {
-      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, hunkDisplay);
+      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, hunkDisplay, typewriterCursor);
       return;
     }
 

@@ -148,6 +148,13 @@ export function prevFileHeaderIndex(headerOffsets, cursor) {
  * normalizeScrollState keeps an in-window offset unchanged via
  * ensureCursorVisible and clamps the offset to [0, maxOffset] afterwards,
  * so the pin survives the render-time re-normalization. Never throws.
+ *
+ * Note: when the typewriter cursor is enabled (see runWatch's typewriterCursor
+ * parameter), the render-time re-normalization re-centers the cursor in the
+ * visible window instead of keeping the pinned offset, so the pin-to-top is
+ * overridden — the jumped-to header lands in the middle of the window rather
+ * than at the top edge. The function itself is unchanged; only the behavior
+ * at render time differs.
  * @param {{cursor: number, followBottom?: boolean, scrollOffset: number}} state - Mutable scroll state to update in place.
  * @param {number} destination - Target line index (the file header line).
  * @param {number} lastNonBlank - Index of the last non-blank line.
@@ -441,16 +448,30 @@ export function resolveEditorTarget(lines, cursor, { isTree = false, indent = DE
  * (findNonBlankIndex), so a refreshed/shrunken content never strands it on a
  * blank line — the followBottom pin therefore lands the cursor on the last
  * non-blank line, not the last raw line. The scroll offset is then derived
- * from the snapped cursor (the minimal offset that keeps the cursor inside
- * the visible window), clamped to [0, maxOffset].
+ * from the snapped cursor, clamped to [0, maxOffset].
+ *
+ * In the default (non-typewriter) mode the offset rule is edge-only:
+ * ensureCursorVisible keeps the offset unchanged while the cursor is inside
+ * the visible window and only moves it when the cursor reaches the top or
+ * bottom edge. With typewriterCursor enabled the rule follows the cursor
+ * instead: the offset is `cursor - middleRow`, clamped to [0, maxOffset],
+ * where middleRow = Math.max(0, Math.floor(visibleRows / 2)) — the cursor
+ * stays anchored near the middle of the visible window most of the time,
+ * and only moves within the window toward the top/bottom edge when scrolling
+ * is not possible (at the content's top/bottom). This follows the cursor
+ * rather than the edge-only rule because a full-width reverse-video cursor
+ * reads best when it sits near the middle of the view, and keeps it equally
+ * easy to jump back to the top edge with g/G or Shift+J/Shift+K.
  *
  * Horizontal pan (if present) is clamped to the widest line in the visible
  * window and stored as maxHOffset.
  * @param {{scrollOffset: number, maxScrollOffset: number, cursor: number, followBottom: boolean, lineCount: number, hScrollOffset?: number, maxHOffset?: number}} state - Mutable scroll state to update in place.
  * @param {string} content - Content to size the scroll range against.
  * @param {{rows: number, cols: number}} [dims] - Terminal dimensions (defaults to current terminal).
+ * @param {{typewriterCursor?: boolean}} [options] - Optional flags; typewriterCursor re-centers the cursor in the visible window instead of edge-only scrolling (default: false).
  */
-export function normalizeScrollState(state, content, dims = getTerminalDimensions()) {
+export function normalizeScrollState(state, content, dims = getTerminalDimensions(), options = {}) {
+  const { typewriterCursor = false } = options;
   const lines = content.split("\n");
   const lineCount = lines.length;
   const visibleRows = dims.rows - STATUS_BAR_ROWS;
@@ -468,8 +489,13 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
   // line, and this snap pulls it back onto the last non-blank line.
   state.cursor = findNonBlankIndex(lines, state.cursor, 1);
 
-  state.scrollOffset = ensureCursorVisible(state.cursor, state.scrollOffset ?? 0, visibleRows);
-  state.scrollOffset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
+  if (typewriterCursor) {
+    const middleRow = Math.max(0, Math.floor(visibleRows / 2)); // eslint-disable-line no-magic-numbers
+    state.scrollOffset = Math.min(Math.max(0, state.cursor - middleRow), maxOffset);
+  } else {
+    state.scrollOffset = ensureCursorVisible(state.cursor, state.scrollOffset ?? 0, visibleRows);
+    state.scrollOffset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
+  }
 
   state.maxScrollOffset = maxOffset;
 
@@ -559,8 +585,9 @@ export function applyDialogKey(dialogState, key) {
  * @param {number} [hScrollStep] - Horizontal pan step in characters (default: 1).
  * @param {number} [treeIndent] - Number of characters inserted after the angle/vertical glyph in the tree connector/prefix
  * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
+ * @param {boolean} [typewriterCursor=false] - When true, the cursor is anchored to the middle of the visible window and the view scrolls to follow it (scroll offset = cursor - middleRow, clamped); when false (default), the cursor only scrolls the view when it reaches the top/bottom edge.
  */
-export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, hunkDisplay = "stacked") {
+export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, hunkDisplay = "stacked", typewriterCursor = false) {
   const folderName = path.basename(currentDir) || ".";
   const customPatterns = readIgnorePatterns(currentDir);
   const ignoreFn = createIgnoreFunction(currentDir, customPatterns);
@@ -617,7 +644,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
   // Thin wrapper preserving the local name/shape used below.
   function normalizeScroll(content) {
-    normalizeScrollState(scrollState, content, getTerminalDimensions());
+    normalizeScrollState(scrollState, content, getTerminalDimensions(), { typewriterCursor });
   }
 
   // Draw the commit dialog on top of the watch frame, if it is open.

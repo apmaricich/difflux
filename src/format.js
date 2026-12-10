@@ -821,6 +821,7 @@ Config file:
     { "hScrollStep": 2 }  // horizontal pan step in watch mode (default: 1, positive integer)
     { "treeIndent": 1 }  // tree view connector/indent width in chars (0-10, default: 3)
     { "hunkDisplay": "stacked" }  // hunk rendering: "stacked" (default) or "inline"
+    { "typewriterCursor": true }  // cursor stays centered in the window (default: false, no CLI flag)
   CLI flags override config file values.
 
 Keyboard shortcuts (watch mode):

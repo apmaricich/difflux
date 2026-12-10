@@ -23,7 +23,7 @@ The tool was built to make it easier to review what an AI agent is changing in a
 - Limit output to a specific file or directory.
 - View changed files as a sorted directory tree with addition and deletion counts, including untracked files labeled "(New)".
 - Watch a repository for live changes using filesystem notifications plus periodic polling.
-- Move and keep a highlighted cursor line while reviewing long outputs.
+- Move and keep a highlighted cursor line while reviewing long outputs (optionally keep it centered in the window with the `typewriterCursor` config option).
 - Configure the watch refresh interval from 1 to 60,000 milliseconds.
 - Configurable number of context lines per diff (via `--context` or the config file).
 - Exclude files and directories with `.diffluxignore` (gitignore-style patterns).
@@ -179,7 +179,7 @@ Terminal controls:
 - `k` / `↑` — move the highlighted cursor line up one line
 - `Page Up` / `Page Down` — move the highlighted cursor line up / down one page
 - `g` / `G` — jump the highlighted cursor line to the first / last non-blank line
-- `Shift+J` / `Shift+K` — jump the highlighted cursor line to the next / previous file header (diff view); the jumped-to header is pinned to the top of the visible window so the file can be reviewed below it
+- `Shift+J` / `Shift+K` — jump the highlighted cursor line to the next / previous file header (diff view); the jumped-to header is pinned to the top of the visible window so the file can be reviewed below it (with `typewriterCursor` enabled, the header is re-centered in the window instead)
 - `h` / `←` and `l` / `→` — pan left / right
 - `Shift+H` / `Shift+L` — jump to the far left / right of the content
 - `a` — stage the file under the cursor (diff view: the file whose header is at-or-above the cursor; tree view: the file line under the cursor)
@@ -190,6 +190,8 @@ Terminal controls:
 - `Ctrl+C` — stop the watcher
 
 The cursor is the single highlighted line (full-width reverse video), and the view scrolls to keep it visible. The cursor never rests on a blank line — every move snaps it to the nearest non-blank line, and after a content refresh it stays at its line (snapped off blanks), following the last non-blank line if it was at the bottom. The shortcut list above is for watch mode only.
+
+When `typewriterCursor` is enabled, the cursor stays anchored to the middle of the visible window most of the time, only moving within the window toward the top/bottom edge when scrolling is not possible (top/bottom of content); with it enabled, `Shift+J`/`Shift+K` land the cursor on the header with the header centered rather than pinned to the top.
 
 Pressing `c` in watch mode opens a centered commit dialog that asks for a commit message. Type the message and press `Enter` to commit. The dialog hint line is dynamic: it reads `Enter to commit` while the staged state is being checked, `Enter to stage everything & commit` when nothing is staged, and `Enter to commit staged files` when something is staged. The hint is advisory — Difflux re-checks the index at submit time, so the commit is correct even if the hint is stale. If nothing is staged, Difflux runs `git add --all` followed by `git commit -m <message>`; if something is already staged, it does not stage anything more and runs only `git commit -m <message>`, committing exactly the staged changes and leaving unstaged and untracked files untouched. After a successful commit the status bar and scroll position summary refresh automatically. `Esc` cancels the dialog. Failures (including an empty message) are shown inside the dialog and can be retried. While a commit is in flight, all keys are ignored.
 
@@ -253,14 +255,15 @@ Unpaired deletions render as `<old> │ —` with the whole line rendered in red
 
 ### Configuration File
 
-Difflux reads defaults from `~/.config/difflux/config.json`. Four settings are supported: `context`, `hScrollStep`, `treeIndent`, and `hunkDisplay`:
+Difflux reads defaults from `~/.config/difflux/config.json`. Five settings are supported: `context`, `hScrollStep`, `treeIndent`, `hunkDisplay`, and `typewriterCursor`:
 
 ```json
 {
   "context": 3,
   "hScrollStep": 2,
   "treeIndent": 1,
-  "hunkDisplay": "stacked"
+  "hunkDisplay": "stacked",
+  "typewriterCursor": true
 }
 ```
 
@@ -268,8 +271,9 @@ Difflux reads defaults from `~/.config/difflux/config.json`. Four settings are s
 - `hScrollStep` — horizontal pan step in watch mode; how many characters the view pans left/right per `h`/`l` or arrow key press (positive integer, default `1`). No CLI flag overrides it.
 - `treeIndent` — characters inserted after the angle/vertical glyph in the tree view connector and prefix; `0` = single-character `├`/`└` connector, `3` = current default (range `0`–`10`). No CLI flag overrides it.
 - `hunkDisplay` — how paired deletions and additions render. `"stacked"` (default) renders one line per deletion (red, gutter `<old> │ —`) followed by one line per addition (green, gutter `— │ <new>`), full-line coloring, no word-level diff; `"inline"` renders one line per pair with a word-level diff. No CLI flag overrides it.
+- `typewriterCursor` — boolean, default `false`, watch-mode only. When `true`, the cursor stays anchored to the middle of the visible window and the view scrolls to follow it (instead of edge-only scrolling); `Shift+J`/`Shift+K` still jump to a file header, but the view re-centers the header rather than pinning it to the top of the window. No CLI flag overrides it.
 
-The CLI `--context` flag overrides the config file's context value; `hScrollStep`, `treeIndent`, and `hunkDisplay` have no CLI flag. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
+The CLI `--context` flag overrides the config file's context value; `hScrollStep`, `treeIndent`, `hunkDisplay`, and `typewriterCursor` have no CLI flag. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
 
 ### Display Help
 

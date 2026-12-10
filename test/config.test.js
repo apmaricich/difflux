@@ -154,3 +154,54 @@ describe("readConfig hunkDisplay", () => {
     );
   });
 });
+
+describe("readConfig typewriterCursor", () => {
+  let tmpDir;
+  let configPath;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-typewriter-"));
+    configPath = resolve(tmpDir, "config.json");
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("default typewriterCursor is false", () => {
+    const config = readConfig(resolve(tmpDir, "nonexistent.json"));
+    assert.strictEqual(config.typewriterCursor, false);
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.hScrollStep, 1);
+    assert.strictEqual(config.treeIndent, 3);
+    assert.strictEqual(config.hunkDisplay, "stacked");
+  });
+
+  test("valid typewriterCursor values are accepted", () => {
+    for (const value of [true, false]) {
+      writeFileSync(configPath, JSON.stringify({ typewriterCursor: value }));
+      const config = readConfig(configPath);
+      assert.strictEqual(config.typewriterCursor, value);
+      assert.strictEqual(config.context, 0);
+      assert.strictEqual(config.hScrollStep, 1);
+      assert.strictEqual(config.treeIndent, 3);
+      assert.strictEqual(config.hunkDisplay, "stacked");
+    }
+  });
+
+  test("invalid typewriterCursor values throw descriptive error", () => {
+    const invalidValues = ["true", "yes", 1, 0, 42, null, [true]];
+    for (const value of invalidValues) {
+      writeFileSync(configPath, JSON.stringify({ typewriterCursor: value }));
+      assert.throws(
+        () => readConfig(configPath),
+        (err) => {
+          assert.match(err.message, /"typewriterCursor"/);
+          assert.match(err.message, /boolean/);
+          return true;
+        },
+        `expected error for typewriterCursor=${JSON.stringify(value)}`,
+      );
+    }
+  });
+});

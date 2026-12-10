@@ -113,6 +113,7 @@ export function parseArgs(argv) {
   const hScrollStep = config.hScrollStep;
   const treeIndent = config.treeIndent;
   const hunkDisplay = config.hunkDisplay;
+  const typewriterCursor = config.typewriterCursor;
 
   // --context= overrides the config file's context value.
   const contextRaw = flags.get("context");
@@ -163,5 +164,6 @@ export function parseArgs(argv) {
     hScrollStep,
     treeIndent,
     hunkDisplay,
+    typewriterCursor,
   };
 }

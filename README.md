@@ -23,7 +23,7 @@ The tool was built to make it easier to review what an AI agent is changing in a
 - Limit output to a specific file or directory.
 - View changed files as a sorted directory tree with addition and deletion counts, including untracked files labeled "(New)".
 - Watch a repository for live changes using filesystem notifications plus periodic polling.
-- Preserve relative scroll position while reviewing long outputs.
+- Move and keep a highlighted cursor line while reviewing long outputs.
 - Configure the watch refresh interval from 1 to 60,000 milliseconds.
 - Configurable number of context lines per diff (via `--context` or the config file).
 - Exclude files and directories with `.diffluxignore` (gitignore-style patterns).
@@ -171,16 +171,22 @@ Customize the polling interval:
 difflux tree --watch --interval=250
 ```
 
-Watch mode displays a persistent top status bar showing the current folder name followed by the most recent commit message, and a bottom status bar with scroll position. The top status bar remains visible while scrolling.
+Watch mode displays a persistent top status bar showing the current folder name followed by the most recent commit message, and a bottom status bar showing the git branch, the `line N/M` cursor position, and the horizontal pan indicator (e.g. `H 0/12`), with `Watching... (q to quit)` right-aligned. The top status bar remains visible while scrolling.
 
 Terminal controls:
 
-- `j` / `k` — scroll down / up
-- `Page Up` / `Page Down` — scroll up / down by one page
-- `g` / `G` — jump to the top / bottom
+- `j` / `↓` — move the highlighted cursor line down one line
+- `k` / `↑` — move the highlighted cursor line up one line
+- `Page Up` / `Page Down` — move the highlighted cursor line up / down one page
+- `g` / `G` — jump the highlighted cursor line to the first / last non-blank line
+- `Shift+J` / `Shift+K` — jump the highlighted cursor line to the next / previous file header (diff view)
+- `h` / `←` and `l` / `→` — pan left / right
+- `Shift+H` / `Shift+L` — jump to the far left / right of the content
 - `c` — open the commit dialog
 - `q` — quit the watcher
 - `Ctrl+C` — stop the watcher
+
+The cursor is the single highlighted line (full-width reverse video), and the view scrolls to keep it visible. The cursor never rests on a blank line — every move snaps it to the nearest non-blank line, and after a content refresh it stays at its line (snapped off blanks), following the last non-blank line if it was at the bottom. The shortcut list above is for watch mode only.
 
 Pressing `c` in watch mode opens a centered commit dialog that asks for a commit message. Type the message and press `Enter` to commit — Difflux runs `git add --all` followed by `git commit -m <message>`. After a successful commit the status bar and scroll position summary refresh automatically. `Esc` cancels the dialog. Failures (including an empty message) are shown inside the dialog and can be retried. While a commit is in flight, all keys are ignored.
 

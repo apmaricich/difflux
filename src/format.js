@@ -696,15 +696,14 @@ Config file:
 
 Keyboard shortcuts (watch mode):
   q         Quit
-  r         Refresh (keep scroll position)
-  k         Scroll up
-  j         Scroll down
-  g         Jump to top
-  G         Jump to bottom
-  Shift+J   Jump to next file header (diff view)
-  Shift+K   Jump to previous file header (diff view)
-  Page Up   Scroll up one page
-  Page Down Scroll down one page
+  k / Up     Move the cursor up one line
+  j / Down   Move the cursor down one line
+  g         Move the cursor to the first non-blank line
+  G         Move the cursor to the last non-blank line
+  Shift+J   Move the cursor to the next file header (diff view)
+  Shift+K   Move the cursor to the previous file header (diff view)
+  Page Up   Move the cursor up one page
+  Page Down Move the cursor down one page
   h / Left   Pan left (show earlier columns)
   l / Right  Pan right (show later columns)
   Shift+H   Jump to far left of content

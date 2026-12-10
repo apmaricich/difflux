@@ -12,6 +12,7 @@ import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 export { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
 import { renderWatchFrame, renderCommitDialog, setupRawInput, getTerminalDimensions, maxHorizontalOffset } from "./terminal.js";
+import { openEditor } from "./editor.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 
 /**
@@ -300,6 +301,136 @@ export function treeFilePathAt(lines, cursor, indent = DEFAULT_TREE_INDENT) {
 
 
 /**
+ * Parse one gutter-side token as a line number. A run of digits yields the
+ * integer; a run of em dashes (U+2014) marks a missing side and yields null;
+ * anything else (mixed digits and em dashes, or other characters) yields
+ * undefined, meaning the line is not a usable gutter line.
+ * Never throws.
+ * @param {string} token - Raw gutter-side token (digits, em dashes, or mixed).
+ * @returns {number|null|undefined} Line number, null for a missing side, undefined when unparseable.
+ */
+function gutterToken(token) {
+  if (typeof token !== "string") return undefined;
+  if (/^[0-9]+$/.test(token)) return Number(token);
+  if (/^\u2014+$/.test(token)) return null;
+  return undefined;
+}
+
+/**
+ * Parse a gutter line of the form `<old> │ <new>  <content>` into the
+ * old/new side line numbers. U+2014 (em dash) marks a missing side. Both
+ * sides are padStart-padded, so a missing side renders as spaces followed by
+ * the em dash. An old- or new-side token that mixes digits and em dashes (or
+ * is anything else) makes the line not a gutter line. Never throws.
+ * @param {string} line - Raw content line (ideally already sanitized).
+ * @returns {{old: number|null, new: number|null}|undefined} Parsed gutter numbers, or undefined when the line is not a gutter line.
+ */
+function parseGutterLine(line) {
+  try {
+    const match = line.match(/^\s*([0-9\u2014]+)\s*\u2502\s*([0-9\u2014]+)\s{2}/);
+    if (!match) return undefined;
+    const [, oldToken, newToken] = match;
+    const oldSide = gutterToken(oldToken);
+    const newSide = gutterToken(newToken);
+    if (oldSide === undefined || newSide === undefined) return undefined;
+    return { old: oldSide, new: newSide };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Find the new-side start number of the nearest hunk anchor line above the
+ * cursor (inclusive): a line whose sanitized, trimmed content matches
+ * `@@ -<old>(,<count>)? +<new>(,<count>)? @@`. The search stops at the first
+ * file header line (`● ...`) at-or-above the cursor, so unrelated anchors in
+ * earlier files are never picked up. Returns undefined when no anchor is
+ * found before the header (or the file boundary). Never throws.
+ * @param {string[]} lines - Content lines.
+ * @param {number} cursor - Cursor line index.
+ * @returns {number|undefined} New-side start number of the anchor, or undefined.
+ */
+function hunkAnchorNewStart(lines, cursor) {
+  try {
+    for (let i = cursor; i >= 0; i--) {
+      const line = sanitizeForTerminal(lines[i] ?? "").trim();
+      if (line === "") continue;
+      if (line.startsWith("\u25cf ")) return undefined;
+      const match = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+      if (match) return Number(match[1]);
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve the file (and optional hunk line number) under the cursor for
+ * opening in an editor. Pure function: no state, no I/O, never throws.
+ *
+ * Diff view (default): a file-header line — including a collapsed staged
+ * line, which is also a header (parsed via parseDiffHeaderPath) — yields
+ * { path } with no line number. Otherwise the gutter line is parsed as
+ * `<old> │ <new>  <content>`:
+ * - a numeric new-side number → { path, line: newNumber };
+ * - a numeric old-side number with a missing new side (the deletion-only
+ *   shape in stacked mode) → the new-side start of the nearest @@ anchor at-or-above the cursor; when no anchor is found before the file header, the target falls back to the file-only target;
+ * - anything else (metadata lines like "\ No newline at end of file", gap lines like "··· N unchanged lines ···", bare @@ anchor lines, or other non-header text) → { path } file-only via the header at-or-above the cursor.
+ * The file path always comes from the header at-or-above the cursor; a header line parses itself. When no header is resolvable at-or-above the cursor, the result is undefined.
+ *
+ * Tree view (isTree): resolves via treeFilePathAt — file lines and collapsed staged lines yield { path }; directory, section and root lines yield undefined (tree lines carry no file line number, so no line is ever added).
+ *
+ * Returns undefined for empty/undefined lines, non-integer or out-of-range cursors, blank cursor lines, and unresolvable targets. Input lines are never mutated.
+ * @param {string[]} lines - Raw content lines exactly as the view renders them (may contain ANSI escapes).
+ * @param {number} cursor - 0-based cursor line index.
+ * @param {{isTree?: boolean, indent?: number}} [options] - isTree selects tree-mode resolution; indent is the tree connector width (default: 3).
+ * @returns {{path: string, line?: number}|undefined} Resolved target, or undefined.
+ */
+export function resolveEditorTarget(lines, cursor, { isTree = false, indent = DEFAULT_TREE_INDENT } = {}) {
+  try {
+    if (!Array.isArray(lines) || lines.length === 0) return undefined;
+    if (!Number.isInteger(cursor)) return undefined;
+    if (cursor < 0 || cursor >= lines.length) return undefined;
+    const clamped = Math.min(Math.max(0, cursor), lines.length - 1);
+    const sanitized = sanitizeForTerminal(lines[clamped] ?? "");
+    if (sanitized.trim() === "") return undefined;
+
+    if (isTree) {
+      const result = treeFilePathAt(lines, clamped, indent);
+      if (!result || typeof result.path !== "string" || result.path === "") return undefined;
+      return { path: result.path };
+    }
+
+    // File-name selection case: a header line parses itself — parse the header first so a
+    // collapsed staged line never reaches the gutter path.
+    const headerPath = parseDiffHeaderPath(sanitized);
+    if (headerPath) return { path: headerPath };
+
+    const gutter = parseGutterLine(sanitized);
+    if (gutter) {
+      const filePath = resolveDiffViewFilePath(lines, clamped);
+      if (filePath === undefined) return undefined;
+      if (gutter.new !== null) return { path: filePath, line: gutter.new };
+      if (gutter.old !== null) {
+        const anchor = hunkAnchorNewStart(lines, clamped);
+        if (anchor !== undefined) return { path: filePath, line: anchor };
+        return { path: filePath };
+      }
+      // Both sides missing: not a usable gutter line — file-only fallback.
+      return { path: filePath };
+    }
+
+    const filePath = resolveDiffViewFilePath(lines, clamped);
+    if (filePath === undefined) return undefined;
+    return { path: filePath };
+  } catch {
+    return undefined;
+  }
+}
+
+
+/**
  * Recompute the scroll state for the given content and terminal dimensions.
  * Stores the new line count and maxScrollOffset on the passed-in state.
  *
@@ -462,10 +593,17 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
   let dialog = { open: false, message: "", error: null, committing: false, staged: null };
 
-  // Transient bottom-bar notice shown after a staging action (`a` / `A`).
-  // Cleared by the timer below; never cleared by content refreshes.
-  let stagingNotice = null;
-  let stagingNoticeTimer = null;
+  // Transient bottom-bar notice shown after a staging action (`a` / `A`) or
+  // an editor launch failure. Cleared by the timer below; never cleared by
+  // content refreshes.
+  let notice = null;
+  let noticeTimer = null;
+
+  // While the editor is open the difflux process yields the terminal: render
+  // paths and SIGINT are no-ops, and stdin is paused by restoreTerminal. The
+  // flag is set synchronously when the editor is launched and cleared in the
+  // finally block of the launch helper.
+  let editorRunning = false;
 
   const scrollState = {
     scrollOffset: 0,
@@ -491,24 +629,60 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
   // Render the current content, no-op if nothing has been rendered yet.
   function render() {
+    // The editor owns the terminal while it is open — nothing may render.
+    if (editorRunning) return;
     if (prevContent === null) {
       renderDialog();
       return;
     }
     normalizeScroll(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, stagingNotice);
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice);
     renderDialog();
   }
 
   // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
-  function showStageNotice(text) {
-    clearTimeout(stagingNoticeTimer);
-    stagingNotice = text;
+  function showNotice(text) {
+    clearTimeout(noticeTimer);
+    notice = text;
     render();
-    stagingNoticeTimer = setTimeout(() => {
-      stagingNotice = null;
+    noticeTimer = setTimeout(() => {
+      notice = null;
       render();
     }, 2000); // eslint-disable-line no-magic-numbers
+  }
+
+  // Open the file under the cursor in the editor. Suspends watch mode: the
+  // terminal is restored to cooked mode so the editor can take over the
+  // screen, the editor runs in the foreground, then raw mode is re-entered
+  // and the view refreshes. Never throws: editor launch failures become a
+  // transient notice, and the function always settles.
+  async function openEditorInWatch(target) {
+    let editorError = null;
+    try {
+      try {
+        // Hand the terminal back so the editor gets a cooked tty.
+        restoreTerminal();
+      } catch (err) {
+        editorError = (err && err.message) || "spawn failed";
+      }
+      if (editorError === null) {
+        try {
+          await openEditor(currentDir, target);
+        } catch (err) {
+          editorError = (err && err.message) || "spawn failed";
+        }
+      }
+    } finally {
+      // Re-enter raw mode and clear the guard regardless of the outcome.
+      restoreTerminal = setupRawInput();
+      editorRunning = false;
+    }
+    // On success there is no notice — silent resume with a refresh + redraw.
+    if (editorError !== null) {
+      showNotice(`Failed to launch editor: ${editorError}`);
+    }
+    scheduleRefresh();
+    render();
   }
 
   // Advisory staged-state check for the dialog hint. Fired when the dialog
@@ -597,8 +771,11 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
         // Detect changes
         if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage || branchName !== prevBranchName) {
+          // The editor owns the terminal while it is open — skip the redraw;
+          // the after-editor refresh picks up the change.
+          if (editorRunning) return;
           normalizeScroll(content);
-          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, stagingNotice);
+          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice);
           renderDialog();
           prevContent = content;
           prevSummary = summary;
@@ -628,10 +805,16 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   // Polling loop for index-only changes
   const pollTimer = setInterval(scheduleRefresh, intervalMs);
 
-  // Keyboard handling
-  const restoreTerminal = setupRawInput();
+  // Keyboard handling. Reassignable: each editor invocation re-creates this
+  // closure via setupRawInput() after the editor exits, so every quit /
+  // SIGINT path always calls the current cleanup.
+  let restoreTerminal = setupRawInput();
 
   process.stdin.on("data", async (data) => {
+    // While the editor is open nothing is processed — the editor owns the
+    // terminal, and a queued event must never reach the quit/commit/staging
+    // handlers even if the pause misses it.
+    if (editorRunning) return;
     const key = data.toString();
 
     // Commit dialog owns all keys while open — route before the normal
@@ -665,15 +848,15 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         ? treeFilePathAt(lines, scrollState.cursor, treeIndent)?.path
         : resolveDiffViewFilePath(lines, scrollState.cursor);
       if (!resolved) {
-        showStageNotice("No file under cursor");
+        showNotice("No file under cursor");
         return;
       }
       try {
         await stagePath(currentDir, resolved);
-        showStageNotice(`Staged ./${resolved}`);
+        showNotice(`Staged ./${resolved}`);
         scheduleRefresh();
       } catch (err) {
-        showStageNotice(`Failed: ${err.message}`);
+        showNotice(`Failed: ${err.message}`);
       }
       return;
     }
@@ -682,11 +865,27 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (key === "A") {
       try {
         await stageAll(currentDir);
-        showStageNotice("Staged all changes");
+        showNotice("Staged all changes");
         scheduleRefresh();
       } catch (err) {
-        showStageNotice(`Failed: ${err.message}`);
+        showNotice(`Failed: ${err.message}`);
       }
+      return;
+    }
+
+    // o: open the file under the cursor in the editor. editorRunning is set
+    // synchronously (before any await) so this branch can never re-enter.
+    if (key === "o") {
+      if (editorRunning) return;
+      editorRunning = true;
+      const lines = prevContent ? prevContent.split("\n") : [];
+      const target = resolveEditorTarget(lines, scrollState.cursor, { isTree: command === "tree", indent: treeIndent });
+      if (!target) {
+        editorRunning = false;
+        showNotice("No file under cursor");
+        return;
+      }
+      await openEditorInWatch(target);
       return;
     }
 
@@ -805,6 +1004,9 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   });
 
   process.on("SIGINT", () => {
+    // The editor owns the signal while it is open (e.g. Ctrl+C aborts the
+    // edit) — difflux must not kill itself out from under the editor.
+    if (editorRunning) return;
     restoreTerminal();
     watcher.close();
     clearInterval(pollTimer);

@@ -87,6 +87,37 @@ describe("formatCommitDialog", () => {
     assert.ok(dialog.left + dialog.width <= 20, `left + width <= cols: ${dialog.left} + ${dialog.width}`);
   });
 
+  test("staged hint: null and undefined render the neutral hint", () => {
+    for (const staged of [null, undefined]) {
+      const dialog = formatCommitDialog({ message: "x", staged, cols: 80, rows: 24 });
+      const hint = visible(dialog.rawLines[5]);
+      assert.ok(hint.includes("Enter to commit · Esc to cancel"), `neutral hint: ${hint}`);
+      assert.ok(!hint.includes("stage everything"), "neutral hint does not mention stage everything");
+      assert.ok(!hint.includes("staged files"), "neutral hint does not mention staged files");
+    }
+  });
+
+  test("staged hint: false renders the stage-everything hint", () => {
+    const dialog = formatCommitDialog({ message: "x", staged: false, cols: 80, rows: 24 });
+    const hint = visible(dialog.rawLines[5]);
+    assert.ok(hint.includes("stage everything"), `hint includes stage everything: ${hint}`);
+    assert.ok(!hint.includes("staged files"), "hint does not mention staged files");
+  });
+
+  test("staged hint: true renders the commit-staged-files hint", () => {
+    const dialog = formatCommitDialog({ message: "x", staged: true, cols: 80, rows: 24 });
+    const hint = visible(dialog.rawLines[5]);
+    assert.ok(hint.includes("staged files"), `hint includes staged files: ${hint}`);
+    assert.ok(!hint.includes("stage everything"), "hint does not mention stage everything");
+  });
+
+  test("committing state wins over a staged hint", () => {
+    const dialog = formatCommitDialog({ message: "x", staged: true, committing: true, cols: 80, rows: 24 });
+    const hint = visible(dialog.rawLines[5]);
+    assert.ok(hint.includes("Committing"), `committing hint wins: ${hint}`);
+    assert.ok(!hint.includes("staged files"), "committing hint does not mention staged files");
+  });
+
   test("box geometry: width is capped at 64 and at least 10, lines count matches height", () => {
     const dialog = formatCommitDialog({ message: "x", cols: 80, rows: 24 });
     assert.ok(dialog.width <= 64, "width capped at 64");

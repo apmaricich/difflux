@@ -2,23 +2,24 @@ import { describe, test } from "node:test";
 import assert from "node:assert";
 import { applyDialogKey } from "../src/watch.js";
 
-const CLOSED = { open: false, message: "", error: null, committing: false };
+const CLOSED = { open: false, message: "", error: null, committing: false, staged: null };
 
 function openState(overrides = {}) {
-  return { open: true, message: "", error: null, committing: false, ...overrides };
+  return { open: true, message: "", error: null, committing: false, staged: null, ...overrides };
 }
 
 describe("applyDialogKey", () => {
   test("closed + 'c' opens the dialog with an empty message", () => {
     const { dialogState, action } = applyDialogKey(CLOSED, "c");
     assert.strictEqual(action, "open");
-    assert.deepStrictEqual(dialogState, { open: true, message: "", error: null, committing: false });
+    assert.deepStrictEqual(dialogState, { open: true, message: "", error: null, committing: false, staged: null });
   });
 
   test("closed + 'C' opens the dialog", () => {
     const { dialogState, action } = applyDialogKey(CLOSED, "C");
     assert.strictEqual(action, "open");
     assert.strictEqual(dialogState.open, true);
+    assert.strictEqual(dialogState.staged, null);
   });
 
   test("closed + other keys do not open the dialog", () => {
@@ -72,7 +73,7 @@ describe("applyDialogKey", () => {
         key,
       );
       assert.strictEqual(action, "cancel", `action for ${JSON.stringify(key)}`);
-      assert.deepStrictEqual(dialogState, { open: false, message: "", error: null, committing: false });
+      assert.deepStrictEqual(dialogState, { open: false, message: "", error: null, committing: false, staged: null });
     }
   });
 

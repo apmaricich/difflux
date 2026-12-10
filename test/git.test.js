@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { parseNumstatOutput, getCurrentBranch, commitChanges } from "../src/git.js";
+import { parseNumstatOutput, getCurrentBranch, commitChanges, hasStagedChanges } from "../src/git.js";
 
 describe("parseNumstatOutput", () => {
   test("parses normal text file changes", () => {
@@ -137,11 +137,109 @@ describe("commitChanges", () => {
     }
   });
 
+  test("commits only staged changes and leaves unstaged and untracked files untouched", async () => {
+    const dir = makeRepo();
+    try {
+      // Stage a new file A on top of the baseline HEAD.
+      writeFileSync(resolve(dir, "fileA.txt"), "A\n");
+      execFileSync("git", ["add", "fileA.txt"], { cwd: dir });
+      // Modify tracked file B (unstaged) and add untracked file C.
+      writeFileSync(resolve(dir, "README.md"), "# Test\n\nModified\n");
+      writeFileSync(resolve(dir, "fileC.txt"), "untracked\n");
+      await commitChanges(dir, "Staged only");
+      const subject = execFileSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf-8" }).trim();
+      assert.strictEqual(subject, "Staged only");
+      const committedFiles = execFileSync("git", ["show", "--name-only", "--format=", "HEAD"], { cwd: dir, encoding: "utf-8" });
+      assert.ok(committedFiles.includes("fileA.txt"), "staged file A is committed");
+      assert(!committedFiles.includes("README.md"), "unstaged file B is not committed");
+      const diff = execFileSync("git", ["diff", "--name-only"], { cwd: dir, encoding: "utf-8" });
+      assert.ok(diff.includes("README.md"), "unstaged file B is still modified");
+      const status = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: dir, encoding: "utf-8" });
+      assert.ok(status.includes("fileC.txt"), "untracked file C is still untracked");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("commits a staged new file cleanly", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "newfile.txt"), "new\n");
+      execFileSync("git", ["add", "newfile.txt"], { cwd: dir });
+      await commitChanges(dir, "Add new file");
+      const status = execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf-8" });
+      assert.strictEqual(status.trim(), "", "Working tree should be clean");
+      const subject = execFileSync("git", ["log", "-1", "--format=%s"], { cwd: dir, encoding: "utf-8" }).trim();
+      assert.strictEqual(subject, "Add new file");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("rejects with the git error message when there is nothing to commit", async () => {
     const dir = makeRepo();
     try {
       await assert.rejects(
         commitChanges(dir, "Should fail"),
+        (err) => {
+          assert(err instanceof Error);
+          return true;
+        }
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("hasStagedChanges", () => {
+  function makeRepo() {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-staged-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    writeFileSync(resolve(dir, "README.md"), "# Test\n");
+    execFileSync("git", ["add", "README.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "Initial commit"], { cwd: dir });
+    return dir;
+  }
+
+  test("returns true when something is staged", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "staged.txt"), "staged\n");
+      execFileSync("git", ["add", "staged.txt"], { cwd: dir });
+      assert.strictEqual(await hasStagedChanges(dir), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns false when only unstaged changes exist", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "README.md"), "# Test\n\nModified\n");
+      assert.strictEqual(await hasStagedChanges(dir), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns false when only untracked files exist", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "untracked.txt"), "untracked\n");
+      assert.strictEqual(await hasStagedChanges(dir), false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects when the directory is not a git repo", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-staged-notrepo-"));
+    try {
+      await assert.rejects(
+        hasStagedChanges(dir),
         (err) => {
           assert(err instanceof Error);
           return true;

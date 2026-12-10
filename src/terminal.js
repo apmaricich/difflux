@@ -249,11 +249,14 @@ function truncateTail(text, width) {
  * @param {string} [options.message] - Single-line user-typed commit message.
  * @param {string} [options.error] - Optional error message to render.
  * @param {boolean} [options.committing] - Whether a commit is in flight.
+ * @param {boolean|null} [options.staged] - Whether changes are staged: true selects the
+ *   "commit staged files" hint, false selects the "stage everything" hint, null/undefined
+ *   (or unknown) selects the neutral "Enter to commit" hint. Ignored while committing.
  * @param {number} [options.cols] - Terminal width in columns.
  * @param {number} [options.rows] - Terminal height in rows.
  * @returns {{lines: number, width: number, height: number, top: number, left: number, rawLines: string[]}} Box geometry and rendered lines.
  */
-export function formatCommitDialog({ message = "", error = null, committing = false, cols = 80, rows = 24 } = {}) { // eslint-disable-line no-magic-numbers
+export function formatCommitDialog({ message = "", error = null, committing = false, staged = null, cols = 80, rows = 24 } = {}) { // eslint-disable-line no-magic-numbers
   // Single-line input: strip control characters and collapse newlines.
   const safeMessage = sanitizeForTerminal(message ?? "").replace(/[\r\n]+/g, " ").trim();
   const safeError = error ? sanitizeForTerminal(error).replace(/[\r\n]+/g, " ").trim() : "";
@@ -303,9 +306,16 @@ export function formatCommitDialog({ message = "", error = null, committing = fa
   }
 
   // Hint row: dim key bindings, or the committing state.
-  const hintContent = committing
-    ? `${ANSI.DIM}Committing…${ANSI.RESET}`
-    : `${ANSI.DIM}Enter to commit · Esc to cancel${ANSI.RESET}`;
+  let hintContent;
+  if (committing) {
+    hintContent = `${ANSI.DIM}Committing…${ANSI.RESET}`;
+  } else if (staged === true) {
+    hintContent = `${ANSI.DIM}Enter to commit staged files · Esc to cancel${ANSI.RESET}`;
+  } else if (staged === false) {
+    hintContent = `${ANSI.DIM}Enter to stage everything & commit · Esc to cancel${ANSI.RESET}`;
+  } else {
+    hintContent = `${ANSI.DIM}Enter to commit · Esc to cancel${ANSI.RESET}`;
+  }
 
   // Border lines: plain ASCII, kept within the box width.
   const topBorder = truncateLineToWidth(`+${"-".repeat(Math.max(0, width - 2))}+`, width); // eslint-disable-line no-magic-numbers
@@ -341,12 +351,14 @@ export function formatCommitDialog({ message = "", error = null, committing = fa
  * @param {string} [options.message] - Single-line user-typed commit message.
  * @param {string} [options.error] - Optional error message to render.
  * @param {boolean} [options.committing] - Whether a commit is in flight.
+ * @param {boolean|null} [options.staged] - Whether changes are staged; forwarded to
+ *   formatCommitDialog (see its docs).
  * @param {number} [options.cols] - Terminal width in columns.
  * @param {number} [options.rows] - Terminal height in rows.
  * @returns {void}
  */
-export function renderCommitDialog({ message = "", error = null, committing = false, cols = 80, rows = 24 } = {}) { // eslint-disable-line no-magic-numbers
-  const dialog = formatCommitDialog({ message, error, committing, cols, rows });
+export function renderCommitDialog({ message = "", error = null, committing = false, staged = null, cols = 80, rows = 24 } = {}) { // eslint-disable-line no-magic-numbers
+  const dialog = formatCommitDialog({ message, error, committing, staged, cols, rows });
   const out = [];
   for (let i = 0; i < dialog.rawLines.length; i++) {
     out.push(`\x1b[${dialog.top + 1 + i};${dialog.left + 1}H`);

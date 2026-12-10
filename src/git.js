@@ -259,12 +259,37 @@ export async function getCurrentBranch(cwd) {
 }
 
 /**
- * Stage all changes (including untracked files) and commit with the given message.
+ * Check whether any changes are staged in the index.
+ * Uses `git status --porcelain --untracked-files=no`: lines whose first
+ * character is non-space have at least one staged component (`M `, `A `,
+ * `R `, ...); unstaged worktree-only changes start with a space (` M`) and
+ * are excluded; untracked files are hidden by the flag.
+ * @param {string} cwd - Working directory.
+ * @returns {Promise<boolean>} True when at least one staged change exists.
+ * @throws {Error} When the git command fails (e.g. cwd is not a git repo).
+ */
+export async function hasStagedChanges(cwd) {
+  const output = await runGit(["status", "--porcelain", "--untracked-files=no"], cwd);
+  for (const line of output.split("\n")) {
+    if (line.trim() !== "" && line.charAt(0) !== " ") {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Commit changes with the given message. When nothing is staged, all changes
+ * (modified, added, deleted, untracked) are staged via `git add --all` before
+ * committing; when something is already staged, only the staged changes are
+ * committed — unstaged and untracked files are left untouched.
  * @param {string} cwd - Working directory.
  * @param {string} message - Commit message.
  * @returns {Promise<string>} stdout from the commit.
  */
 export async function commitChanges(cwd, message) {
-  await runGit(["add", "--all"], cwd);
+  if (!(await hasStagedChanges(cwd))) {
+    await runGit(["add", "--all"], cwd);
+  }
   return runGit(["commit", "-m", message], cwd);
 }

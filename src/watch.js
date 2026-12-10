@@ -5,7 +5,7 @@
 
 import path from "path";
 import chokidar from "chokidar";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, commitChanges } from "./git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, commitChanges, hasStagedChanges } from "./git.js";
 import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 
 // Re-export so existing consumers importing these from watch.js keep working.
@@ -212,17 +212,17 @@ function isPrintableKey(key) {
  * Pure commit-dialog key handler. Maps a raw key (the result of
  * `data.toString()`) against the dialog state and returns the next state plus
  * a semantic action. No I/O, timers, or git calls happen here.
- * @param {{open: boolean, message: string, error: string|null, committing: boolean}} dialogState - Current dialog state.
+ * @param {{open: boolean, message: string, error: string|null, committing: boolean, staged: boolean|null}} dialogState - Current dialog state.
  * @param {string} key - Raw key string.
- * @returns {{dialogState: {open: boolean, message: string, error: string|null, committing: boolean}, action: "none"|"open"|"cancel"|"submit"}}
+ * @returns {{dialogState: {open: boolean, message: string, error: string|null, committing: boolean, staged: boolean|null}, action: "none"|"open"|"cancel"|"submit"}}
  */
 export function applyDialogKey(dialogState, key) {
-  const state = dialogState ?? { open: false, message: "", error: null, committing: false };
+  const state = dialogState ?? { open: false, message: "", error: null, committing: false, staged: null };
 
   // Dialog closed: only "c"/"C" opens it; everything else is ignored.
   if (!state.open) {
     if (key === "c" || key === "C") {
-      return { dialogState: { open: true, message: "", error: null, committing: false }, action: "open" };
+      return { dialogState: { open: true, message: "", error: null, committing: false, staged: null }, action: "open" };
     }
     return { dialogState: { ...state }, action: "none" };
   }
@@ -239,7 +239,7 @@ export function applyDialogKey(dialogState, key) {
 
   // Esc and its common alternate forms: cancel, clearing the message.
   if (key === "\x1b" || key === "\x1b[3~" || key === "\x1b[27;2u") {
-    return { dialogState: { open: false, message: "", error: null, committing: false }, action: "cancel" };
+    return { dialogState: { open: false, message: "", error: null, committing: false, staged: null }, action: "cancel" };
   }
 
   // Backspace: drop the last character (no-op when empty).
@@ -301,7 +301,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   let branchName = "";
   let summary = "";
 
-  let dialog = { open: false, message: "", error: null, committing: false };
+  let dialog = { open: false, message: "", error: null, committing: false, staged: null };
 
   const scrollState = {
     scrollOffset: 0,
@@ -322,7 +322,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   function renderDialog() {
     if (!dialog.open) return;
     const dims = getTerminalDimensions();
-    renderCommitDialog({ message: dialog.message, error: dialog.error, committing: dialog.committing, cols: dims.cols, rows: dims.rows });
+    renderCommitDialog({ message: dialog.message, error: dialog.error, committing: dialog.committing, staged: dialog.staged, cols: dims.cols, rows: dims.rows });
   }
 
   // Render the current content, no-op if nothing has been rendered yet.
@@ -334,6 +334,24 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     normalizeScroll(prevContent);
     renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName);
     renderDialog();
+  }
+
+  // Advisory staged-state check for the dialog hint. Fired when the dialog
+  // opens and again on each refresh cycle while it is open. Loads nothing away:
+  // the git status call only reads the index. Failures (e.g. the repo is gone)
+  // degrade the hint to the neutral text rather than crashing the watcher.
+  async function refreshStagedHint() {
+    if (!dialog.open || dialog.committing) return;
+    let staged;
+    try {
+      staged = await hasStagedChanges(currentDir);
+    } catch {
+      staged = null;
+    }
+    if (!dialog.open || dialog.committing) return;
+    if (staged === dialog.staged) return;
+    dialog = { ...dialog, staged };
+    render();
   }
 
   // Commit the staged changes with the typed message. Renders the dialog
@@ -349,7 +367,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     render();
     try {
       await commitChanges(currentDir, dialog.message);
-      dialog = { open: false, message: "", error: null, committing: false };
+      dialog = { open: false, message: "", error: null, committing: false, staged: null };
       scheduleRefresh();
     } catch (err) {
       dialog = { ...dialog, error: err.message, committing: false };
@@ -410,6 +428,11 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           prevCommitMessage = commitMessage;
           prevBranchName = branchName;
         }
+
+        // Keep the dialog's staged hint fresh while the dialog is open.
+        if (dialog.open && !dialog.committing) {
+          refreshStagedHint();
+        }
       } catch {
         // Ignore transient errors during watch
       } finally {
@@ -444,6 +467,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     }
     if (action === "open") {
       render();
+      refreshStagedHint();
       return;
     }
     if (action === "submit") {

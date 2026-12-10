@@ -5,7 +5,7 @@
 
 import path from "path";
 import chokidar from "chokidar";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, commitChanges, hasStagedChanges } from "./git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, commitChanges, hasStagedChanges, stagePath, stageAll } from "./git.js";
 import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 
 // Re-export so existing consumers importing these from watch.js keep working.
@@ -137,6 +137,132 @@ export function prevFileHeaderIndex(headerOffsets, cursor) {
   return best;
 }
 
+/** Default tree indent width (characters per connector/prefix). */
+const DEFAULT_TREE_INDENT = 3;
+
+/**
+ * Parse a diff-view file header line into the file's path.
+ * Expected shape: `<BOLD>● [<status> ]<path>(+N, -M)` — all ANSI escapes and
+ * control characters are stripped first, then the line is matched against
+ * `/^● (?:[A-Z] )?(.+?) \((\+\d+, -\d+)\)$/`. On match the returned path has
+ * any leading `./` stripped; otherwise undefined is returned.
+ * The lazy path group is anchored at end-of-line, so paths containing " ("
+ * still parse correctly.
+ * Never throws.
+ * @param {string} line - Raw content line.
+ * @returns {string|undefined} Repo-relative path, or undefined when the line is not a file header.
+ */
+export function parseDiffHeaderPath(line) {
+  try {
+    const trimmed = sanitizeForTerminal(line ?? "").trim();
+    const match = trimmed.match(/^● (?:[A-Z] )?(.+?) \((\+\d+, -\d+)\)$/);
+    if (!match) return undefined;
+    let path = match[1];
+    if (path.startsWith("./")) path = path.slice("./".length);
+    return path;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve the file under the cursor in the diff view: the last file-header
+ * line at-or-above the cursor. Returns undefined when there is no usable
+ * header (never throws).
+ * @param {string[]} lines - Content lines.
+ * @param {number} cursor - Cursor line index.
+ * @returns {string|undefined} Repo-relative path of the file, or undefined.
+ */
+export function resolveDiffViewFilePath(lines, cursor) {
+  try {
+    if (!Array.isArray(lines) || lines.length === 0) return undefined;
+    const headerOffsets = findFileHeaderOffsets(lines);
+    let best;
+    for (const index of headerOffsets) {
+      if (index <= cursor) best = index;
+    }
+    if (best === undefined) return undefined;
+    return parseDiffHeaderPath(lines[best]);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolve the file under the cursor in the tree view. Walks the content lines
+ * in order, maintaining a stack of directory names by depth; blank lines are
+ * skipped, and "Modified:"/"Untracked:"/"." lines reset the stack (section
+ * headers and the root line both start a new tree). For any other line the
+ * prefix (everything up to the first "├" or "└") gives the depth as
+ * `Math.floor(prefixLen / (indent + 1))`. Directory lines (remainder ends
+ * with "/") push their name onto the stack; file lines strip a trailing
+ * " (New)" or " (+N, -M)" suffix and build the path from the stack plus the
+ * remainder. The cursor line is inspected and, when it is a file line,
+ * returns { path, isNew }; anything else returns undefined.
+ * Never throws.
+ * @param {string[]} lines - Content lines.
+ * @param {number} cursor - Cursor line index.
+ * @param {number} [indent=3] - Tree connector/indent width (characters).
+ * @returns {{path: string, isNew: boolean}|undefined}
+ */
+export function treeFilePathAt(lines, cursor, indent = DEFAULT_TREE_INDENT) {
+  try {
+    if (!Array.isArray(lines) || lines.length === 0) return undefined;
+    const cursorIndex = Math.min(Math.max(0, cursor ?? 0), lines.length - 1);
+    const stack = []; // directory names by depth, 0-based
+    for (let i = 0; i < lines.length; i++) {
+      const line = sanitizeForTerminal(lines[i] ?? "");
+      const trimmed = line.trim();
+      // Blank lines are skipped.
+      if (trimmed === "") continue;
+      // Section headers and the root line start a fresh tree.
+      if (trimmed === "Modified:" || trimmed === "Untracked:" || trimmed === ".") {
+        stack.length = 0;
+        if (i === cursorIndex) return undefined;
+        continue;
+      }
+      const glyphA = line.indexOf("├");
+      const glyphB = line.indexOf("└");
+      const glyphIndex = glyphA === -1 ? glyphB : glyphB === -1 ? glyphA : Math.min(glyphA, glyphB);
+      // No connector glyph — not a tree line.
+      if (glyphIndex === -1) {
+        if (i === cursorIndex) return undefined;
+        continue;
+      }
+      const prefixLen = glyphIndex;
+      const depth = Math.floor(prefixLen / (indent + 1));
+      const stripped = line.slice(glyphIndex).replace(/^[├└][─ ]*/, "");
+      if (stripped.endsWith("/")) {
+        // Directory line: push the name onto the stack, not a file.
+        stack[depth] = stripped.slice(0, -1);
+        if (i === cursorIndex) return undefined;
+        continue;
+      }
+      const newSuffix = stripped.match(/ \(New\)$/);
+      const countSuffix = stripped.match(/ \(\+\d+, -\d+\)$/);
+      let isNew = false;
+      let name;
+      if (newSuffix) {
+        isNew = true;
+        name = stripped.slice(0, newSuffix.index);
+      } else if (countSuffix) {
+        name = stripped.slice(0, countSuffix.index);
+      } else {
+        name = stripped;
+      }
+      if (i === cursorIndex) {
+        stack.length = depth;
+        const parts = [...stack.slice(0, depth), name];
+        return { path: parts.join("/"), isNew };
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+
 /**
  * Recompute the scroll state for the given content and terminal dimensions.
  * Stores the new line count and maxScrollOffset on the passed-in state.
@@ -256,9 +382,6 @@ export function applyDialogKey(dialogState, key) {
   return { dialogState: { ...state }, action: "none" };
 }
 
-/** Default tree indent width (characters per connector/prefix). */
-const DEFAULT_TREE_INDENT = 3;
-
 /**
  * Create and manage a watch mode session.
  * @param {string} currentDir - Working directory.
@@ -303,6 +426,11 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
   let dialog = { open: false, message: "", error: null, committing: false, staged: null };
 
+  // Transient bottom-bar notice shown after a staging action (`a` / `A`).
+  // Cleared by the timer below; never cleared by content refreshes.
+  let stagingNotice = null;
+  let stagingNoticeTimer = null;
+
   const scrollState = {
     scrollOffset: 0,
     maxScrollOffset: 0,
@@ -332,8 +460,19 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return;
     }
     normalizeScroll(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName);
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, stagingNotice);
     renderDialog();
+  }
+
+  // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
+  function showStageNotice(text) {
+    clearTimeout(stagingNoticeTimer);
+    stagingNotice = text;
+    render();
+    stagingNoticeTimer = setTimeout(() => {
+      stagingNotice = null;
+      render();
+    }, 2000); // eslint-disable-line no-magic-numbers
   }
 
   // Advisory staged-state check for the dialog hint. Fired when the dialog
@@ -421,7 +560,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         // Detect changes
         if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage || branchName !== prevBranchName) {
           normalizeScroll(content);
-          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName);
+          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, stagingNotice);
           renderDialog();
           prevContent = content;
           prevSummary = summary;
@@ -476,6 +615,40 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     }
     if (dialog.open) {
       render();
+      return;
+    }
+
+    // a: stage the file under the cursor (diff view: last file header at-or-above
+    // the cursor; tree view: the file line under the cursor).
+    if (key === "a") {
+      const lines = prevContent ? prevContent.split("\n") : [];
+      const isTree = command === "tree";
+      const resolved = isTree
+        ? treeFilePathAt(lines, scrollState.cursor, treeIndent)?.path
+        : resolveDiffViewFilePath(lines, scrollState.cursor);
+      if (!resolved) {
+        showStageNotice("No file under cursor");
+        return;
+      }
+      try {
+        await stagePath(currentDir, resolved);
+        showStageNotice(`Staged ./${resolved}`);
+        scheduleRefresh();
+      } catch (err) {
+        showStageNotice(`Failed: ${err.message}`);
+      }
+      return;
+    }
+
+    // A: stage all tracked changes + untracked files.
+    if (key === "A") {
+      try {
+        await stageAll(currentDir);
+        showStageNotice("Staged all changes");
+        scheduleRefresh();
+      } catch (err) {
+        showStageNotice(`Failed: ${err.message}`);
+      }
       return;
     }
 

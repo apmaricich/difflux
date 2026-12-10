@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { parseNumstatOutput, getCurrentBranch, commitChanges, hasStagedChanges } from "../src/git.js";
+import { parseNumstatOutput, getCurrentBranch, commitChanges, hasStagedChanges, stagePath, stageAll } from "../src/git.js";
 
 describe("parseNumstatOutput", () => {
   test("parses normal text file changes", () => {
@@ -245,6 +245,81 @@ describe("hasStagedChanges", () => {
           return true;
         }
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("stagePath", () => {
+  function makeRepo() {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-stagepath-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    writeFileSync(resolve(dir, "README.md"), "# Test\n");
+    execFileSync("git", ["add", "README.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "Initial commit"], { cwd: dir });
+    return dir;
+  }
+
+  test("stages a tracked modification", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "README.md"), "# Test\n\nModified\n");
+      await stagePath(dir, "README.md");
+      const cached = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: dir, encoding: "utf-8" });
+      assert.ok(cached.split("\n").includes("README.md"), "README.md should be staged");
+      const worktree = execFileSync("git", ["diff", "--name-only"], { cwd: dir, encoding: "utf-8" });
+      assert.ok(!worktree.split("\n").includes("README.md"), "README.md should have no unstaged changes");
+      const status = execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf-8" });
+      assert.ok(status.split("\n").some((l) => l.startsWith("M ") && l.slice(3).trim() === "README.md"), "README.md should show as staged");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("stages an untracked file", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "new-file.txt"), "untracked\n");
+      await stagePath(dir, "new-file.txt");
+      const status = execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf-8" });
+      assert.ok(status.split("\n").some((l) => l.startsWith("A ") && l.slice(3).trim() === "new-file.txt"), "new-file.txt should be staged");
+      assert.ok(!status.split("\n").some((l) => l.trim().startsWith("??")), "no untracked section should remain");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("stageAll", () => {
+  function makeRepo() {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-stageall-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    writeFileSync(resolve(dir, "README.md"), "# Test\n");
+    execFileSync("git", ["add", "README.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "Initial commit"], { cwd: dir });
+    return dir;
+  }
+
+  test("stages a modified tracked file and an untracked file", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "README.md"), "# Test\n\nModified\n");
+      writeFileSync(resolve(dir, "untracked.txt"), "untracked\n");
+      await stageAll(dir);
+      const status = execFileSync("git", ["status", "--porcelain"], { cwd: dir, encoding: "utf-8" });
+      const lines = status.split("\n").filter((l) => l.trim() !== "");
+      assert.strictEqual(lines.length, 2, "both files should be staged");
+      for (const line of lines) {
+        assert.notStrictEqual(line.charAt(0), " ", `line "${line}" should not be unstaged`);
+        assert(!line.trim().startsWith("??"), `line "${line}" should not be untracked`);
+      }
+      assert(lines.some((l) => l.slice(3).trim() === "README.md"), "README.md should be staged");
+      assert(lines.some((l) => l.slice(3).trim() === "untracked.txt"), "untracked.txt should be staged");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

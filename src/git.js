@@ -293,3 +293,24 @@ export async function commitChanges(cwd, message) {
   }
   return runGit(["commit", "-m", message], cwd);
 }
+
+/**
+ * Stage a single file into the index (adds/modifies/deletes, including untracked files).
+ * Does not commit.
+ * @param {string} cwd - Working directory.
+ * @param {string} path - Repo-relative path (relative to cwd).
+ * @returns {Promise<string>} stdout from the add.
+ */
+export async function stagePath(cwd, path) {
+  return runGit(["add", "--", path], cwd);
+}
+
+/**
+ * Stage all tracked changes (including deletions) and untracked files.
+ * Does not commit.
+ * @param {string} cwd - Working directory.
+ * @returns {Promise<string>} stdout from the add.
+ */
+export async function stageAll(cwd) {
+  return runGit(["add", "--all"], cwd);
+}

@@ -182,6 +182,8 @@ Terminal controls:
 - `Shift+J` / `Shift+K` — jump the highlighted cursor line to the next / previous file header (diff view)
 - `h` / `←` and `l` / `→` — pan left / right
 - `Shift+H` / `Shift+L` — jump to the far left / right of the content
+- `a` — stage the file under the cursor (diff view: the file whose header is at-or-above the cursor; tree view: the file line under the cursor)
+- `A` — stage all changes (`git add --all`)
 - `c` — open the commit dialog
 - `q` — quit the watcher
 - `Ctrl+C` — stop the watcher
@@ -189,6 +191,8 @@ Terminal controls:
 The cursor is the single highlighted line (full-width reverse video), and the view scrolls to keep it visible. The cursor never rests on a blank line — every move snaps it to the nearest non-blank line, and after a content refresh it stays at its line (snapped off blanks), following the last non-blank line if it was at the bottom. The shortcut list above is for watch mode only.
 
 Pressing `c` in watch mode opens a centered commit dialog that asks for a commit message. Type the message and press `Enter` to commit. The dialog hint line is dynamic: it reads `Enter to commit` while the staged state is being checked, `Enter to stage everything & commit` when nothing is staged, and `Enter to commit staged files` when something is staged. The hint is advisory — Difflux re-checks the index at submit time, so the commit is correct even if the hint is stale. If nothing is staged, Difflux runs `git add --all` followed by `git commit -m <message>`; if something is already staged, it does not stage anything more and runs only `git commit -m <message>`, committing exactly the staged changes and leaving unstaged and untracked files untouched. After a successful commit the status bar and scroll position summary refresh automatically. `Esc` cancels the dialog. Failures (including an empty message) are shown inside the dialog and can be retried. While a commit is in flight, all keys are ignored.
+
+Pressing `a` in watch mode stages the file under the cursor — in the diff view, the file whose `●` header is nearest at-or-above the cursor; in the tree view, the file line under the cursor (directory lines, section headers, blank lines, and the root line are no-ops). Pressing `A` (Shift+A) stages all tracked changes plus untracked files via `git add --all`. After either, the view refreshes; untracked files staged via `a` drop out of the untracked block on refresh. A transient dim bottom-bar notice confirms the result (e.g. `Staged ./path`, `Staged all changes`, `Failed: <message>`, `No file under cursor`), replacing the right-aligned `Watching... (q to quit)` text and fading after ~2 seconds. Staging does not commit anything.
 
 ### Ignore Files with `.diffluxignore`
 

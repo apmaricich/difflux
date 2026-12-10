@@ -387,8 +387,9 @@ export function renderCommitDialog({ message = "", error = null, committing = fa
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
+ * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
  */
-export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName) {
+export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null) {
   const dims = getTerminalDimensions();
   const lines = content.split("\n");
   const totalLines = lines.length;
@@ -419,8 +420,12 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   // pan indicator (left), with the watching/quit text right-aligned. The
   // watching text keeps right priority — the left segment is truncated with
   // an ellipsis on narrow terminals, similar to formatTopStatusBar's
-  // left-truncation-first logic.
-  const rightText = "Watching... (q to quit)";
+  // left-truncation-first logic. An optional transient notice (e.g. a staging
+  // result) replaces the watching text; it is sanitized like the other
+  // right-aligned text before display.
+  const rightText = notice === null || notice === undefined
+    ? "Watching... (q to quit)"
+    : sanitizeForTerminal(notice).replace(/[\r\n]+/g, " ").trim();
   const branch = branchName ? sanitizeForTerminal(branchName) : "";
   const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
   const panIndicator = maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";

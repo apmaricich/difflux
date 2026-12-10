@@ -5,6 +5,7 @@ import {
   ensureCursorVisible,
   nextFileHeaderIndex,
   prevFileHeaderIndex,
+  pinHeaderToTop,
   normalizeScrollState,
   isBlankLine,
   findNonBlankIndex,
@@ -229,5 +230,40 @@ describe("blank-line helpers", () => {
     assert.strictEqual(findNonBlankIndex(lines, 2, 1), 2, "forward search direction");
     assert.strictEqual(findNonBlankIndex(lines, 2, -1), 2, "backward search direction");
     assert.strictEqual(findNonBlankIndex([""], 0, 1), 0);
+  });
+});
+
+describe("pinHeaderToTop", () => {
+  test("pins the destination to the top of the visible window", () => {
+    const state = { cursor: 30, scrollOffset: 0, followBottom: false };
+    pinHeaderToTop(state, 40, 99);
+    assert.strictEqual(state.cursor, 40, "Cursor moved onto the header");
+    assert.strictEqual(state.scrollOffset, 40, "Offset pinned to the header so it is the first visible line");
+    assert.strictEqual(state.followBottom, false, "Not following the bottom (destination is not the last non-blank line)");
+  });
+
+  test("sets followBottom when the destination is the last non-blank line", () => {
+    const state = { cursor: 30, scrollOffset: 0, followBottom: false };
+    pinHeaderToTop(state, 99, 99);
+    assert.strictEqual(state.cursor, 99);
+    assert.strictEqual(state.scrollOffset, 99);
+    assert.strictEqual(state.followBottom, true, "Destination is the last non-blank line");
+  });
+
+  test("pin at a header survives normalization with the header as the first visible line", () => {
+    const state = { cursor: 30, scrollOffset: 0, followBottom: false };
+    pinHeaderToTop(state, 40, 99);
+    normalizeScrollState(state, CONTENT, DIMS);
+    assert.strictEqual(state.cursor, 40, "Cursor stays on the header");
+    assert.strictEqual(state.scrollOffset, 40, "Header is the first visible line");
+    assert.strictEqual(state.maxScrollOffset, 92);
+  });
+
+  test("clamps at the end: pinning the last non-blank line keeps it visible", () => {
+    const state = { cursor: 30, scrollOffset: 0, followBottom: false };
+    pinHeaderToTop(state, 99, 99);
+    normalizeScrollState(state, CONTENT, DIMS);
+    assert.strictEqual(state.cursor, 99, "Cursor stays on the last non-blank line");
+    assert.strictEqual(state.scrollOffset, 92, "Offset clamped to maxOffset (100 lines - 8 visible rows)");
   });
 });

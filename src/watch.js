@@ -137,6 +137,26 @@ export function prevFileHeaderIndex(headerOffsets, cursor) {
   return best;
 }
 
+/**
+ * Pin a Shift+J/Shift+K jump target to the top of the visible window.
+ * Mutates `state` in place (same pattern as normalizeScrollState): sets
+ * the cursor to `destination`, sets followBottom when the destination is
+ * the last non-blank line, and sets scrollOffset to `destination` so the
+ * jumped-to header is the first visible line — the file can then be
+ * reviewed below it, not stranded at the bottom edge of the window.
+ * normalizeScrollState keeps an in-window offset unchanged via
+ * ensureCursorVisible and clamps the offset to [0, maxOffset] afterwards,
+ * so the pin survives the render-time re-normalization. Never throws.
+ * @param {{cursor: number, followBottom?: boolean, scrollOffset: number}} state - Mutable scroll state to update in place.
+ * @param {number} destination - Target line index (the file header line).
+ * @param {number} lastNonBlank - Index of the last non-blank line.
+ */
+export function pinHeaderToTop(state, destination, lastNonBlank) {
+  state.cursor = destination;
+  state.followBottom = destination === lastNonBlank;
+  state.scrollOffset = destination;
+}
+
 /** Default tree indent width (characters per connector/prefix). */
 const DEFAULT_TREE_INDENT = 3;
 
@@ -728,8 +748,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       const headers = findFileHeaderOffsets(lines);
       const next = nextFileHeaderIndex(headers, scrollState.cursor);
       if (next !== undefined) {
-        scrollState.cursor = next;
-        scrollState.followBottom = next === lastNonBlank;
+        pinHeaderToTop(scrollState, next, lastNonBlank);
         render();
       }
     }
@@ -738,8 +757,8 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (key === "K" || key === "\x1b[75;2u") {
       const headers = findFileHeaderOffsets(lines);
       const prev = prevFileHeaderIndex(headers, scrollState.cursor);
-      scrollState.cursor = prev ?? 0;
-      scrollState.followBottom = scrollState.cursor === lastNonBlank;
+      const dest = prev ?? 0;
+      pinHeaderToTop(scrollState, dest, lastNonBlank);
       render();
     }
 

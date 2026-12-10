@@ -179,7 +179,7 @@ Terminal controls:
 - `k` / `↑` — move the highlighted cursor line up one line
 - `Page Up` / `Page Down` — move the highlighted cursor line up / down one page
 - `g` / `G` — jump the highlighted cursor line to the first / last non-blank line
-- `Shift+J` / `Shift+K` — jump the highlighted cursor line to the next / previous file header (diff view)
+- `Shift+J` / `Shift+K` — jump the highlighted cursor line to the next / previous file header (diff view); the jumped-to header is pinned to the top of the visible window so the file can be reviewed below it
 - `h` / `←` and `l` / `→` — pan left / right
 - `Shift+H` / `Shift+L` — jump to the far left / right of the content
 - `a` — stage the file under the cursor (diff view: the file whose header is at-or-above the cursor; tree view: the file line under the cursor)

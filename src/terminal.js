@@ -207,6 +207,26 @@ function padLineToWidth(line, width) {
 }
 
 /**
+ * Render a content line as a full-width reversed (highlight) row.
+ * The line is sliced to the visible window with the same routine used for the
+ * normal rows, wrapped in reverse video, and inner resets are re-asserted
+ * after every reset so the row does not un-reverse mid-line. The row is then
+ * padded with spaces (inside the reverse) out to cols visible columns and
+ * terminated with a reset so downstream rows are unaffected.
+ * Pure function: no state, no I/O.
+ * @param {string} line - Line to highlight (may contain ANSI SGR sequences).
+ * @param {number} cols - Visible width to render in columns.
+ * @param {number} [hScrollOffset=0] - Visible columns to skip from the left.
+ * @returns {string} Reverse-video rendered, full-width line.
+ */
+export function highlightLine(line, cols, hScrollOffset = 0) {
+  const sliced = truncateLineToWidth(line, cols, hScrollOffset);
+  const wrapped = `${ANSI.REVERSE}${sliced}`.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.REVERSE}`);
+  const padded = padLineToWidth(wrapped, cols);
+  return `${padded}${ANSI.RESET}`;
+}
+
+/**
  * Truncate a plain (non-ANSI) line to a visible width, keeping the tail and
  * prefixing an ellipsis.
  * @param {string} text - Visible text (no ANSI).
@@ -350,7 +370,7 @@ export function renderCommitDialog({ message = "", error = null, committing = fa
 /**
  * Render a watch mode frame with scroll anchoring and status bars.
  * @param {string} content - Content to display.
- * @param {{scrollOffset: number}} state - Scroll state.
+ * @param {{scrollOffset: number, cursor?: number}} state - Scroll state; the optional absolute `cursor` line (may be undefined) is highlighted.
  * @param {string} commitMessage - The most recent commit message.
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
@@ -360,6 +380,10 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   const dims = getTerminalDimensions();
   const lines = content.split("\n");
   const totalLines = lines.length;
+  // Clamp the cursor defensively: it may be missing or out of range.
+  const cursor = totalLines > 0
+    ? Math.min(Math.max(0, state.cursor ?? 0), totalLines - 1)
+    : null;
   // Reserve 1 row for top status bar, 1 row for bottom status bar
   const visibleRows = dims.rows - STATUS_BAR_ROWS;
 
@@ -379,17 +403,16 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   // Top status bar (full width, with optional diff summary)
   const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
 
-  // Bottom status bar: branch name (left) and the horizontal pan indicator
-  // (left), with the watching/quit text right-aligned. The watching text keeps
-  // right priority — the left segment is truncated with an ellipsis on narrow
-  // terminals, similar to formatTopStatusBar's left-truncation-first logic.
+  // Bottom status bar: branch name, cursor line position and the horizontal
+  // pan indicator (left), with the watching/quit text right-aligned. The
+  // watching text keeps right priority — the left segment is truncated with
+  // an ellipsis on narrow terminals, similar to formatTopStatusBar's
+  // left-truncation-first logic.
   const rightText = "Watching... (q to quit)";
   const branch = branchName ? sanitizeForTerminal(branchName) : "";
-  const panIndicator = maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset} · ` : "";
-  let leftText;
-  if (branch && panIndicator) leftText = `${branch} · ${panIndicator}`;
-  else if (branch) leftText = branch;
-  else leftText = panIndicator;
+  const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
+  const panIndicator = maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
+  const leftText = [branch, lineSegment, panIndicator].filter(Boolean).join(" · ");
 
   const maxWidth = dims.cols;
   let right = rightText;
@@ -423,7 +446,16 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
 
   // Move cursor to content area (row 2)
   process.stdout.write("\x1b[2;1H");
-  process.stdout.write(visibleLines.map((line) => truncateLineToWidth(line, dims.cols, hScrollOffset)).join("\n"));
+  const renderedLines = [];
+  for (let i = 0; i < visibleLines.length; i++) {
+    const absoluteIndex = startLine + i;
+    if (cursor !== null && absoluteIndex === cursor) {
+      renderedLines.push(highlightLine(visibleLines[i], dims.cols, hScrollOffset));
+    } else {
+      renderedLines.push(truncateLineToWidth(visibleLines[i], dims.cols, hScrollOffset));
+    }
+  }
+  process.stdout.write(renderedLines.join("\n"));
 
   // Position cursor at bottom status bar (last line)
   process.stdout.write(`\x1b[${dims.rows};1H`);

@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, maxHorizontalOffset, renderWatchFrame } from "../src/terminal.js";
+import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame } from "../src/terminal.js";
 
 describe("getTerminalDimensions", () => {
   let originalLines;
@@ -387,9 +387,166 @@ describe("renderWatchFrame footer", () => {
       renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo");
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
-    assert(!plain.includes("·"), "Should not show a separator without a branch");
-    assert(plain.trim() === "Watching... (q to quit)", "Should show just the watching text, right-aligned");
-    assert(plain.endsWith("Watching... (q to quit)"));
-    assert(plain.length <= 80);
+    assert(plain.includes("line 1/2"), "Should include the cursor line segment");
+    assert(!plain.includes("·"), "Should not show a separator without a branch or another segment");
+    assert(plain.endsWith("Watching... (q to quit)"), "Watching text should stay right-aligned");
+    assert(plain.length <= 80, "Should fit within 80 columns");
+  });
+});
+
+describe("cursor highlight", () => {
+  let originalLines;
+  let originalColumns;
+  let originalStdoutWrite;
+
+  function captureWrites(fn) {
+    const writes = [];
+    process.stdout.write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      fn();
+    } finally {
+      process.stdout.write = originalStdoutWrite;
+    }
+    return writes;
+  }
+
+  function stripAnsi(s) {
+    return s.replace(/\x1b\[[0-9;]*m/g, "");
+  }
+
+  function bottomBarFrom(writes, rows) {
+    const idx = writes.findIndex((w) => w === `\x1b[${rows};1H`);
+    assert(idx !== -1, "Should write a cursor position for the bottom bar");
+    return writes[idx + 1];
+  }
+
+  beforeEach(() => {
+    originalLines = process.env.LINES;
+    originalColumns = process.env.COLUMNS;
+    originalStdoutWrite = process.stdout.write;
+    process.env.LINES = "10";
+    process.env.COLUMNS = "80";
+  });
+
+  afterEach(() => {
+    if (originalLines === undefined) {
+      delete process.env.LINES;
+    } else {
+      process.env.LINES = originalLines;
+    }
+    if (originalColumns === undefined) {
+      delete process.env.COLUMNS;
+    } else {
+      process.env.COLUMNS = originalColumns;
+    }
+    process.stdout.write = originalStdoutWrite;
+  });
+
+  function contentRows(writes) {
+    const contentWrite = writes.find((w) => w.includes("line1"));
+    assert(contentWrite, "Should render the content rows");
+    return contentWrite.split("\n");
+  }
+
+  describe("highlightLine", () => {
+    test("wraps with REVERSE and ends with RESET", () => {
+      const out = highlightLine("hello", 10);
+      assert(out.startsWith("\x1b[7m"), "Should open reverse video");
+      assert(out.endsWith("\x1b[0m"), "Should close with a reset");
+    });
+
+    test("re-asserts REVERSE after inner resets", () => {
+      const out = highlightLine("\x1b[32mhello\x1b[0mworld", 10);
+      assert(
+        out.includes("\x1b[0m\x1b[7m"),
+        "Inner reset is re-asserted with REVERSE",
+      );
+    });
+
+    test("pads to full width inside the reverse", () => {
+      const out = highlightLine("abcd", 10);
+      const plain = stripAnsi(out);
+      assert.strictEqual(plain.length, 10, "Rendered width should be the full cols");
+      assert.strictEqual(plain, `abcd${" ".repeat(6)}`, "Padding spaces sit inside the reverse");
+      assert(out.startsWith("\x1b[7m"));
+      assert(out.endsWith("\x1b[0m"));
+    });
+
+    test("slices the line like truncateLineToWidth when hScrollOffset is set", () => {
+      const out = highlightLine("01234567", 4, 2);
+      const plain = stripAnsi(out);
+      assert.strictEqual(plain, "2345", "Line is windowed from offset 2 to width 4");
+    });
+  });
+
+  describe("renderWatchFrame", () => {
+    test("highlights exactly the cursor row", () => {
+      const content = "line1\nline2\nline3";
+      const state = { scrollOffset: 0, cursor: 1 };
+      const writes = captureWrites(() => {
+        renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main");
+      });
+      const rows = contentRows(writes);
+      assert.strictEqual(rows.length, 3);
+      const highlighted = rows.filter((r) => r.includes("\x1b[7m"));
+      assert.strictEqual(highlighted.length, 1, "Exactly one row is highlighted");
+      assert(highlighted[0].includes("line2"), "The cursor row (line2) is highlighted");
+      assert(!rows[0].includes("\x1b[7m"), "The first row is not highlighted");
+      assert(!rows[2].includes("\x1b[7m"), "The last row is not highlighted");
+      const plain = stripAnsi(bottomBarFrom(writes, 10));
+      assert(plain.includes("line 2/3"), "Bottom bar shows the cursor position");
+    });
+
+    test("defaults to line 0 when the cursor is missing", () => {
+      const content = "line1\nline2\nline3";
+      const state = { scrollOffset: 0 };
+      const writes = captureWrites(() => {
+        renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main");
+      });
+      const rows = contentRows(writes);
+      const highlighted = rows.filter((r) => r.includes("\x1b[7m"));
+      assert.strictEqual(highlighted.length, 1);
+      assert(highlighted[0].includes("line1"), "The first row is highlighted");
+      const plain = stripAnsi(bottomBarFrom(writes, 10));
+      assert(plain.includes("line 1/3"), "Bottom bar shows line 1/3");
+    });
+
+    test("clamps the cursor when it is beyond the last line", () => {
+      const content = "line1\nline2\nline3";
+      const state = { scrollOffset: 0, cursor: 10 };
+      const writes = captureWrites(() => {
+        renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main");
+      });
+      const rows = contentRows(writes);
+      const highlighted = rows.filter((r) => r.includes("\x1b[7m"));
+      assert.strictEqual(highlighted.length, 1);
+      assert(highlighted[0].includes("line3"), "The last row is highlighted");
+      const plain = stripAnsi(bottomBarFrom(writes, 10));
+      assert(plain.includes("line 3/3"), "Bottom bar shows line 3/3");
+    });
+
+    test("does not crash on single-line content", () => {
+      const content = "line1";
+      const state = { scrollOffset: 0, cursor: 0 };
+      const writes = captureWrites(() => {
+        renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main");
+      });
+      const rows = writes.find((w) => w.includes("line1")).split("\n");
+      assert.strictEqual(rows.length, 1);
+      assert(rows[0].includes("\x1b[7m"), "The single row is highlighted");
+      const plain = stripAnsi(bottomBarFrom(writes, 10));
+      assert(plain.includes("line 1/1"), "Bottom bar shows line 1/1");
+    });
+
+    test("does not crash on empty content", () => {
+      const writes = captureWrites(() => {
+        renderWatchFrame("", { scrollOffset: 0, cursor: 0 }, "fix: bug", null, "myrepo", "main");
+      });
+      const plain = stripAnsi(bottomBarFrom(writes, 10));
+      assert(plain.includes("line 1/1"), "Bottom bar shows line 1/1");
+    });
   });
 });

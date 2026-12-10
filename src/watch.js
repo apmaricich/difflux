@@ -15,27 +15,77 @@ import { renderWatchFrame, renderCommitDialog, setupRawInput, getTerminalDimensi
 import { STATUS_BAR_ROWS } from "./constants.js";
 
 /**
- * Pure page-jump helpers for watch mode.
- * Page Up moves one visible page up (toward the top); Page Down moves one
- * visible page down, clamped to maxScrollOffset.
- * @param {number} offset - Current scroll offset.
- * @param {number} pageRows - Visible rows per page (rows - STATUS_BAR_ROWS).
- * @returns {number} New scroll offset.
+ * Move the cursor by delta lines, clamped to [0, lineCount - 1].
+ * Returns 0 when lineCount <= 0. The destination is nominal — the caller is
+ * responsible for snapping it off blank lines (see findNonBlankIndex), since
+ * the cursor must never rest on a blank line.
+ * @param {number} cursor - Current cursor line index.
+ * @param {number} delta - Line delta (negative = up, positive = down).
+ * @param {number} lineCount - Total content lines.
+ * @returns {number} New cursor line index.
  */
-export function pageUpOffset(offset, pageRows) {
-  return Math.max(0, offset - pageRows);
+export function moveCursor(cursor, delta, lineCount) {
+  if (lineCount <= 0) return 0;
+  return Math.min(Math.max(0, cursor + delta), lineCount - 1);
 }
 
 /**
- * @param {number} offset - Current scroll offset.
- * @param {number} maxScrollOffset - Maximum valid offset.
- * @param {number} pageRows - Visible rows per page (rows - STATUS_BAR_ROWS).
- * @returns {number} New scroll offset, clamped to [0, maxScrollOffset].
+ * Minimal scroll offset that keeps the cursor inside the visible window
+ * [offset, offset + visibleRows - 1].
+ * @param {number} cursor - Cursor line index.
+ * @param {number} offset - Current scroll offset (top-line).
+ * @param {number} visibleRows - Visible content rows (rows - STATUS_BAR_ROWS).
+ * @returns {number} New scroll offset; the caller clamps it to [0, maxOffset].
  */
-export function pageDownOffset(offset, maxScrollOffset, pageRows) {
-  return Math.min(maxScrollOffset, offset + pageRows);
+export function ensureCursorVisible(cursor, offset, visibleRows) {
+  if (cursor < offset) return cursor;
+  if (cursor >= offset + visibleRows) return cursor - visibleRows + 1;
+  return offset;
 }
 
+/**
+ * Whether a content line counts as blank: its ANSI escapes and control
+ * characters are stripped (via sanitizeForTerminal) and what remains trims to
+ * empty. Whitespace-only lines and formatting-only lines both count as blank.
+ * @param {string} line - Raw content line.
+ * @returns {boolean} True when the line is blank.
+ */
+export function isBlankLine(line) {
+  return sanitizeForTerminal(line ?? "").trim() === "";
+}
+
+/**
+ * Index of the nearest non-blank line, starting AT `index` (clamped to
+ * [0, lines.length - 1]) and moving `direction` steps toward the target
+ * (-1 = up/backward, +1 = down/forward). The search scans every line in the
+ * direction of travel, then falls back to the opposite direction starting one
+ * step past the start line (index minus the search step) so the region already
+ * scanned is not re-checked. Returns the clamped start index when no non-blank
+ * line exists anywhere. Returns 0 for an empty lines array.
+ * Pure function: no state, no I/O.
+ * @param {string[]} lines - Content lines.
+ * @param {number} index - Starting line index.
+ * @param {number} [direction=1] - Step direction: -1 (up/backward) or +1 (down/forward).
+ * @returns {number} Index of a non-blank line.
+ */
+export function findNonBlankIndex(lines, index, direction = 1) {
+  if (!Array.isArray(lines) || lines.length === 0) return 0;
+
+  const start = Math.min(Math.max(0, index), lines.length - 1);
+  const step = direction < 0 ? -1 : 1;
+
+  for (let i = start; i >= 0 && i < lines.length; i += step) {
+    if (!isBlankLine(lines[i])) return i;
+  }
+
+  // Nothing in the search direction: search the opposite direction, starting
+  // just outside the region already scanned.
+  for (let i = start - step; i >= 0 && i < lines.length; i -= step) {
+    if (!isBlankLine(lines[i])) return i;
+  }
+
+  return start;
+}
 
 /**
  * Find content-line indices whose ANSI-stripped, trimmed content starts with
@@ -54,55 +104,56 @@ export function findFileHeaderOffsets(lines) {
 }
 
 /**
- * Offset to scroll to for the next file header. Returns the line one above
- * the smallest header strictly greater than currentOffset + 1, so the header
- * renders below the static status bar instead of flush against it
- * (clamped to 0); undefined when there is no such header. The extra +1
- * skips the header the cursor is already positioned just above (offset
- * = header - 1), so consecutive J presses advance to the following header
- * instead of re-landing on the same one.
- * @param {number[]} headerOffsets - Sorted header offsets.
- * @param {number} currentOffset - Current top-line offset.
+ * Index of the next file header relative to the cursor. Returns the first
+ * header index strictly greater than the cursor; the caller places the
+ * cursor directly on that header line. The strict comparison skips the
+ * header the cursor is already sitting at, so consecutive J presses advance
+ * to the following header instead of re-landing on the same one.
+ * @param {number[]} headerOffsets - Sorted header indices.
+ * @param {number} cursor - Current cursor line index.
  * @returns {number|undefined}
  */
-export function nextFileOffset(headerOffsets, currentOffset) {
-  for (const offset of headerOffsets) {
-    if (offset > currentOffset + 1) {
-      return Math.max(0, offset - 1);
-    }
+export function nextFileHeaderIndex(headerOffsets, cursor) {
+  for (const index of headerOffsets) {
+    if (index > cursor) return index;
   }
   return undefined;
 }
 
 /**
- * Offset to scroll to for the previous file header. Returns the line one
- * above the largest header strictly less than currentOffset (clamped to 0);
- * undefined (caller maps it to 0) when there is no such header.
- * @param {number[]} headerOffsets - Sorted header offsets.
- * @param {number} currentOffset - Current top-line offset.
+ * Index of the previous file header relative to the cursor. Returns the
+ * last header index strictly less than the cursor; the caller places the
+ * cursor directly on that header line. Returns undefined (caller maps it
+ * to 0) when there is no such header.
+ * @param {number[]} headerOffsets - Sorted header indices.
+ * @param {number} cursor - Current cursor line index.
  * @returns {number|undefined}
  */
-export function prevFileOffset(headerOffsets, currentOffset) {
+export function prevFileHeaderIndex(headerOffsets, cursor) {
   let best;
-  for (const offset of headerOffsets) {
-    if (offset < currentOffset) best = offset;
+  for (const index of headerOffsets) {
+    if (index < cursor) best = index;
   }
-  if (best === undefined) return undefined;
-  return Math.max(0, best - 1);
+  return best;
 }
 
 /**
  * Recompute the scroll state for the given content and terminal dimensions.
- * Follows to the new bottom if the user was at the bottom (scrollOffset >= old
- * maxScrollOffset), otherwise preserves position, clamped to [0, maxOffset].
- * Stores the new maxScrollOffset on the passed-in state. Horizontal pan (if
- * present) is clamped to the widest line in the visible window and stored as
- * maxHOffset.
+ * Stores the new line count and maxScrollOffset on the passed-in state.
  *
- * An initial state (no previous layout — e.g. both offsets are 0) is NOT
- * treated as "at the bottom": it stays at the top so the view starts at the
- * first line.
- * @param {{scrollOffset: number, maxScrollOffset: number, hScrollOffset?: number, maxHOffset?: number}} state - Mutable scroll state to update in place.
+ * The cursor-based model: when the state is following the bottom
+ * (followBottom), the cursor is pinned to the last line so it follows newly
+ * appended content across refreshes; otherwise the cursor is clamped into
+ * [0, lineCount - 1]. The cursor is then snapped off any blank line
+ * (findNonBlankIndex), so a refreshed/shrunken content never strands it on a
+ * blank line — the followBottom pin therefore lands the cursor on the last
+ * non-blank line, not the last raw line. The scroll offset is then derived
+ * from the snapped cursor (the minimal offset that keeps the cursor inside
+ * the visible window), clamped to [0, maxOffset].
+ *
+ * Horizontal pan (if present) is clamped to the widest line in the visible
+ * window and stored as maxHOffset.
+ * @param {{scrollOffset: number, maxScrollOffset: number, cursor: number, followBottom: boolean, lineCount: number, hScrollOffset?: number, maxHOffset?: number}} state - Mutable scroll state to update in place.
  * @param {string} content - Content to size the scroll range against.
  * @param {{rows: number, cols: number}} [dims] - Terminal dimensions (defaults to current terminal).
  */
@@ -111,12 +162,22 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
   const lineCount = lines.length;
   const visibleRows = dims.rows - STATUS_BAR_ROWS;
   const maxOffset = Math.max(0, lineCount - visibleRows);
+  state.lineCount = lineCount;
 
-  const wasAtBottom = state.maxScrollOffset > 0 && state.scrollOffset >= state.maxScrollOffset;
-  if (wasAtBottom) {
-    state.scrollOffset = maxOffset;
+  if (state.followBottom === true) {
+    state.cursor = lineCount - 1;
+  } else {
+    state.cursor = Math.min(Math.max(0, state.cursor ?? 0), Math.max(0, lineCount - 1));
   }
+
+  // Snap the cursor off any blank line so refreshed/shrunken content never
+  // strands it on a blank line. The followBottom pin above lands on the last
+  // line, and this snap pulls it back onto the last non-blank line.
+  state.cursor = findNonBlankIndex(lines, state.cursor, 1);
+
+  state.scrollOffset = ensureCursorVisible(state.cursor, state.scrollOffset ?? 0, visibleRows);
   state.scrollOffset = Math.min(Math.max(0, state.scrollOffset), maxOffset);
+
   state.maxScrollOffset = maxOffset;
 
   // Clamp horizontal pan to the widest line in the visible window: short
@@ -247,6 +308,9 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     maxScrollOffset: 0,
     hScrollOffset: 0,
     maxHOffset: 0,
+    cursor: 0,
+    followBottom: false,
+    lineCount: 0,
   };
 
   // Thin wrapper preserving the local name/shape used below.
@@ -391,22 +455,6 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return;
     }
 
-    // Page Up: scroll up one full page
-    if (key === "\x1b[5~") {
-      const dims = getTerminalDimensions();
-      const pageRows = dims.rows - STATUS_BAR_ROWS;
-      scrollState.scrollOffset = pageUpOffset(scrollState.scrollOffset, pageRows);
-      render();
-    }
-
-    // Page Down: scroll down one full page
-    if (key === "\x1b[6~") {
-      const dims = getTerminalDimensions();
-      const pageRows = dims.rows - STATUS_BAR_ROWS;
-      scrollState.scrollOffset = pageDownOffset(scrollState.scrollOffset, scrollState.maxScrollOffset, pageRows);
-      render();
-    }
-
     // q to quit
     if (key === "q" || key === "Q") {
       restoreTerminal();
@@ -417,51 +465,80 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       process.exit(0);
     }
 
-    // Up arrow: scroll up (show earlier content)
-    if (key === "k") {
-      if (scrollState.scrollOffset > 0) {
-        scrollState.scrollOffset--;
-      }
+    // No content yet (before the first render lands): skip the cursor keys.
+    const lines = prevContent ? prevContent.split("\n") : [];
+    if (lines.length === 0) return;
+
+    // Shared last-non-blank line for the cursor keys below.
+    const lastNonBlank = findNonBlankIndex(lines, lines.length - 1, -1);
+
+    // Page Up: move the cursor one full page up, skipping blank lines
+    if (key === "\x1b[5~") {
+      const dims = getTerminalDimensions();
+      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      const dest = moveCursor(scrollState.cursor, -pageRows, scrollState.lineCount);
+      scrollState.cursor = findNonBlankIndex(lines, dest, -1);
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
       render();
     }
 
-    // Down arrow: scroll down (show later content)
-    if (key === "j") {
-      if (scrollState.scrollOffset < scrollState.maxScrollOffset) {
-        scrollState.scrollOffset++;
-      }
+    // Page Down: move the cursor one full page down, skipping blank lines
+    if (key === "\x1b[6~") {
+      const dims = getTerminalDimensions();
+      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      const dest = moveCursor(scrollState.cursor, pageRows, scrollState.lineCount);
+      scrollState.cursor = findNonBlankIndex(lines, dest, 1);
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
       render();
     }
 
-    // Shift+J: jump to next file header (diff view)
+    // Up arrow / k: move the cursor one line up, skipping blank lines
+    if (key === "k" || key === "\x1b[A") {
+      const dest = moveCursor(scrollState.cursor, -1, scrollState.lineCount);
+      scrollState.cursor = findNonBlankIndex(lines, dest, -1);
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
+      render();
+    }
+
+    // Down arrow / j: move the cursor one line down, skipping blank lines
+    if (key === "j" || key === "\x1b[B") {
+      const dest = moveCursor(scrollState.cursor, 1, scrollState.lineCount);
+      scrollState.cursor = findNonBlankIndex(lines, dest, 1);
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
+      render();
+    }
+
+    // Shift+J: move the cursor to the next file header (diff view)
     if (key === "J" || key === "\x1b[74;2u") {
-      const lines = prevContent ? prevContent.split("\n") : [];
-      const offsets = findFileHeaderOffsets(lines);
-      const next = nextFileOffset(offsets, scrollState.scrollOffset);
+      const headers = findFileHeaderOffsets(lines);
+      const next = nextFileHeaderIndex(headers, scrollState.cursor);
       if (next !== undefined) {
-        scrollState.scrollOffset = next;
+        scrollState.cursor = next;
+        scrollState.followBottom = next === lastNonBlank;
         render();
       }
     }
 
-    // Shift+K: jump to previous file header (diff view)
+    // Shift+K: move the cursor to the previous file header (diff view)
     if (key === "K" || key === "\x1b[75;2u") {
-      const lines = prevContent ? prevContent.split("\n") : [];
-      const offsets = findFileHeaderOffsets(lines);
-      const prev = prevFileOffset(offsets, scrollState.scrollOffset);
-      scrollState.scrollOffset = prev ?? 0;
+      const headers = findFileHeaderOffsets(lines);
+      const prev = prevFileHeaderIndex(headers, scrollState.cursor);
+      scrollState.cursor = prev ?? 0;
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
       render();
     }
 
-    // g: jump to top
+    // g: jump the cursor to the first non-blank line
     if (key === "g") {
-      scrollState.scrollOffset = 0;
+      scrollState.cursor = findNonBlankIndex(lines, 0, 1);
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
       render();
     }
 
-    // G: jump to bottom
+    // G: jump the cursor to the last non-blank line
     if (key === "G") {
-      scrollState.scrollOffset = scrollState.maxScrollOffset;
+      scrollState.cursor = findNonBlankIndex(lines, lines.length - 1, -1);
+      scrollState.followBottom = true;
       render();
     }
 

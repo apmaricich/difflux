@@ -314,3 +314,24 @@ export async function stagePath(cwd, path) {
 export async function stageAll(cwd) {
   return runGit(["add", "--all"], cwd);
 }
+
+/**
+ * List the paths of files currently staged in the index.
+ * Uses `git diff --cached --name-only -z`, which lists every staged path
+ * (staged additions, modifications, deletions, renames) relative to the
+ * repository root-relative paths from the watcher's cwd.
+ * Returns a Set of repo-relative paths. Failures degrade to an empty Set
+ * (never throws) so the watch refresh path can ignore transient git errors.
+ * @param {string} target - Target path filter ("" for no filter).
+ * @param {string} cwd - Working directory.
+ * @returns {Promise<Set<string>>} Repo-relative paths of staged files.
+ */
+export async function listStagedFiles(target, cwd) {
+  try {
+    const args = ["diff", "--cached", "--name-only", "-z", "--", target || "."];
+    const output = await runGit(args, cwd);
+    return new Set(output.split("\0").filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}

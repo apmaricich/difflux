@@ -5,7 +5,7 @@
 
 import path from "path";
 import chokidar from "chokidar";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, commitChanges, hasStagedChanges, stagePath, stageAll } from "./git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, commitChanges, hasStagedChanges, stagePath, stageAll, listStagedFiles } from "./git.js";
 import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 
 // Re-export so existing consumers importing these from watch.js keep working.
@@ -142,10 +142,12 @@ const DEFAULT_TREE_INDENT = 3;
 
 /**
  * Parse a diff-view file header line into the file's path.
- * Expected shape: `<BOLD>● [<status> ]<path>(+N, -M)` — all ANSI escapes and
- * control characters are stripped first, then the line is matched against
- * `/^● (?:[A-Z] )?(.+?) \((\+\d+, -\d+)\)$/`. On match the returned path has
- * any leading `./` stripped; otherwise undefined is returned.
+ * Expected shape: `<BOLD>● [<status> ]<path>(+N, -M)[ (staged)]` — all ANSI
+ * escapes and control characters are stripped first, then the line is matched
+ * against `/^● (?:[A-Z] )?(.+?) \((\+\d+, -\d+)\)(?: \(staged\))?$/`. On
+ * match the returned path has any leading `./` stripped; otherwise undefined
+ * is returned. A trailing dim " (staged)" suffix (from a collapsed staged
+ * line) is accepted but ignored.
  * The lazy path group is anchored at end-of-line, so paths containing " ("
  * still parse correctly.
  * Never throws.
@@ -155,7 +157,7 @@ const DEFAULT_TREE_INDENT = 3;
 export function parseDiffHeaderPath(line) {
   try {
     const trimmed = sanitizeForTerminal(line ?? "").trim();
-    const match = trimmed.match(/^● (?:[A-Z] )?(.+?) \((\+\d+, -\d+)\)$/);
+    const match = trimmed.match(/^● (?:[A-Z] )?(.+?) \((\+\d+, -\d+)\)(?: \(staged\))?$/);
     if (!match) return undefined;
     let path = match[1];
     if (path.startsWith("./")) path = path.slice("./".length);
@@ -191,9 +193,13 @@ export function resolveDiffViewFilePath(lines, cursor) {
 /**
  * Resolve the file under the cursor in the tree view. Walks the content lines
  * in order, maintaining a stack of directory names by depth; blank lines are
- * skipped, and "Modified:"/"Untracked:"/"." lines reset the stack (section
- * headers and the root line both start a new tree). For any other line the
- * prefix (everything up to the first "├" or "└") gives the depth as
+ * skipped, and "Modified:"/"Untracked:"/"Staged:"/"." lines reset the stack
+ * (section headers and the root line both start a new tree). Collapsed staged
+ * lines ("● <marker> ./<path> (+N, -M) (staged)", collapsed from the staged
+ * section) are parsed via parseDiffHeaderPath — on a successful parse and
+ * when the line is at the cursor they return { path, isNew: false }; other
+ * staged lines are skipped. For any other line the prefix (everything up to
+ * the first "├" or "└") gives the depth as
  * `Math.floor(prefixLen / (indent + 1))`. Directory lines (remainder ends
  * with "/") push their name onto the stack; file lines strip a trailing
  * " (New)" or " (+N, -M)" suffix and build the path from the stack plus the
@@ -216,9 +222,19 @@ export function treeFilePathAt(lines, cursor, indent = DEFAULT_TREE_INDENT) {
       // Blank lines are skipped.
       if (trimmed === "") continue;
       // Section headers and the root line start a fresh tree.
-      if (trimmed === "Modified:" || trimmed === "Untracked:" || trimmed === ".") {
+      if (trimmed === "Modified:" || trimmed === "Untracked:" || trimmed === "Staged:" || trimmed === ".") {
         stack.length = 0;
         if (i === cursorIndex) return undefined;
+        continue;
+      }
+      // Collapsed staged line ("● ./<path> (+N, -M) (staged)"): parse the
+      // path, skip non-cursor lines, and return { path, isNew: false } when
+      // the cursor rests on it.
+      if (trimmed.startsWith("● ")) {
+        const stagedPath = parseDiffHeaderPath(line);
+        if (stagedPath !== undefined && i === cursorIndex) {
+          return { path: stagedPath, isNew: false };
+        }
         continue;
       }
       const glyphA = line.indexOf("├");
@@ -538,22 +554,24 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         summary = "";
 
         if (command === "tree") {
-          const [output, untracked] = await Promise.all([
+          const [output, untracked, stagedSet] = await Promise.all([
             runGit(buildNumstatArgs(relativeTarget), currentDir),
             listUntrackedFiles(relativeTarget, currentDir),
+            listStagedFiles(relativeTarget, currentDir),
           ]);
           const changedFiles = parseNumstatOutput(output);
-          content = formatTreeOutput(changedFiles, untracked, treeIndent);
+          content = formatTreeOutput(changedFiles, untracked, treeIndent, stagedSet);
           summary = formatTreeSummary(changedFiles, untracked);
         } else {
-          const [output, statusMap] = await Promise.all([
+          const [output, statusMap, stagedSet] = await Promise.all([
             runGit(buildDiffArgs(relativeTarget, contextLines), currentDir),
             listFileStatus(relativeTarget, currentDir),
+            listStagedFiles(relativeTarget, currentDir),
           ]);
           const ignoreFn = createIgnoreFunction(currentDir, readIgnorePatterns(currentDir));
           const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
           for (const f of untracked.files) statusMap.set(f.path, "A");
-          content = formatDiffBody(output, statusMap, untracked, hunkDisplay);
+          content = formatDiffBody(output, statusMap, untracked, hunkDisplay, stagedSet);
           summary = formatDiffSummary(output, untracked);
         }
 

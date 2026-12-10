@@ -24,6 +24,12 @@ describe("parseDiffHeaderPath", () => {
     assert.strictEqual(parseDiffHeaderPath("● ./file2.js (+1, -0)"), "file2.js");
   });
 
+  test("parses collapsed staged lines", () => {
+    assert.strictEqual(parseDiffHeaderPath("● ./src/a.js (+3, -1) (staged)"), "src/a.js");
+    assert.strictEqual(parseDiffHeaderPath("● M ./src/a.js (+3, -1) (staged)"), "src/a.js");
+    assert.strictEqual(parseDiffHeaderPath("● ./my dir/file.js (+1, -0) (staged)"), "my dir/file.js");
+  });
+
   test("returns undefined for non-header lines", () => {
     assert.strictEqual(parseDiffHeaderPath("not a header"), undefined);
     assert.strictEqual(parseDiffHeaderPath(""), undefined);
@@ -59,6 +65,19 @@ describe("resolveDiffViewFilePath", () => {
     ];
     assert.strictEqual(resolveDiffViewFilePath(fabricated, 0), undefined);
     assert.strictEqual(resolveDiffViewFilePath(fabricated, 1), undefined);
+  });
+
+  test("resolves collapsed staged header lines", () => {
+    const fabricated = [
+      "Staged:",
+      "● ./src/a.js (+3, -1) (staged)",
+      "hunk line",
+      "● ./src/b.js (+1, -1)",
+    ];
+    assert.strictEqual(resolveDiffViewFilePath(fabricated, 1), "src/a.js");
+    assert.strictEqual(resolveDiffViewFilePath(fabricated, 2), "src/a.js");
+    assert.strictEqual(resolveDiffViewFilePath(fabricated, 3), "src/b.js");
+    assert.strictEqual(resolveDiffViewFilePath(fabricated, 0), undefined);
   });
 
   test("returns undefined for empty content and never throws", () => {
@@ -117,6 +136,21 @@ describe("treeFilePathAt", () => {
       "│   └── inner.js (+1, -1)",
     ];
     assert.deepStrictEqual(treeFilePathAt(lines, 2, 3), { path: "my dir/inner.js", isNew: false });
+  });
+
+  test("resolves a collapsed staged line under a Staged: header", () => {
+    const lines = ["Staged:", "● ./src/a.js (+3, -1) (staged)", "", "Modified:", ".", "└── b.js (+2, -0)"];
+    assert.deepStrictEqual(treeFilePathAt(lines, 1, 3), { path: "src/a.js", isNew: false });
+  });
+
+  test("resets the directory stack at the Staged: header", () => {
+    const lines = ["Modified:", ".", "├── src/", "│   └── a.js (+1, -1)", "Staged:", "● ./b.js (+1, -0) (staged)"];
+    assert.deepStrictEqual(treeFilePathAt(lines, 5, 3), { path: "b.js", isNew: false });
+  });
+
+  test("returns undefined for the Staged: header line", () => {
+    const lines = ["Staged:", "● ./src/a.js (+3, -1) (staged)"];
+    assert.strictEqual(treeFilePathAt(lines, 0, 3), undefined);
   });
 
   test("returns undefined for empty content and never throws", () => {

@@ -1,10 +1,10 @@
 import { describe, test } from "node:test";
 import assert from "node:assert";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { parseNumstatOutput, getCurrentBranch, commitChanges, hasStagedChanges, stagePath, stageAll } from "../src/git.js";
+import { parseNumstatOutput, getCurrentBranch, commitChanges, hasStagedChanges, stagePath, stageAll, listStagedFiles } from "../src/git.js";
 
 describe("parseNumstatOutput", () => {
   test("parses normal text file changes", () => {
@@ -320,6 +320,97 @@ describe("stageAll", () => {
       }
       assert(lines.some((l) => l.slice(3).trim() === "README.md"), "README.md should be staged");
       assert(lines.some((l) => l.slice(3).trim() === "untracked.txt"), "untracked.txt should be staged");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("listStagedFiles", () => {
+  function makeRepo() {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-liststaged-"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: dir });
+    writeFileSync(resolve(dir, "README.md"), "# Test\n");
+    execFileSync("git", ["add", "README.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-q", "-m", "Initial commit"], { cwd: dir });
+    return dir;
+  }
+
+  test("returns staged files after git add", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "new-file.txt"), "new\n");
+      execFileSync("git", ["add", "new-file.txt"], { cwd: dir });
+      const staged = await listStagedFiles("", dir);
+      assert.strictEqual(staged.size, 1, "Only the newly staged file should be listed");
+      assert.ok(staged.has("new-file.txt"), "Staged file should be in the set");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns an empty set when nothing is staged", async () => {
+    const dir = makeRepo();
+    try {
+      // Dirty the worktree with an untracked file; nothing is staged.
+      writeFileSync(resolve(dir, "untracked.txt"), "untracked\n");
+      const staged = await listStagedFiles("", dir);
+      assert.ok(staged instanceof Set, "Result should be a Set");
+      assert.strictEqual(staged.size, 0, "Nothing is staged, so the set should be empty");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns only paths within the target", async () => {
+    const dir = makeRepo();
+    try {
+      mkdirSync(resolve(dir, "src/sub"), { recursive: true });
+      writeFileSync(resolve(dir, "src/a.txt"), "a\n");
+      writeFileSync(resolve(dir, "src/sub/b.txt"), "b\n");
+      execFileSync("git", ["add", "src/a.txt", "src/sub/b.txt"], { cwd: dir });
+      execFileSync("git", ["commit", "-q", "-m", "Add src files"], { cwd: dir });
+      // Stage modifications to both files under src/
+      writeFileSync(resolve(dir, "src/a.txt"), "a2\n");
+      writeFileSync(resolve(dir, "src/sub/b.txt"), "b2\n");
+      execFileSync("git", ["add", "src/a.txt", "src/sub/b.txt"], { cwd: dir });
+      let staged = await listStagedFiles("src", dir);
+      assert.strictEqual(staged.size, 2, "Only the two staged src files should be listed");
+      assert.ok(staged.has("src/a.txt"), "src/a.txt should be in the set");
+      assert.ok(staged.has("src/sub/b.txt"), "src/sub/b.txt should be in the set");
+      // Stage a file at the repo root; it should not appear under the src target.
+      writeFileSync(resolve(dir, "root.txt"), "root\n");
+      execFileSync("git", ["add", "root.txt"], { cwd: dir });
+      staged = await listStagedFiles("src", dir);
+      assert.strictEqual(staged.size, 2, "Only the two staged src files should still be listed");
+      assert.ok(staged.has("src/a.txt"), "src/a.txt should be in the set");
+      assert.ok(staged.has("src/sub/b.txt"), "src/sub/b.txt should be in the set");
+      assert.ok(!staged.has("root.txt"), "root.txt should be excluded by the src target");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("never throws on a non-repo directory", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "difflux-liststaged-notrepo-"));
+    try {
+      const staged = await listStagedFiles("", dir);
+      assert.ok(staged instanceof Set, "Result should be a Set");
+      assert.strictEqual(staged.size, 0, "Non-repo should yield an empty set");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("returns a staged tracked modification", async () => {
+    const dir = makeRepo();
+    try {
+      writeFileSync(resolve(dir, "README.md"), "# Test\n\nModified\n");
+      execFileSync("git", ["add", "README.md"], { cwd: dir });
+      const staged = await listStagedFiles("", dir);
+      assert.ok(staged.has("README.md"), "README.md should be in the set");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

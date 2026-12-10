@@ -153,6 +153,35 @@ function countChanges(file) {
 }
 
 /**
+ * Extract the raw path from a parsed per-file diff block.
+ * Uses the b/ path for renames; falls back to the raw header text when the
+ * header line does not parse as a git header.
+ * @param {string} file - Raw per-file diff block.
+ * @returns {string} Raw path (or raw header text).
+ */
+function pathFromDiffBlock(file) {
+  const lines = file.split(/\r?\n/);
+  const rawHeader = lines[0].replace(/^diff --git /, "");
+  const headerMatch = rawHeader.match(/^a\/([^ ]+) b\/([^ ]+)/);
+  // eslint-disable-next-line no-magic-numbers
+  return headerMatch ? headerMatch[2] : rawHeader;
+}
+
+/**
+ * Render a collapsed one-line staged-file summary. The marker carries the
+ * trailing space, mirroring formatFile's header marker ("M ", "A ", "D ",
+ * or "" when the file's status is unknown or the file is untracked). Paths
+ * are sanitized before display.
+ * @param {{marker?: string, rawPath: string, additions: number, deletions: number}} options
+ * @returns {string} Rendered collapsed line.
+ */
+function renderStagedLine({ marker = "", rawPath, additions, deletions }) {
+  const safeMarker = sanitizeForTerminal(marker ?? "");
+  const safePath = sanitizeForTerminal(rawPath);
+  return `${ANSI.BOLD}● ${safeMarker}./${safePath}${ANSI.RESET} ${formatLineCounts(additions, deletions)} ${ANSI.DIM}(staged)${ANSI.RESET}`;
+}
+
+/**
  * Parse git diff hunks from raw lines.
  * @param {string[]} lines - Raw diff lines.
  * @returns {Array<{oldStart: number, oldCount: number, newStart: number, newCount: number, lines: string[]}>}
@@ -200,12 +229,9 @@ function parseHunks(lines) {
  */
 function formatFile(file, statusMap, hunkDisplay = "stacked") {
   const lines = file.split(/\r?\n/);
-  const rawHeader = lines[0].replace(/^diff --git /, "");
 
   // Extract display path (use b/ path for renames)
-  const headerMatch = rawHeader.match(/^a\/([^ ]+) b\/([^ ]+)/);
-  // eslint-disable-next-line no-magic-numbers
-  const rawPath = headerMatch ? headerMatch[2] : rawHeader;
+  const rawPath = pathFromDiffBlock(file);
   const displayPath = `./${rawPath}`;
 
   // Status marker for the header (e.g. "M", "A", "D", "R")
@@ -471,13 +497,22 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null, hunkD
 
 /**
  * Format the diff body without the summary line.
+ * When `stagedSet` is provided (a Set of repo-relative staged paths), staged
+ * files render collapsed — a single one-line summary each — grouped at the top
+ * of the output under a plain `Staged:` header, followed by one blank line and
+ * the unstaged files rendered as usual. The collapsed line is
+ * `● <marker> ./<path> (+A, -D) (staged)`; the marker comes from `statusMap`
+ * (empty when the status is unknown or the file is untracked) and the counts
+ * come from countChanges on the raw block. When `stagedSet` is null/empty (or
+ * matches no parsed file), output is identical to the staged-free path.
  * @param {string} diff - Raw git diff output.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
  * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
+ * @param {Set<string>} [stagedSet] - Optional set of repo-relative paths of files currently staged in the index.
  * @returns {string} Formatted body.
  */
-export function formatDiffBody(diff, statusMap = null, untracked = null, hunkDisplay = "stacked") {
+export function formatDiffBody(diff, statusMap = null, untracked = null, hunkDisplay = "stacked", stagedSet = null) {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -488,7 +523,43 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, hunkDis
     return "";
   }
 
-  return renderDiffBody(files, statusMap, hunkDisplay);
+  if (!stagedSet || !stagedSet.size) {
+    return renderDiffBody(files, statusMap, hunkDisplay);
+  }
+
+  // Files from the untracked bundle carry no git status, so their collapsed
+  // line leaves the marker empty regardless of what the statusMap says.
+  const untrackedPaths = new Set((untracked?.files ?? []).map((file) => file.path));
+
+  const stagedBlocks = [];
+  const unstagedBlocks = [];
+  for (const file of files) {
+    const rawPath = pathFromDiffBlock(file);
+    if (stagedSet.has(rawPath)) {
+      stagedBlocks.push({ file, rawPath });
+    } else {
+      unstagedBlocks.push(file);
+    }
+  }
+
+  if (!stagedBlocks.length) {
+    return renderDiffBody(files, statusMap, hunkDisplay);
+  }
+
+  const stagedLines = stagedBlocks.map(({ file, rawPath }) => {
+    const { additions, deletions } = countChanges(file);
+    // Untracked files carry no git status: leave their marker empty.
+    const status = untrackedPaths.has(rawPath) ? undefined : statusMap?.get(rawPath);
+    const marker = status ? `${status} ` : "";
+    return renderStagedLine({ marker, rawPath, additions, deletions });
+  });
+
+  const parts = [`Staged:\n${stagedLines.join("\n")}`];
+  if (unstagedBlocks.length) {
+    parts.push(renderDiffBody(unstagedBlocks, statusMap, hunkDisplay));
+    return parts.join("\n\n");
+  }
+  return parts.join("\n");
 }
 
 /**
@@ -593,44 +664,102 @@ function renderDirectory(directory, prefix, indent = DEFAULT_INDENT) {
 
 /**
  * Format changed files as a directory tree with addition/deletion counts.
+ * When `stagedSet` is provided (a Set of repo-relative staged paths), staged
+ * files render collapsed — a single one-line summary each, without a status
+ * marker — grouped at the top of the output under a plain `Staged:` header,
+ * followed by one blank line and the remaining unstaged tree and untracked
+ * section rendered as usual. When there are no unstaged files left, no stray
+ * `Modified:` header is emitted. When `stagedSet` is null/empty (or matches
+ * no changed file), output is identical to the staged-free path.
  * @param {Array<{path: string, additions: number, deletions: number}>} changedFiles
  * @param {Array<{path: string}>} [untrackedFiles] - Optional list of untracked files.
  * @param {number} [indent=3] - Number of characters inserted after the angle/vertical glyph.
+ * @param {Set<string>} [stagedSet] - Optional set of repo-relative paths of files currently staged in the index.
  * @returns {string} Formatted tree output.
  */
-export function formatTreeOutput(changedFiles, untrackedFiles, indent = DEFAULT_INDENT) {
-  if (!changedFiles.length) {
-    if (untrackedFiles && untrackedFiles.length) {
+export function formatTreeOutput(changedFiles, untrackedFiles, indent = DEFAULT_INDENT, stagedSet = null) {
+  const untracked = untrackedFiles ?? [];
+
+  const stagedFiles = [];
+  let unstagedFiles = changedFiles;
+  if (stagedSet && stagedSet.size) {
+    unstagedFiles = [];
+    for (const file of changedFiles) {
+      if (stagedSet.has(file.path)) {
+        stagedFiles.push(file);
+      } else {
+        unstagedFiles.push(file);
+      }
+    }
+  }
+
+  if (!stagedFiles.length) {
+    // Staged-free path: identical to the pre-staged output.
+    if (!changedFiles.length) {
+      if (untracked.length) {
+        const untrackedRoot = buildTree(
+          untracked.map((f) => ({ ...f, additions: 0, deletions: 0 })),
+        );
+        return [
+          "Untracked:",
+          ".",
+          ...renderUntracked(untrackedRoot, "", indent),
+        ].join("\n");
+      }
+      return "Working tree clean.";
+    }
+
+    const changedRoot = buildTree(changedFiles);
+    let output = [".", ...renderDirectory(changedRoot, "", indent)].join("\n");
+
+    if (untracked.length) {
       const untrackedRoot = buildTree(
-        untrackedFiles.map((f) => ({ ...f, additions: 0, deletions: 0 })),
+        untracked.map((f) => ({ ...f, additions: 0, deletions: 0 })),
       );
-      return [
+      output = [
+        "Modified:",
+        output,
+        "",
         "Untracked:",
         ".",
         ...renderUntracked(untrackedRoot, "", indent),
       ].join("\n");
     }
-    return "Working tree clean.";
+
+    return output;
   }
 
-  const changedRoot = buildTree(changedFiles);
-  let output = [".", ...renderDirectory(changedRoot, "", indent)].join("\n");
+  const sections = [];
 
-  if (untrackedFiles && untrackedFiles.length) {
-    const untrackedRoot = buildTree(
-      untrackedFiles.map((f) => ({ ...f, additions: 0, deletions: 0 })),
-    );
-    output = [
+  sections.push([
+    "Staged:",
+    ...stagedFiles.map((file) => renderStagedLine({
+      rawPath: file.path,
+      additions: file.additions ?? 0,
+      deletions: file.deletions ?? 0,
+    })),
+  ].join("\n"));
+
+  if (unstagedFiles.length) {
+    const changedRoot = buildTree(unstagedFiles);
+    sections.push([
       "Modified:",
-      output,
-      "",
+      [".", ...renderDirectory(changedRoot, "", indent)].join("\n"),
+    ].join("\n"));
+  }
+
+  if (untracked.length) {
+    const untrackedRoot = buildTree(
+      untracked.map((f) => ({ ...f, additions: 0, deletions: 0 })),
+    );
+    sections.push([
       "Untracked:",
       ".",
       ...renderUntracked(untrackedRoot, "", indent),
-    ].join("\n");
+    ].join("\n"));
   }
 
-  return output;
+  return sections.join("\n\n");
 }
 
 /**

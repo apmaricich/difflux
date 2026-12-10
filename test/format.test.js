@@ -1027,3 +1027,179 @@ describe("stacked hunk display", () => {
     assert(out.includes("1 │ 1"), "Inline gutter should show both numbers");
   });
 });
+
+describe("staged files", () => {
+  const twoFileDiff = [
+    "diff --git a/src/a.js b/src/a.js",
+    "index 111..222 100644",
+    "--- a/src/a.js",
+    "+++ b/src/a.js",
+    "@@ -1 +1,3 @@",
+    "-old line",
+    "+line one",
+    "+line two",
+    "+line three",
+    "",
+    "diff --git a/src/b.js b/src/b.js",
+    "index 333..444 100644",
+    "--- a/src/b.js",
+    "+++ b/src/b.js",
+    "@@ -1 +1 @@",
+    "-c",
+    "+d",
+    "",
+  ].join("\n");
+
+  describe("formatDiffBody", () => {
+    test("staged files collapse to a single line under a Staged: header", () => {
+      const out = formatDiffBody(twoFileDiff, null, null, "stacked", new Set(["src/a.js"]));
+      const text = stripAnsi(out);
+
+      // The header is the very first line, plain and literal.
+      assert(text.indexOf("Staged:") === 0, "Staged: header should be the first line");
+
+      // The staged file appears exactly once, as a collapsed single line.
+      const firstLine = text.split("\n")[1];
+      assert(firstLine.includes("●"), "Staged line should contain the bold dot");
+      assert(firstLine.includes("./src/a.js"), "Staged line should include the path");
+      assert(firstLine.includes("(+3, -1)"), "Staged line should show the counts");
+      assert(firstLine.includes("(staged)"), "Staged line should carry the (staged) suffix");
+      assert.strictEqual((text.match(/\.\/src\/a\.js/g) ?? []).length, 1, "Staged file should appear only in the collapsed line");
+
+      // The staged file's hunk content/anchor lines must not render.
+      assert(!text.includes("line one"), "Staged hunk content should not render");
+      assert(!text.includes("line three"), "Staged hunk content should not render");
+      assert(!text.includes("@@ -1 +1,3 @@"), "Staged anchor should not render");
+
+      // The unstaged file still renders its full hunk blocks.
+      assert(text.includes("./src/b.js"), "Unstaged file should still render");
+      assert(text.includes("● ./src/b.js"), "Unstaged file should still render its ● header");
+      assert(text.includes("│"), "Unstaged file should still render hunk gutters");
+
+      // The staged line comes before the unstaged header.
+      const firstDotLine = out.split("\n").find((l) => l.includes("●"));
+      assert(firstDotLine.includes("./src/a.js"), "First ● line should be the collapsed staged line");
+      assert(out.indexOf("./src/a.js") < out.indexOf("./src/b.js"), "Staged line should come before the unstaged header");
+    });
+
+    test("empty stagedSet renders byte-identical to no stagedSet", () => {
+      assert.strictEqual(
+        formatDiffBody(twoFileDiff, null, null, "stacked", new Set()),
+        formatDiffBody(twoFileDiff, null, null, "stacked"),
+      );
+      assert.strictEqual(
+        formatDiffBody(twoFileDiff, null, null, "stacked", null),
+        formatDiffBody(twoFileDiff, null, null, "stacked"),
+      );
+    });
+
+    test("staged line renders the status marker from statusMap", () => {
+      const out = formatDiffBody(
+        twoFileDiff,
+        new Map([["src/a.js", "M"]]),
+        null,
+        "stacked",
+        new Set(["src/a.js"]),
+      );
+      const text = stripAnsi(out);
+      const stagedLine = text.split("\n").find((l) => l.includes("./src/a.js"));
+      assert(stagedLine, "Staged line should render");
+      assert(stagedLine.includes("● M ./src/a.js"), "Staged line should render the M marker");
+    });
+
+    test("untracked file in stagedSet collapses like a tracked file", () => {
+      const untracked = {
+        files: [{ path: "new.txt", additions: 2, kind: "text" }],
+        blocks: [
+          "diff --git a/new.txt b/new.txt",
+          "--- /dev/null",
+          "+++ b/new.txt",
+          "@@ -0,0 +1,2 @@",
+          "+line one",
+          "+line two",
+        ].join("\n"),
+      };
+      const out = formatDiffBody("", new Map([["new.txt", "A"]]), untracked, "stacked", new Set(["new.txt"]));
+      const text = stripAnsi(out);
+
+      assert(text.indexOf("Staged:") === 0, "Staged: header should be the first line");
+      const stagedLine = text.split("\n").find((l) => l.includes("./new.txt"));
+      assert(stagedLine, "Collapsed staged line should render for the untracked file");
+      assert(stagedLine.includes("●"), "Staged line should contain the bold dot");
+      assert(stagedLine.includes("(+2, -0)"), "Collapsed line should show the counts");
+      assert(stagedLine.includes("(staged)"), "Collapsed line should carry the (staged) suffix");
+      assert(!text.includes("line one"), "Staged hunk content should not render");
+      assert(!text.includes("line two"), "Staged hunk content should not render");
+    });
+  });
+
+  describe("formatTreeOutput", () => {
+    const changedFiles = [
+      { path: "src/a.js", additions: 3, deletions: 1 },
+      { path: "src/b.js", additions: 2, deletions: 0 },
+    ];
+
+    test("staged files collapse and are removed from the Modified tree", () => {
+      const out = formatTreeOutput(changedFiles, undefined, 3, new Set(["src/a.js"]));
+      const text = stripAnsi(out);
+
+      assert(text.indexOf("Staged:") !== -1, "Staged: header should render");
+      assert(text.indexOf("Staged:") < text.indexOf("Modified:"), "Staged: should appear before Modified:");
+
+      const stagedLine = text.split("\n").find((l) => l.includes("./src/a.js"));
+      assert(stagedLine, "Staged line should render under Staged:");
+      assert(stagedLine.includes("●"), "Staged line should contain the bold dot");
+      assert(stagedLine.includes("(+3, -1)"), "Staged line should show the counts");
+      assert(stagedLine.includes("(staged)"), "Staged line should carry the (staged) suffix");
+      assert(stagedLine.indexOf("./src/a.js") !== -1, "Staged line should carry the path");
+
+      // The staged file must not appear inside the Modified tree section.
+      const modifiedSection = text.split("Modified:")[1];
+      assert(modifiedSection, "Modified: section should render");
+      assert(!modifiedSection.includes("a.js"), "Staged file should not appear in the Modified section");
+      assert(modifiedSection.includes("b.js"), "Unstaged file should still show in the Modified tree");
+      assert(modifiedSection.includes("(+2, -0)"), "Unstaged file should keep its counts");
+    });
+
+    test("no Staged header when stagedSet is empty or null (bit-identical)", () => {
+      assert.strictEqual(
+        formatTreeOutput(changedFiles, undefined, 3, new Set()),
+        formatTreeOutput(changedFiles, undefined, 3),
+      );
+      assert.strictEqual(
+        formatTreeOutput(changedFiles, undefined, 3, null),
+        formatTreeOutput(changedFiles, undefined, 3),
+      );
+    });
+
+    test("staged file with deletions shows deletion counts", () => {
+      const out = formatTreeOutput(
+        [{ path: "src/a.js", additions: 0, deletions: 4 }],
+        undefined,
+        3,
+        new Set(["src/a.js"]),
+      );
+      const text = stripAnsi(out);
+      const stagedLine = text.split("\n").find((l) => l.includes("./src/a.js"));
+      assert(stagedLine, "Staged line should render");
+      assert(stagedLine.includes("(+0, -4)"), "Staged line should show deletion counts");
+      assert(stagedLine.includes("(staged)"), "Staged line should carry the (staged) suffix");
+      // No unstaged files remain: output ends after the Staged section.
+      assert(!text.includes("Modified:"), "No Modified: header when the unstaged subset is empty");
+    });
+
+    test("untracked section still renders when a staged file exists", () => {
+      const out = formatTreeOutput(
+        [{ path: "src/a.js", additions: 1, deletions: 0 }],
+        [{ path: "new.txt" }],
+        3,
+        new Set(["src/a.js"]),
+      );
+      const text = stripAnsi(out);
+      assert(text.includes("Staged:"), "Staged: should render");
+      assert(text.includes("Untracked:"), "Untracked: should render");
+      assert(text.includes("new.txt (New)"), "Untracked file should still render");
+      assert(!text.includes("Modified:"), "No Modified: header when the unstaged subset is empty");
+    });
+  });
+});

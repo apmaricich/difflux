@@ -173,6 +173,8 @@ difflux tree --watch --interval=250
 
 Watch mode displays a persistent top status bar showing the current folder name followed by the most recent commit message, and a bottom status bar showing the git branch, the `line N/M` cursor position, and the horizontal pan indicator (e.g. `H 0/12`), with `Watching... (q to quit)` right-aligned. The top status bar remains visible while scrolling.
 
+When word wrap is enabled (`wordWrap: true` in the config file, or the `--word-wrap` flag), long lines are wrapped to the terminal width instead of being panned horizontally: the view wraps each line across as many rows as it needs (each row never exceeds the terminal width, with the ANSI SGR state re-asserted on continuation rows), the `H x/y` indicator is dropped, and the pan keys become inert.
+
 Terminal controls:
 
 - `j` / `↓` — move the highlighted cursor line down one line
@@ -181,8 +183,8 @@ Terminal controls:
 - `g` / `G` — jump the highlighted cursor line to the first / last non-blank line
 - `Shift+J` / `Shift+K` — jump the highlighted cursor line to the next / previous file header (diff view); the jumped-to header is pinned to the top of the visible window so the file can be reviewed below it (with `typewriterCursor` enabled, the header is re-centered in the window instead)
 - `/` — search the content lines (regex): the prompt appears in the bottom status bar as you type, matches highlight in orange (including on the cursor line), `Enter` confirms, `n` / `p` move the cursor to the next / previous match (wrapping around the ends; when the matched term is off the screen the view pans horizontally so the full term is visible, preferably centered, keeping H=0 when the term fits there), `Esc` clears the search
-- `h` / `←` and `l` / `→` — pan left / right
-- `Shift+H` / `Shift+L` — jump to the far left / right of the content
+- `h` / `←` and `l` / `→` — pan left / right (inert in word wrap mode)
+- `Shift+H` / `Shift+L` — jump to the far left / right of the content (inert in word wrap mode)
 - `a` — stage the file under the cursor (diff view: the file whose header is at-or-above the cursor; tree view: the file line under the cursor)
 - `A` — stage all changes (`git add --all`)
 - `c` — open the commit dialog
@@ -258,7 +260,7 @@ Unpaired deletions render as `<old> │ —` with the whole line rendered in red
 
 ### Configuration File
 
-Difflux reads defaults from `~/.config/difflux/config.json`. Five settings are supported: `context`, `hScrollStep`, `treeIndent`, `hunkDisplay`, and `typewriterCursor`:
+Difflux reads defaults from `~/.config/difflux/config.json`. Six settings are supported: `context`, `hScrollStep`, `treeIndent`, `hunkDisplay`, `typewriterCursor`, and `wordWrap`:
 
 ```json
 {
@@ -266,7 +268,8 @@ Difflux reads defaults from `~/.config/difflux/config.json`. Five settings are s
   "hScrollStep": 2,
   "treeIndent": 1,
   "hunkDisplay": "stacked",
-  "typewriterCursor": true
+  "typewriterCursor": true,
+  "wordWrap": true
 }
 ```
 
@@ -275,8 +278,9 @@ Difflux reads defaults from `~/.config/difflux/config.json`. Five settings are s
 - `treeIndent` — characters inserted after the angle/vertical glyph in the tree view connector and prefix; `0` = single-character `├`/`└` connector, `3` = current default (range `0`–`10`). No CLI flag overrides it.
 - `hunkDisplay` — how paired deletions and additions render. `"stacked"` (default) renders one line per deletion (red, gutter `<old> │ —`) followed by one line per addition (green, gutter `— │ <new>`), full-line coloring, no word-level diff; `"inline"` renders one line per pair with a word-level diff. No CLI flag overrides it.
 - `typewriterCursor` — boolean, default `false`, watch-mode only. When `true`, the cursor stays anchored to the middle of the visible window and the view scrolls to follow it (instead of edge-only scrolling); `Shift+J`/`Shift+K` still jump to a file header, but the view re-centers the header rather than pinning it to the top of the window. No CLI flag overrides it.
+- `wordWrap` — boolean, default `false`. When `true`, watch mode wraps long lines to the terminal width instead of requiring horizontal panning (the `h`/`l`/`Shift+H`/`Shift+L` pan keys and the `H x/y` indicator become inert); one-shot output wraps too, but only when stdout is a TTY — piped one-shot output stays raw. The `--word-wrap` CLI flag forces `wordWrap` on; there is no `--no-word-wrap` — drop the flag and the config value applies.
 
-The CLI `--context` flag overrides the config file's context value; `hScrollStep`, `treeIndent`, `hunkDisplay`, and `typewriterCursor` have no CLI flag. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
+The CLI `--context` flag overrides the config file's context value; `hScrollStep`, `treeIndent`, `hunkDisplay`, and `typewriterCursor` have no CLI flag. `--word-wrap` forces `wordWrap` on regardless of the config file value — there is no `--no-word-wrap`, so to turn wrap mode off, drop the flag and set the config value to `false`. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
 
 ### Display Help
 

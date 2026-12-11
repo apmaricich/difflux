@@ -11,6 +11,8 @@ import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrac
 import { readIgnorePatterns, createIgnoreFunction } from "./src/ignore.js";
 import { formatDiffOutput, formatTreeOutput, formatHelp } from "./src/format.js";
 import { runWatch } from "./src/watch.js";
+import { renderWrappedOutput } from "./src/wordwrap.js";
+import { getTerminalDimensions } from "./src/terminal.js";
 
 async function main() {
   try {
@@ -26,6 +28,7 @@ async function main() {
       treeIndent,
       hunkDisplay,
       typewriterCursor,
+      wordWrap,
     } = parseArgs(process.argv);
 
     if (isHelpRequested) {
@@ -34,7 +37,7 @@ async function main() {
     }
 
     if (isWatchMode) {
-      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, hunkDisplay, typewriterCursor);
+      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, hunkDisplay, typewriterCursor, wordWrap);
       return;
     }
 
@@ -44,7 +47,13 @@ async function main() {
         listUntrackedFiles(relativeTarget, currentDir),
       ]);
       const changedFiles = parseNumstatOutput(output);
-      process.stdout.write(`${formatTreeOutput(changedFiles, untracked, treeIndent)}\n`);
+      const treeOutput = formatTreeOutput(changedFiles, untracked, treeIndent);
+      // One-shot output wraps to the terminal width only when stdout is a TTY;
+      // piped output stays raw.
+      const wrappedTree = wordWrap && process.stdout.isTTY
+        ? renderWrappedOutput(treeOutput, getTerminalDimensions().cols)
+        : treeOutput;
+      process.stdout.write(`${wrappedTree}\n`);
       return;
     }
 
@@ -55,7 +64,13 @@ async function main() {
     const ignoreFn = createIgnoreFunction(currentDir, readIgnorePatterns(currentDir));
     const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
     for (const f of untracked.files) statusMap.set(f.path, "A");
-    process.stdout.write(formatDiffOutput(diff, statusMap, untracked, hunkDisplay));
+    const diffOutput = formatDiffOutput(diff, statusMap, untracked, hunkDisplay);
+    // One-shot output wraps to the terminal width only when stdout is a TTY;
+    // piped output stays raw.
+    const wrappedDiff = wordWrap && process.stdout.isTTY
+      ? renderWrappedOutput(diffOutput, getTerminalDimensions().cols)
+      : diffOutput;
+    process.stdout.write(wrappedDiff);
   } catch (err) {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);

@@ -91,6 +91,7 @@ export function parseArgs(argv) {
   const configPath = flags.get("config") ?? null;
   const isHelpRequested = booleanFlags.has("help");
   const isWatchMode = booleanFlags.has("watch");
+  const isWordWrapRequested = booleanFlags.has("word-wrap");
 
   // --interval= requires a finite positive integer in [MIN_INTERVAL_MS, MAX_INTERVAL_MS].
   const intervalRaw = flags.get("interval");
@@ -114,6 +115,10 @@ export function parseArgs(argv) {
   const treeIndent = config.treeIndent;
   const hunkDisplay = config.hunkDisplay;
   const typewriterCursor = config.typewriterCursor;
+
+  // --word-wrap forces the config file's wordWrap to true; otherwise the
+  // config file's value (default false) is used.
+  const wordWrap = isWordWrapRequested || config.wordWrap;
 
   // --context= overrides the config file's context value.
   const contextRaw = flags.get("context");
@@ -165,5 +170,6 @@ export function parseArgs(argv) {
     treeIndent,
     hunkDisplay,
     typewriterCursor,
+    wordWrap,
   };
 }

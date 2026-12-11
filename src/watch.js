@@ -15,6 +15,7 @@ import { renderWatchFrame, renderCommitDialog, setupRawInput, getTerminalDimensi
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, nextMatchLine, prevMatchLine, searchScrollOffset } from "./search.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
+import { buildRowModel, cursorRowFor } from "./wordwrap.js";
 
 /**
  * Move the cursor by delta lines, clamped to [0, lineCount - 1].
@@ -143,12 +144,19 @@ export function prevFileHeaderIndex(headerOffsets, cursor) {
  * Pin a Shift+J/Shift+K jump target to the top of the visible window.
  * Mutates `state` in place (same pattern as normalizeScrollState): sets
  * the cursor to `destination`, sets followBottom when the destination is
- * the last non-blank line, and sets scrollOffset to `destination` so the
- * jumped-to header is the first visible line — the file can then be
- * reviewed below it, not stranded at the bottom edge of the window.
+ * the last non-blank line, and sets scrollOffset so the jumped-to header is
+ * the first visible line — the file can then be reviewed below it, not
+ * stranded at the bottom edge of the window.
  * normalizeScrollState keeps an in-window offset unchanged via
  * ensureCursorVisible and clamps the offset to [0, maxOffset] afterwards,
  * so the pin survives the render-time re-normalization. Never throws.
+ *
+ * In wrap mode (`rows` is given) scrollOffset is row-based: it is set to the
+ * first physical row of the destination's logical line — not the logical
+ * index — so the wrapped content stays aligned under the header. When no
+ * row owns the destination (or rows is malformed) the fallback offset is 0.
+ * Without `rows` (the non-wrap default) the behavior is unchanged: the
+ * offset is set to `destination` itself.
  *
  * Note: when the typewriter cursor is enabled (see runWatch's typewriterCursor
  * parameter), the render-time re-normalization re-centers the cursor in the
@@ -159,11 +167,41 @@ export function prevFileHeaderIndex(headerOffsets, cursor) {
  * @param {{cursor: number, followBottom?: boolean, scrollOffset: number}} state - Mutable scroll state to update in place.
  * @param {number} destination - Target line index (the file header line).
  * @param {number} lastNonBlank - Index of the last non-blank line.
+ * @param {Array<{lineIndex: number}>} [rows] - Row model for the content (wrap mode). When provided, scrollOffset is set to the first row of `destination`; otherwise it is set to `destination`.
  */
-export function pinHeaderToTop(state, destination, lastNonBlank) {
+export function pinHeaderToTop(state, destination, lastNonBlank, rows) {
   state.cursor = destination;
   state.followBottom = destination === lastNonBlank;
+  if (rows !== undefined) {
+    const row = cursorRowFor(rows, destination);
+    state.scrollOffset = row === -1 ? 0 : row;
+    return;
+  }
   state.scrollOffset = destination;
+}
+
+/**
+ * Logical line index owning a row in the wrapped row model. The `rows`
+ * array is clamped to the row index range [0, rows.length - 1] and the
+ * owning row's lineIndex is returned (0 when the row is unusable or the
+ * lineIndex is missing/invalid). Defensive: non-array rows, or an empty
+ * rows array, settle at 0. Never throws.
+ * @param {Array<{lineIndex: number}>} rows - Rows from buildRowModel.
+ * @param {number} rowIndex - Row index (clamped into range).
+ * @returns {number} Logical line index owning the row.
+ */
+export function logicalLineForRow(rows, rowIndex) {
+  try {
+    if (!Array.isArray(rows) || rows.length === 0) return 0;
+    const index = Number(rowIndex);
+    if (!Number.isFinite(index)) return 0;
+    const clamped = Math.min(Math.max(0, Math.floor(index)), rows.length - 1);
+    const row = rows[clamped];
+    const lineIndex = row && typeof row === "object" ? row.lineIndex : 0;
+    return Number.isInteger(lineIndex) && lineIndex >= 0 ? lineIndex : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /** Default tree indent width (characters per connector/prefix). */
@@ -466,18 +504,16 @@ export function resolveEditorTarget(lines, cursor, { isTree = false, indent = DE
  *
  * Horizontal pan (if present) is clamped to the widest line in the visible
  * window and stored as maxHOffset.
- * @param {{scrollOffset: number, maxScrollOffset: number, cursor: number, followBottom: boolean, lineCount: number, hScrollOffset?: number, maxHOffset?: number}} state - Mutable scroll state to update in place.
+ * @param {{scrollOffset: number, maxScrollOffset: number, cursor: number, followBottom: boolean, lineCount: number, cursorRow?: number, rowCount?: number, hScrollOffset?: number, maxHOffset?: number}} state - Mutable scroll state to update in place. Row-based scrolling (wrap mode) additionally stores state.rowCount and state.cursorRow.
  * @param {string} content - Content to size the scroll range against.
  * @param {{rows: number, cols: number}} [dims] - Terminal dimensions (defaults to current terminal).
- * @param {{typewriterCursor?: boolean}} [options] - Optional flags; typewriterCursor re-centers the cursor in the visible window instead of edge-only scrolling (default: false).
+ * @param {{typewriterCursor?: boolean, wrap?: boolean}} [options] - Optional flags; typewriterCursor re-centers the cursor in the visible window instead of edge-only scrolling (default: false), and wrap switches to the row-based model (physical rows instead of logical lines, scroll offset and pan in row/column units).
  */
 export function normalizeScrollState(state, content, dims = getTerminalDimensions(), options = {}) {
-  const { typewriterCursor = false } = options;
+  const { typewriterCursor = false, wrap = false } = options;
   const lines = content.split("\n");
   const lineCount = lines.length;
   const visibleRows = dims.rows - STATUS_BAR_ROWS;
-  const maxOffset = Math.max(0, lineCount - visibleRows);
-  state.lineCount = lineCount;
 
   if (state.followBottom === true) {
     state.cursor = lineCount - 1;
@@ -489,6 +525,36 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
   // strands it on a blank line. The followBottom pin above lands on the last
   // line, and this snap pulls it back onto the last non-blank line.
   state.cursor = findNonBlankIndex(lines, state.cursor, 1);
+
+  if (wrap) {
+    // Wrap-aware model: the scroll offset is row-based and the cursor stays a
+    // logical line index (state.rowCount and state.cursorRow carry the row
+    // model for the cursor keys and the renderer).
+    const rows = buildRowModel(lines, dims.cols);
+    state.lineCount = lineCount;
+    state.rowCount = rows.length;
+    const cursorRow = cursorRowFor(rows, state.cursor);
+    state.cursorRow = cursorRow === -1 ? 0 : cursorRow;
+
+    const maxRowOffset = Math.max(0, rows.length - visibleRows);
+    state.maxScrollOffset = maxRowOffset;
+
+    if (typewriterCursor) {
+      const middleRow = Math.max(0, Math.floor(visibleRows / 2)); // eslint-disable-line no-magic-numbers
+      state.scrollOffset = Math.min(Math.max(0, state.cursorRow - middleRow), maxRowOffset);
+    } else {
+      state.scrollOffset = ensureCursorVisible(state.cursorRow, state.scrollOffset ?? 0, visibleRows);
+      state.scrollOffset = Math.min(Math.max(0, state.scrollOffset), maxRowOffset);
+    }
+
+    // Horizontal pan is meaningless in wrap mode — the pan keys are inert.
+    state.maxHOffset = 0;
+    state.hScrollOffset = 0;
+    return;
+  }
+
+  const maxOffset = Math.max(0, lineCount - visibleRows);
+  state.lineCount = lineCount;
 
   if (typewriterCursor) {
     const middleRow = Math.max(0, Math.floor(visibleRows / 2)); // eslint-disable-line no-magic-numbers
@@ -587,8 +653,9 @@ export function applyDialogKey(dialogState, key) {
  * @param {number} [treeIndent] - Number of characters inserted after the angle/vertical glyph in the tree connector/prefix
  * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
  * @param {boolean} [typewriterCursor=false] - When true, the cursor is anchored to the middle of the visible window and the view scrolls to follow it (scroll offset = cursor - middleRow, clamped); when false (default), the cursor only scrolls the view when it reaches the top/bottom edge.
+ * @param {boolean} [wordWrap=false] - When true, watch mode renders lines wrapped to the terminal width instead of the pan-based view: the horizontal H x/y indicator is dropped, the pan keys (h/l/Shift+H/Shift+L and the left/right arrows) are inert, search spans are clipped to wrapped rows, and the scroll offset is row-based. The cursor stays a logical line index. When false (default), the view is unchanged.
  */
-export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, hunkDisplay = "stacked", typewriterCursor = false) {
+export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, hunkDisplay = "stacked", typewriterCursor = false, wordWrap = false) {
   const folderName = path.basename(currentDir) || ".";
   const customPatterns = readIgnorePatterns(currentDir);
   const ignoreFn = createIgnoreFunction(currentDir, customPatterns);
@@ -651,7 +718,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
   // Thin wrapper preserving the local name/shape used below.
   function normalizeScroll(content) {
-    normalizeScrollState(scrollState, content, getTerminalDimensions(), { typewriterCursor });
+    normalizeScrollState(scrollState, content, getTerminalDimensions(), { typewriterCursor, wrap: wordWrap });
   }
 
   // Draw the commit dialog on top of the watch frame, if it is open.
@@ -676,7 +743,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return;
     }
     normalizeScroll(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent));
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent), { wrap: wordWrap });
     renderDialog();
   }
 
@@ -815,7 +882,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           // the after-editor refresh picks up the change.
           if (editorRunning) return;
           normalizeScroll(content);
-          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content));
+          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content), { wrap: wordWrap });
           renderDialog();
           prevContent = content;
           prevSummary = summary;
@@ -929,13 +996,17 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           scrollState.followBottom = scrollState.cursor === findNonBlankIndex(lines, lines.length - 1, -1);
           // Pan horizontally so the full matched term on the destination line
           // is visible (preferably centered); keep H=0 when the term fits there.
-          const targetMatch = active.matches.find((m) => m.lineIndex === scrollState.cursor);
-          const targetSpan = targetMatch && Array.isArray(targetMatch.spans) ? targetMatch.spans[0] : null;
-          if (targetSpan) {
-            const dims = getTerminalDimensions();
-            const line = lines[scrollState.cursor] ?? "";
-            const maxOffset = Math.max(0, lineVisibleWidth(line) - dims.cols);
-            scrollState.hScrollOffset = searchScrollOffset(targetSpan, dims.cols, maxOffset);
+          // In wrap mode the wrapped match is visible without panning, so the
+          // horizontal-pan block is skipped entirely.
+          if (!wordWrap) {
+            const targetMatch = active.matches.find((m) => m.lineIndex === scrollState.cursor);
+            const targetSpan = targetMatch && Array.isArray(targetMatch.spans) ? targetMatch.spans[0] : null;
+            if (targetSpan) {
+              const dims = getTerminalDimensions();
+              const line = lines[scrollState.cursor] ?? "";
+              const maxOffset = Math.max(0, lineVisibleWidth(line) - dims.cols);
+              scrollState.hScrollOffset = searchScrollOffset(targetSpan, dims.cols, maxOffset);
+            }
           }
         }
         render();
@@ -1017,20 +1088,49 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (key === "\x1b[5~") {
       const dims = getTerminalDimensions();
       const pageRows = dims.rows - STATUS_BAR_ROWS;
-      const dest = moveCursor(scrollState.cursor, -pageRows, scrollState.lineCount);
-      scrollState.cursor = findNonBlankIndex(lines, dest, -1);
-      scrollState.followBottom = scrollState.cursor === lastNonBlank;
-      render();
+      if (wordWrap) {
+        // Row-based page: a page is `pageRows` physical rows, and the cursor
+        // lands on the logical line owning the destination row.
+        const rows = buildRowModel(lines, dims.cols);
+        if (rows.length > 0) {
+          const cursorRow = cursorRowFor(rows, scrollState.cursor);
+          const baseRow = cursorRow === -1 ? 0 : cursorRow;
+          const destRow = Math.min(Math.max(0, baseRow - pageRows), rows.length - 1);
+          const dest = logicalLineForRow(rows, destRow);
+          scrollState.cursor = findNonBlankIndex(lines, dest, -1);
+          scrollState.followBottom = scrollState.cursor === lastNonBlank;
+          render();
+        }
+      } else {
+        const dest = moveCursor(scrollState.cursor, -pageRows, scrollState.lineCount);
+        scrollState.cursor = findNonBlankIndex(lines, dest, -1);
+        scrollState.followBottom = scrollState.cursor === lastNonBlank;
+        render();
+      }
     }
 
     // Page Down: move the cursor one full page down, skipping blank lines
     if (key === "\x1b[6~") {
       const dims = getTerminalDimensions();
       const pageRows = dims.rows - STATUS_BAR_ROWS;
-      const dest = moveCursor(scrollState.cursor, pageRows, scrollState.lineCount);
-      scrollState.cursor = findNonBlankIndex(lines, dest, 1);
-      scrollState.followBottom = scrollState.cursor === lastNonBlank;
-      render();
+      if (wordWrap) {
+        // Row-based page (see Page Up).
+        const rows = buildRowModel(lines, dims.cols);
+        if (rows.length > 0) {
+          const cursorRow = cursorRowFor(rows, scrollState.cursor);
+          const baseRow = cursorRow === -1 ? 0 : cursorRow;
+          const destRow = Math.min(Math.max(0, baseRow + pageRows), rows.length - 1);
+          const dest = logicalLineForRow(rows, destRow);
+          scrollState.cursor = findNonBlankIndex(lines, dest, 1);
+          scrollState.followBottom = scrollState.cursor === lastNonBlank;
+          render();
+        }
+      } else {
+        const dest = moveCursor(scrollState.cursor, pageRows, scrollState.lineCount);
+        scrollState.cursor = findNonBlankIndex(lines, dest, 1);
+        scrollState.followBottom = scrollState.cursor === lastNonBlank;
+        render();
+      }
     }
 
     // Up arrow / k: move the cursor one line up, skipping blank lines
@@ -1054,7 +1154,12 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       const headers = findFileHeaderOffsets(lines);
       const next = nextFileHeaderIndex(headers, scrollState.cursor);
       if (next !== undefined) {
-        pinHeaderToTop(scrollState, next, lastNonBlank);
+        if (wordWrap) {
+          const rows = buildRowModel(lines, getTerminalDimensions().cols);
+          pinHeaderToTop(scrollState, next, lastNonBlank, rows);
+        } else {
+          pinHeaderToTop(scrollState, next, lastNonBlank);
+        }
         render();
       }
     }
@@ -1064,7 +1169,12 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       const headers = findFileHeaderOffsets(lines);
       const prev = prevFileHeaderIndex(headers, scrollState.cursor);
       const dest = prev ?? 0;
-      pinHeaderToTop(scrollState, dest, lastNonBlank);
+      if (wordWrap) {
+        const rows = buildRowModel(lines, getTerminalDimensions().cols);
+        pinHeaderToTop(scrollState, dest, lastNonBlank, rows);
+      } else {
+        pinHeaderToTop(scrollState, dest, lastNonBlank);
+      }
       render();
     }
 
@@ -1083,13 +1193,14 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     }
 
     // Left arrow / h: show earlier columns (pan toward the far left)
-    if (key === "\x1b[D" || key === "h") {
+    // In wrap mode the pan is inert — the rows are already wrapped to the width.
+    if (!wordWrap && (key === "\x1b[D" || key === "h")) {
       scrollState.hScrollOffset = Math.max(0, scrollState.hScrollOffset - hScrollStep);
       render();
     }
 
     // Right arrow / l: show later columns (pan toward the far right)
-    if (key === "\x1b[C" || key === "l") {
+    if (!wordWrap && (key === "\x1b[C" || key === "l")) {
       scrollState.hScrollOffset = Math.min(
         scrollState.hScrollOffset + hScrollStep,
         scrollState.maxHOffset,
@@ -1098,13 +1209,13 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     }
 
     // Shift+H: jump to the far left of the content (horizontal offset 0)
-    if (key === "H" || key === "\x1b[72;2u") {
+    if (!wordWrap && (key === "H" || key === "\x1b[72;2u")) {
       scrollState.hScrollOffset = 0;
       render();
     }
 
     // Shift+L: jump to the far right of the content (max horizontal offset)
-    if (key === "L" || key === "\x1b[76;2u") {
+    if (!wordWrap && (key === "L" || key === "\x1b[76;2u")) {
       scrollState.hScrollOffset = scrollState.maxHOffset;
       render();
     }

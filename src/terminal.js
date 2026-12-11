@@ -5,6 +5,7 @@
 
 import { ANSI, TERMINAL, STATUS_BAR_ROWS } from "./constants.js";
 import { sanitizeForTerminal } from "./format.js";
+import { buildRowModel, clipSpansToRow, cursorRowFor } from "./wordwrap.js";
 
 /**
  * Get terminal dimensions, falling back to environment variables and defaults.
@@ -494,8 +495,10 @@ export function renderCommitDialog({ message = "", error = null, committing = fa
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
  * @param {object|null} [search] - Optional search state. When provided, visible lines with spans from `search.matches` are highlighted via applyMatchSpans, including on the cursor line (the cursor line keeps its full-width reverse video, with the orange span sitting on top of it). The bottom status bar's left segment renders the `/query` prompt, the pre-computed counter and the line position — shown whenever a search is active (open or closed), with the bold block cursor added only while the prompt is open and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex — instead of the branch/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here.
+ * @param {{wrap?: boolean}} [options] - Optional flags; `wrap` renders the content as wrapped rows instead of the pan-based view (default: false). Wrap mode keeps the cursor as a logical line index (highlighting every row that belongs to it), scrolls by physical rows (state.scrollOffset is row-based), clips search spans to each row's visible range, drops the H x/y pan indicator, and forces the horizontal pan to zero.
  */
-export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null) {
+export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
+  const wrap = Boolean(options && options.wrap);
   const dims = getTerminalDimensions();
   const lines = content.split("\n");
   const totalLines = lines.length;
@@ -506,18 +509,45 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   // Reserve 1 row for top status bar, 1 row for bottom status bar
   const visibleRows = dims.rows - STATUS_BAR_ROWS;
 
-  // Clamp vertical scroll offset to valid range
-  const maxOffset = Math.max(0, totalLines - visibleRows);
-  const startLine = Math.min(Math.max(0, state.scrollOffset), maxOffset);
+  let rows = null; // wrap mode only: row model for the full content
+  let visibleLines; // non-wrap: visible logical lines; wrap: visible rows
+  let startLine = 0; // non-wrap only: first visible logical line
+  let maxHOffset;
+  let hScrollOffset;
 
-  // Build visible frame
-  const visibleLines = lines.slice(startLine, startLine + visibleRows);
+  if (wrap) {
+    // Wrap-aware path: build the physical row model, then scroll by rows.
+    // Search spans are keyed on absolute logical line indices and clipped to
+    // each row's visible range; the horizontal pan is forced to zero.
+    rows = buildRowModel(lines, dims.cols);
+    const maxRowOffset = Math.max(0, rows.length - visibleRows);
+    const rowOffset = Math.min(Math.max(0, state.scrollOffset ?? 0), maxRowOffset);
+    state.scrollOffset = rowOffset; // row-based scroll offset
+    state.maxHOffset = 0;
+    state.hScrollOffset = 0;
+    visibleLines = rows.slice(rowOffset, rowOffset + visibleRows);
+    maxHOffset = 0;
+    hScrollOffset = 0;
+  } else {
+    // Clamp vertical scroll offset to valid range
+    const maxOffset = Math.max(0, totalLines - visibleRows);
+    startLine = Math.min(Math.max(0, state.scrollOffset), maxOffset);
 
-  // Clamp horizontal scroll offset to the widest line in the visible window
-  const maxHOffset = maxHorizontalOffset(visibleLines, dims.cols);
-  const hScrollOffset = Math.min(Math.max(0, state.hScrollOffset ?? 0), maxHOffset);
-  state.hScrollOffset = hScrollOffset;
-  state.maxHOffset = maxHOffset;
+    // Build visible frame
+    visibleLines = lines.slice(startLine, startLine + visibleRows);
+
+    // Clamp horizontal scroll offset to the widest line in the visible window
+    maxHOffset = maxHorizontalOffset(visibleLines, dims.cols);
+    hScrollOffset = Math.min(Math.max(0, state.hScrollOffset ?? 0), maxHOffset);
+    state.hScrollOffset = hScrollOffset;
+    state.maxHOffset = maxHOffset;
+  }
+
+  // Defensive highlight anchor: the first row of the cursor's logical line
+  // (rows are built by buildRowModel, so this only fails when there is no
+  // highlighted line to anchor to — treat it as no-highlight).
+  const cursorRow = wrap && cursor !== null ? cursorRowFor(rows, cursor) : -1;
+  const noHighlight = wrap ? cursorRow === -1 : false;
 
   // Top status bar (full width, with optional diff summary)
   const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
@@ -631,20 +661,39 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   // Move cursor to content area (row 2)
   process.stdout.write("\x1b[2;1H");
   const renderedLines = [];
-  for (let i = 0; i < visibleLines.length; i++) {
-    const absoluteIndex = startLine + i;
-    // The cursor line keeps the full-width reverse video, but like every
-    // other visible line it also gets its match spans wrapped (the orange
-    // span sits on top of the reverse video).
-    if (cursor !== null && absoluteIndex === cursor) {
+  if (wrap) {
+    // Wrap-aware path: each row is already <= cols wide, so no truncation is
+    // needed — only the search spans are clipped to the row's visible range
+    // before the cursor row gets its full-width reverse video.
+    for (const row of visibleLines) {
+      const logicalIndex = row && typeof row === "object" ? row.lineIndex : -1;
+      const spans = logicalIndex >= 0 ? spansByLine.get(logicalIndex) : undefined;
+      const clipped = clipSpansToRow(spans, row ? row.start : 0, row ? row.width : 0);
+      const line = clipped.length > 0 && row && typeof row.text === "string"
+        ? applyMatchSpans(row.text, clipped)
+        : (row && typeof row.text === "string" ? row.text : "");
+      if (cursor !== null && !noHighlight && logicalIndex === cursor) {
+        renderedLines.push(highlightLine(line, dims.cols, 0));
+        continue;
+      }
+      renderedLines.push(line);
+    }
+  } else {
+    for (let i = 0; i < visibleLines.length; i++) {
+      const absoluteIndex = startLine + i;
+      // The cursor line keeps the full-width reverse video, but like every
+      // other visible line it also gets its match spans wrapped (the orange
+      // span sits on top of the reverse video).
+      if (cursor !== null && absoluteIndex === cursor) {
+        const spans = spansByLine.get(absoluteIndex);
+        const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
+        renderedLines.push(highlightLine(line, dims.cols, hScrollOffset));
+        continue;
+      }
       const spans = spansByLine.get(absoluteIndex);
       const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
-      renderedLines.push(highlightLine(line, dims.cols, hScrollOffset));
-      continue;
+      renderedLines.push(truncateLineToWidth(line, dims.cols, hScrollOffset));
     }
-    const spans = spansByLine.get(absoluteIndex);
-    const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
-    renderedLines.push(truncateLineToWidth(line, dims.cols, hScrollOffset));
   }
   process.stdout.write(renderedLines.join("\n"));
 

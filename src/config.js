@@ -18,6 +18,7 @@ const DEFAULT_CONFIG = {
   treeIndent: 3,
   hunkDisplay: "stacked",
   typewriterCursor: false,
+  wordWrap: false,
 };
 
 /**
@@ -30,6 +31,7 @@ const DEFAULT_CONFIG = {
  * @throws {Error} If the treeIndent value is not a non-negative integer between 0 and 10.
  * @throws {Error} If the hunkDisplay value is not "inline" or "stacked".
  * @throws {Error} If the typewriterCursor value is not a boolean.
+ * @throws {Error} If the wordWrap value is not a boolean.
  */
 export function readConfig(configPath = null) {
   const file = configPath || CONFIG_FILE;
@@ -68,6 +70,12 @@ export function readConfig(configPath = null) {
     if (config.typewriterCursor !== undefined && typeof config.typewriterCursor !== "boolean") {
       throw new Error(
         `Invalid config: "typewriterCursor" must be a boolean, got ${JSON.stringify(config.typewriterCursor)}.`,
+      );
+    }
+
+    if (config.wordWrap !== undefined && typeof config.wordWrap !== "boolean") {
+      throw new Error(
+        `Invalid config: "wordWrap" must be a boolean, got ${JSON.stringify(config.wordWrap)}.`,
       );
     }
 

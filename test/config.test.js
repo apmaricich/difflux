@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { readConfig } from "../src/config.js";
+import { parseArgs } from "../src/cli.js";
 
 describe("readConfig", () => {
   let tmpDir;
@@ -203,5 +204,91 @@ describe("readConfig typewriterCursor", () => {
         `expected error for typewriterCursor=${JSON.stringify(value)}`,
       );
     }
+  });
+});
+
+describe("readConfig wordWrap", () => {
+  let tmpDir;
+  let configPath;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-wordwrap-"));
+    configPath = resolve(tmpDir, "config.json");
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("default wordWrap is false", () => {
+    const config = readConfig(resolve(tmpDir, "nonexistent.json"));
+    assert.strictEqual(config.wordWrap, false);
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.hScrollStep, 1);
+    assert.strictEqual(config.treeIndent, 3);
+    assert.strictEqual(config.hunkDisplay, "stacked");
+    assert.strictEqual(config.typewriterCursor, false);
+  });
+
+  test("valid wordWrap values are accepted", () => {
+    for (const value of [true, false]) {
+      writeFileSync(configPath, JSON.stringify({ wordWrap: value }));
+      const config = readConfig(configPath);
+      assert.strictEqual(config.wordWrap, value);
+    }
+  });
+
+  test("invalid wordWrap values throw descriptive error", () => {
+    const invalidValues = ["yes", "true", 1, 0, 42, null, {}, [true]];
+    for (const value of invalidValues) {
+      writeFileSync(configPath, JSON.stringify({ wordWrap: value }));
+      assert.throws(
+        () => readConfig(configPath),
+        (err) => {
+          assert.match(err.message, /"wordWrap"/);
+          assert.match(err.message, /boolean/);
+          return true;
+        },
+        `expected error for wordWrap=${JSON.stringify(value)}`,
+      );
+    }
+  });
+});
+
+describe("parseArgs word-wrap flag", () => {
+  let tmpDir;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-flag-"));
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("--word-wrap sets wordWrap to true", () => {
+    const configPath = resolve(tmpDir, "nonexistent.json");
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`, "--word-wrap"]);
+    assert.strictEqual(result.wordWrap, true);
+  });
+
+  test("default wordWrap is false when the flag is absent", () => {
+    const configPath = resolve(tmpDir, "nonexistent.json");
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`]);
+    assert.strictEqual(result.wordWrap, false);
+  });
+
+  test("config-driven wordWrap is respected when the flag is absent", () => {
+    const configPath = resolve(tmpDir, "config-true.json");
+    writeFileSync(configPath, JSON.stringify({ wordWrap: true }));
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`]);
+    assert.strictEqual(result.wordWrap, true);
+  });
+
+  test("flag forces wordWrap true even when the config sets it false", () => {
+    const configPath = resolve(tmpDir, "config-false.json");
+    writeFileSync(configPath, JSON.stringify({ wordWrap: false }));
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`, "--word-wrap"]);
+    assert.strictEqual(result.wordWrap, true);
   });
 });

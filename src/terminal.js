@@ -88,7 +88,7 @@ export function formatTopStatusBar(commitMessage, summary = null, maxWidth = nul
  * @param {string} line - Line that may contain ANSI SGR sequences.
  * @returns {number} Visible width in columns.
  */
-function lineVisibleWidth(line) {
+export function lineVisibleWidth(line) {
   if (!line) return 0;
   let width = 0;
   let i = 0;

@@ -11,9 +11,9 @@ import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 // Re-export so existing consumers importing these from watch.js keep working.
 export { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
-import { renderWatchFrame, renderCommitDialog, setupRawInput, getTerminalDimensions, maxHorizontalOffset } from "./terminal.js";
+import { renderWatchFrame, renderCommitDialog, setupRawInput, getTerminalDimensions, maxHorizontalOffset, lineVisibleWidth } from "./terminal.js";
 import { openEditor } from "./editor.js";
-import { searchArgumentFor, applySearchKey, nextMatchLine, prevMatchLine } from "./search.js";
+import { searchArgumentFor, applySearchKey, nextMatchLine, prevMatchLine, searchScrollOffset } from "./search.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 
 /**
@@ -927,6 +927,16 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         if (target !== undefined) {
           scrollState.cursor = target;
           scrollState.followBottom = scrollState.cursor === findNonBlankIndex(lines, lines.length - 1, -1);
+          // Pan horizontally so the full matched term on the destination line
+          // is visible (preferably centered); keep H=0 when the term fits there.
+          const targetMatch = active.matches.find((m) => m.lineIndex === scrollState.cursor);
+          const targetSpan = targetMatch && Array.isArray(targetMatch.spans) ? targetMatch.spans[0] : null;
+          if (targetSpan) {
+            const dims = getTerminalDimensions();
+            const line = lines[scrollState.cursor] ?? "";
+            const maxOffset = Math.max(0, lineVisibleWidth(line) - dims.cols);
+            scrollState.hScrollOffset = searchScrollOffset(targetSpan, dims.cols, maxOffset);
+          }
         }
         render();
         return;

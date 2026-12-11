@@ -321,3 +321,40 @@ export function searchArgumentFor(lines, cursorLine, searchState) {
     return null;
   }
 }
+
+/**
+ * Compute the horizontal pan offset that keeps the full matched term visible
+ * on the destination line of a search navigation.
+ *
+ * Rules:
+ * - Term fits at H=0 (span.end <= cols) → return 0. This is required to
+ *   preserve the gutter: a short match must never pan the view.
+ * - Otherwise the term is centered in the window:
+ *   clamp(span.start - Math.floor((cols - (span.end - span.start)) / 2), 0, maxOffset).
+ *   When the term is wider than the window this still centers the span — the
+ *   centered window slides across the span.
+ * - Invalid input (non-object span, non-finite or invalid start/end, cols
+ *   <= 0, non-finite cols) → 0. maxOffset is clamped to a finite value >= 0.
+ *   Never throws.
+ * @param {{start: number, end: number}} span - Match span in visible-character coordinates (UTF-16 code units).
+ * @param {number} cols - Terminal width in columns (number).
+ * @param {number} maxOffset - Maximum horizontal offset the destination line permits (max(0, lineVisibleWidth - cols)).
+ * @returns {number} Horizontal offset to place at H (0 when the term fits at H=0).
+ */
+export function searchScrollOffset(span, cols, maxOffset) {
+  try {
+    if (!span || typeof span !== "object") return 0;
+    const start = Number(span.start);
+    const end = Number(span.end);
+    const width = Number(cols);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return 0;
+    if (!Number.isFinite(width) || width <= 0) return 0;
+    const max = Number(maxOffset);
+    const clampedMax = Number.isFinite(max) ? Math.max(0, max) : 0;
+    if (end <= width) return 0;
+    const desired = start - Math.floor((width - (end - start)) / 2); // eslint-disable-line no-magic-numbers
+    return Math.min(Math.max(0, desired), clampedMax);
+  } catch {
+    return 0;
+  }
+}

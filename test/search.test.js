@@ -8,6 +8,7 @@ import {
   nextMatchLine,
   prevMatchLine,
   searchArgumentFor,
+  searchScrollOffset,
 } from "../src/search.js";
 
 const CLOSED = { open: false, query: "", confirmedQuery: null, error: null };
@@ -504,5 +505,81 @@ describe("searchArgumentFor", () => {
     assert.strictEqual(searchArgumentFor(lines, 0, state).counter, "1/2");
     assert.strictEqual(searchArgumentFor(lines, 1, state).counter, "1/2");
     assert.strictEqual(searchArgumentFor(lines, 2, state).counter, "2/2");
+  });
+});
+
+describe("searchScrollOffset", () => {
+  test("returns 0 when the term fits at H=0 (the gutter is preserved)", () => {
+    // span {0, 10}, cols 80 → end <= cols → 0
+    assert.strictEqual(searchScrollOffset({ start: 0, end: 10 }, 80, 0), 0);
+    // span {30, 40}, cols 80, maxOffset 60 → end <= cols → 0 (maxOffset ignored)
+    assert.strictEqual(searchScrollOffset({ start: 30, end: 40 }, 80, 60), 0);
+  });
+
+  test("centers the term on a line longer than the window", () => {
+    // span {50, 70}, cols 60: term 20 wide in a 60-col window →
+    // start - floor((60 - 20) / 2) = 50 - 20 = 30
+    assert.strictEqual(searchScrollOffset({ start: 50, end: 70 }, 60, 88), 30);
+    // span {50, 70}, cols 80: end 70 <= cols 80 → the term fits at H=0 → 0
+    assert.strictEqual(searchScrollOffset({ start: 50, end: 70 }, 80, 88), 0);
+  });
+
+  test("centers a term wider than the whole window (the centered window slides across the span)", () => {
+    // span {30, 150}, cols 80: term 120 wide → 30 - floor((80 - 120) / 2) = 30 - (-20) = 50
+    assert.strictEqual(searchScrollOffset({ start: 30, end: 150 }, 80, 100), 50);
+  });
+
+  test("clamps at maxOffset when the centered offset exceeds it", () => {
+    // span {100, 120}, cols 30: desired = 100 - floor((30 - 20) / 2) = 100 - 5 = 95 → clamp to 10
+    assert.strictEqual(searchScrollOffset({ start: 100, end: 120 }, 30, 10), 10);
+  });
+
+  test("clamps at 0 when the centered offset is below zero", () => {
+    // Out-of-range start (negative) so the centered window would open at a
+    // negative offset → the clamp drags it to 0. A normal span never lands
+    // below zero (see the clamp-at-maxOffset test).
+    // span {-10, 25}, cols 20: desired = -10 - floor((20 - 35) / 2) = -10 - (-8) = -2 → 0
+    assert.strictEqual(searchScrollOffset({ start: -10, end: 25 }, 20, 100), 0);
+  });
+
+  test("returns 0 for maxOffset < 0 (nothing can pan)", () => {
+    // span {0, 30}, cols 20: desired = 0 - floor((20 - 30) / 2) = 0 - (-5) = 5 → clamp to 0
+    assert.strictEqual(searchScrollOffset({ start: 0, end: 30 }, 20, -1), 0);
+  });
+
+  test("returns 0 for a non-finite maxOffset", () => {
+    // span {50, 70}, cols 60 → end 70 > cols 60, desired = 30 → clamped to 0
+    assert.strictEqual(searchScrollOffset({ start: 50, end: 70 }, 60, Infinity), 0);
+    assert.strictEqual(searchScrollOffset({ start: 50, end: 70 }, 60, NaN), 0);
+  });
+
+  test("returns 0 for missing or invalid spans", () => {
+    assert.strictEqual(searchScrollOffset(), 0);
+    assert.strictEqual(searchScrollOffset(null, 80, 0), 0);
+    assert.strictEqual(searchScrollOffset(undefined, 80, 0), 0);
+    assert.strictEqual(searchScrollOffset("span", 80, 0), 0);
+    assert.strictEqual(searchScrollOffset({ start: 10, end: 10 }, 80, 0), 0); // start >= end
+    assert.strictEqual(searchScrollOffset({ start: 20, end: 10 }, 80, 0), 0); // start > end
+    assert.strictEqual(searchScrollOffset({ start: NaN, end: 10 }, 80, 0), 0);
+    assert.strictEqual(searchScrollOffset({ start: 10, end: NaN }, 80, 0), 0);
+    assert.strictEqual(searchScrollOffset({ start: Infinity, end: 200 }, 80, 0), 0);
+    assert.strictEqual(searchScrollOffset({ start: "x", end: 10 }, 80, 0), 0);
+    assert.strictEqual(searchScrollOffset({ start: 10 }, 80, 0), 0); // missing end
+  });
+
+  test("returns 0 for invalid cols", () => {
+    assert.strictEqual(searchScrollOffset({ start: 0, end: 10 }, 0, 10), 0);
+    assert.strictEqual(searchScrollOffset({ start: 0, end: 10 }, -5, 10), 0);
+    assert.strictEqual(searchScrollOffset({ start: 0, end: 10 }, NaN, 10), 0);
+    assert.strictEqual(searchScrollOffset({ start: 0, end: 10 }, Infinity, 10), 0);
+    assert.strictEqual(searchScrollOffset({ start: 0, end: 10 }, undefined, 10), 0);
+  });
+
+  test("never throws on garbage arguments", () => {
+    assert.strictEqual(searchScrollOffset({}), 0);
+    assert.strictEqual(searchScrollOffset(null, null, null), 0);
+    assert.strictEqual(searchScrollOffset(undefined, undefined, undefined), 0);
+    assert.strictEqual(searchScrollOffset(0, 0, 0), 0);
+    assert.strictEqual(searchScrollOffset([], 80, 0), 0);
   });
 });

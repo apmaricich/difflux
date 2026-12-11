@@ -493,7 +493,7 @@ export function renderCommitDialog({ message = "", error = null, committing = fa
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
- * @param {object|null} [search] - Optional search state. When provided, visible lines with spans from `search.matches` are highlighted via applyMatchSpans (non-cursor lines only), and the bottom status bar's left segment renders the `/query` prompt, the pre-computed counter and the line position — shown whenever a search is active (open or closed), with the bold block cursor added only while the prompt is open and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex — instead of the branch/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here.
+ * @param {object|null} [search] - Optional search state. When provided, visible lines with spans from `search.matches` are highlighted via applyMatchSpans, including on the cursor line (the cursor line keeps its full-width reverse video, with the orange span sitting on top of it). The bottom status bar's left segment renders the `/query` prompt, the pre-computed counter and the line position — shown whenever a search is active (open or closed), with the bold block cursor added only while the prompt is open and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex — instead of the branch/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here.
  */
 export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null) {
   const dims = getTerminalDimensions();
@@ -633,10 +633,13 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   const renderedLines = [];
   for (let i = 0; i < visibleLines.length; i++) {
     const absoluteIndex = startLine + i;
-    // The cursor line renders exactly as before (full-width reverse video);
-    // no match spans are wrapped around it.
+    // The cursor line keeps the full-width reverse video, but like every
+    // other visible line it also gets its match spans wrapped (the orange
+    // span sits on top of the reverse video).
     if (cursor !== null && absoluteIndex === cursor) {
-      renderedLines.push(highlightLine(visibleLines[i], dims.cols, hScrollOffset));
+      const spans = spansByLine.get(absoluteIndex);
+      const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
+      renderedLines.push(highlightLine(line, dims.cols, hScrollOffset));
       continue;
     }
     const spans = spansByLine.get(absoluteIndex);

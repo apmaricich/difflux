@@ -831,4 +831,27 @@ describe("renderWatchFrame with search", () => {
     assert(plain.includes("…"), "Prompt is truncated with an ellipsis");
     assert(plain.includes("Watching... (q to quit)"), "Watching text keeps right priority");
   });
+
+  test("highlights the matched span on the cursor line (orange bg on top of reverse video)", () => {
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0 };
+    const search = searchFixture({
+      matches: [{ lineIndex: 0, spans: [{ start: 0, end: 5 }] }],
+      counter: "1/1",
+    });
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", null, search);
+    });
+    const rows = contentRows(writes);
+    const cursorRow = rows[0];
+    assert(cursorRow.includes("\x1b[7m"), "The cursor line keeps the reverse video");
+    assert(cursorRow.includes(ORANGE_BG), "The cursor line carries the orange-bg escape");
+    const orangeIdx = cursorRow.indexOf(ORANGE_BG);
+    const closeIdx = cursorRow.indexOf("\x1b[22m\x1b[49m");
+    assert(orangeIdx !== -1 && closeIdx !== -1 && orangeIdx < closeIdx, "A closing sequence exists after the orange span");
+    const inner = cursorRow.slice(orangeIdx + ORANGE_BG.length, closeIdx);
+    assert.strictEqual(stripAnsi(inner), "line1", "The slice between the orange-bg escape and the closing escape contains exactly the matched visible text");
+    assert(cursorRow.startsWith("\x1b[7m"), "The cursor row still starts with the reverse-video escape");
+    assert.strictEqual(stripAnsi(cursorRow).length, 80, "The padded cursor row is full-width");
+  });
 });

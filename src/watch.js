@@ -13,6 +13,7 @@ export { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
 import { renderWatchFrame, renderCommitDialog, setupRawInput, getTerminalDimensions, maxHorizontalOffset } from "./terminal.js";
 import { openEditor } from "./editor.js";
+import { searchArgumentFor, applySearchKey, nextMatchLine, prevMatchLine } from "./search.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 
 /**
@@ -620,6 +621,12 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
   let dialog = { open: false, message: "", error: null, committing: false, staged: null };
 
+  // Search state: the prompt is open while typing, then confirmed (highlight
+  // kept, stale draft discarded) or cleared by Escape. It is intentionally
+  // not reset on content refresh — matches recompute from the current content
+  // on every render — and not reset on quit.
+  let search = { open: false, query: "", confirmedQuery: null, error: null };
+
   // Transient bottom-bar notice shown after a staging action (`a` / `A`) or
   // an editor launch failure. Cleared by the timer below; never cleared by
   // content refreshes.
@@ -654,6 +661,12 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     renderCommitDialog({ message: dialog.message, error: dialog.error, committing: dialog.committing, staged: dialog.staged, cols: dims.cols, rows: dims.rows });
   }
 
+  // Build the search argument for the current content, or null when the search is not active.
+  function currentSearchArg(content) {
+    const lines = content ? content.split("\n") : [];
+    return searchArgumentFor(lines, scrollState.cursor, search);
+  }
+
   // Render the current content, no-op if nothing has been rendered yet.
   function render() {
     // The editor owns the terminal while it is open — nothing may render.
@@ -663,7 +676,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return;
     }
     normalizeScroll(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice);
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent));
     renderDialog();
   }
 
@@ -802,7 +815,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           // the after-editor refresh picks up the change.
           if (editorRunning) return;
           normalizeScroll(content);
-          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice);
+          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content));
           renderDialog();
           prevContent = content;
           prevSummary = summary;
@@ -844,6 +857,18 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (editorRunning) return;
     const key = data.toString();
 
+    // Search: while the prompt is open it owns every key — route before the
+    // commit-dialog and normal key handlers so typing never opens the
+    // dialog, stages, opens the editor, quits, or moves the cursor. Closed,
+    // "/" opens the prompt, Escape variants clear the search, and n/p
+    // navigate between matches.
+    if (search.open) {
+      const { searchState } = applySearchKey(search, key);
+      search = searchState;
+      render();
+      return;
+    }
+
     // Commit dialog owns all keys while open — route before the normal
     // key handlers so scroll keys are never swallowed or misinterpreted.
     const { dialogState: newDialog, action } = applyDialogKey(dialog, key);
@@ -862,6 +887,51 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return;
     }
     if (dialog.open) {
+      render();
+      return;
+    }
+
+    // Search (closed): "/" opens the prompt, Escape variants clear the search
+    // (and render so the highlight drops immediately), and n/p navigate
+    // between matches. Everything else falls through to the normal handlers
+    // unchanged.
+    if (key === "/") {
+      const { searchState } = applySearchKey(search, key);
+      search = searchState;
+      render();
+      return;
+    }
+
+    if (key === "\x1b" || key === "\x1b[3~" || key === "\x1b[27;2u") {
+      const { searchState, action: searchAction } = applySearchKey(search, key);
+      if (searchAction === "cancel") {
+        search = searchState;
+        render();
+        return;
+      }
+      // Not a cancel (search not active) — fall through to the normal handlers.
+    }
+
+    if (key === "n" || key === "p") {
+      const lines = prevContent ? prevContent.split("\n") : [];
+      if (lines.length === 0) return;
+
+      // No confirmed search: the key is inert — fall through silently (no
+      // other n/p handler exists).
+      if ((search.confirmedQuery ?? "") === "") return;
+
+      const active = searchArgumentFor(lines, scrollState.cursor, search);
+      if (active === null) return;
+      if (active.matches.length > 0) {
+        const target = key === "n" ? nextMatchLine(active.matches, scrollState.cursor) : prevMatchLine(active.matches, scrollState.cursor);
+        if (target !== undefined) {
+          scrollState.cursor = target;
+          scrollState.followBottom = scrollState.cursor === findNonBlankIndex(lines, lines.length - 1, -1);
+        }
+        render();
+        return;
+      }
+      // Search is active but there is nothing to navigate: re-render and stop.
       render();
       return;
     }

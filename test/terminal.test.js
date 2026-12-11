@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame } from "../src/terminal.js";
+import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans } from "../src/terminal.js";
 
 describe("getTerminalDimensions", () => {
   let originalLines;
@@ -548,5 +548,287 @@ describe("cursor highlight", () => {
       const plain = stripAnsi(bottomBarFrom(writes, 10));
       assert(plain.includes("line 1/1"), "Bottom bar shows line 1/1");
     });
+  });
+});
+
+describe("applyMatchSpans", () => {
+  const ORANGE_BG = "\x1b[48;5;208m";
+  const BOLD = "\x1b[1m";
+  const CLOSE = "\x1b[22m\x1b[49m";
+
+  function stripAnsi(s) {
+    return s.replace(/\x1b\[[0-9;]*m/g, "");
+  }
+
+  test("returns the line unchanged when spans are empty or absent", () => {
+    assert.strictEqual(applyMatchSpans("hello"), "hello", "Missing spans returns the line unchanged");
+    assert.strictEqual(applyMatchSpans("hello", []), "hello", "Empty spans return the line unchanged");
+    assert.strictEqual(applyMatchSpans("", [{ start: 0, end: 1 }]), "", "Empty line is returned as-is");
+    assert.strictEqual(applyMatchSpans(null, [{ start: 0, end: 1 }]), null, "Falsy line is returned as-is");
+    assert.strictEqual(applyMatchSpans("hello", [{ start: -1, end: 2 }, { start: 1, end: 1 }]), "hello", "No valid spans returns the line unchanged");
+  });
+
+  test("wraps exactly the matched visible characters", () => {
+    const out = applyMatchSpans("hello world", [{ start: 0, end: 5 }]);
+    assert.strictEqual(
+      out,
+      `${ORANGE_BG}${BOLD}hello${CLOSE} world`,
+      "Span wraps only the matched characters",
+    );
+
+    const middle = applyMatchSpans("hello world", [{ start: 6, end: 11 }]);
+    const closeIdx = middle.indexOf(CLOSE);
+    assert.strictEqual(middle.slice(0, middle.indexOf(ORANGE_BG)), "hello ", "Text before the span is untouched");
+    assert.strictEqual(stripAnsi(middle.slice(middle.indexOf(ORANGE_BG) + ORANGE_BG.length, closeIdx)), "world", "The slice between the orange-bg escape and the closing escape contains exactly the matched characters");
+  });
+
+  test("carries escape sequences verbatim and never counts them as visible characters", () => {
+    const line = "\x1b[32mhello\x1b[0m world";
+    const out = applyMatchSpans(line, [{ start: 0, end: 5 }]);
+    assert.strictEqual(
+      out,
+      `\x1b[32m${ORANGE_BG}${BOLD}hello${CLOSE}\x1b[0m world`,
+      "Escapes are carried verbatim, the span covers visible characters only",
+    );
+  });
+
+  test("preserves the base foreground color and never emits a reset", () => {
+    const out = applyMatchSpans("\x1b[31mhello world", [{ start: 0, end: 5 }]);
+    assert(out.includes("\x1b[31m"), "Base foreground escape is preserved");
+    assert(out.indexOf("\x1b[31m") < out.indexOf(ORANGE_BG), "Base foreground precedes the span");
+    assert(!out.includes("\x1b[0m"), "No reset sequence is emitted");
+  });
+
+  test("drops invalid spans defensively", () => {
+    const valid = { start: 0, end: 2 };
+    const out = applyMatchSpans("abcdefg", [
+      { start: 5, end: 5 },     // empty range
+      { start: 4, end: 2 },     // start > end
+      { start: -1, end: 2 },    // negative start
+      { start: 1.5, end: 3 },   // non-integer start
+      { start: 3, end: 6.7 },   // non-integer end
+      { start: 3, end: Number.NaN },
+      { start: 3, end: Infinity },
+      { start: 2 },             // missing end
+      null,
+      "not-an-object",
+      valid,
+    ]);
+    assert.strictEqual(
+      out,
+      `${ORANGE_BG}${BOLD}ab${CLOSE}cdefg`,
+      "Only the valid span is applied",
+    );
+  });
+
+  test("sorts spans by start before applying them", () => {
+    const out = applyMatchSpans("abcde", [
+      { start: 3, end: 5 },
+      { start: 0, end: 2 },
+    ]);
+    assert.strictEqual(
+      out,
+      `${ORANGE_BG}${BOLD}ab${CLOSE}c${ORANGE_BG}${BOLD}de${CLOSE}`,
+      "Unsorted spans are applied in start order",
+    );
+  });
+
+  test("applies a span that crosses an escape sequence (visible indices span escaped text)", () => {
+    const line = "\x1b[31mabc\x1b[0mdef";
+    const out = applyMatchSpans(line, [{ start: 2, end: 5 }]);
+    assert(out.includes("\x1b[31m"), "Base escape is carried verbatim");
+    assert(out.includes("\x1b[0m"), "Mid-line escape is carried verbatim");
+    const closeIdx = out.indexOf(CLOSE);
+    const inner = out.slice(out.indexOf(ORANGE_BG) + ORANGE_BG.length, closeIdx);
+    assert.strictEqual(stripAnsi(inner), "cde", "The slice between the orange-bg escape and the closing escape contains exactly the matched visible characters");
+  });
+});
+
+describe("renderWatchFrame with search", () => {
+  const ORANGE_BG = "\x1b[48;5;208m";
+
+  let originalLines;
+  let originalColumns;
+  let originalStdoutWrite;
+
+  function captureWrites(fn) {
+    const writes = [];
+    process.stdout.write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      fn();
+    } finally {
+      process.stdout.write = originalStdoutWrite;
+    }
+    return writes;
+  }
+
+  function bottomBarFrom(writes, rows) {
+    const idx = writes.findIndex((w) => w === `\x1b[${rows};1H`);
+    assert(idx !== -1, "Should write a cursor position for the bottom bar");
+    return writes[idx + 1];
+  }
+
+  function contentRows(writes) {
+    const contentWrite = writes.find((w) => w.includes("line1"));
+    assert(contentWrite, "Should render the content rows");
+    return contentWrite.split("\n");
+  }
+
+  function stripAnsi(s) {
+    return s.replace(/\x1b\[[0-9;]*m/g, "");
+  }
+
+  beforeEach(() => {
+    originalLines = process.env.LINES;
+    originalColumns = process.env.COLUMNS;
+    originalStdoutWrite = process.stdout.write;
+    process.env.LINES = "10";
+    process.env.COLUMNS = "80";
+  });
+
+  afterEach(() => {
+    if (originalLines === undefined) {
+      delete process.env.LINES;
+    } else {
+      process.env.LINES = originalLines;
+    }
+    if (originalColumns === undefined) {
+      delete process.env.COLUMNS;
+    } else {
+      process.env.COLUMNS = originalColumns;
+    }
+    process.stdout.write = originalStdoutWrite;
+  });
+
+  function searchFixture(overrides = {}) {
+    return {
+      query: "line",
+      open: true,
+      error: null,
+      matches: [{ lineIndex: 1, spans: [{ start: 0, end: 5 }] }],
+      counter: "1/1",
+      ...overrides,
+    };
+  }
+
+  test("highlights match lines and shows the prompt, counter and line position in the bottom bar", () => {
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0 };
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", null, searchFixture());
+    });
+    const rows = contentRows(writes);
+    assert(rows[1].includes(ORANGE_BG), "The match line contains the orange-bg escape");
+    assert(!rows[0].includes(ORANGE_BG), "The cursor line contains no orange-bg escape");
+    assert(rows[0].includes("\x1b[7m"), "The cursor line keeps the reverse video");
+    assert(rows[2].includes(ORANGE_BG) === false, "Lines without a match stay plain");
+    const bottom = bottomBarFrom(writes, 10);
+    const plain = stripAnsi(bottom);
+    assert(plain.includes("/line"), "Bottom bar shows the /query prompt");
+    assert(plain.includes("1/1"), "Bottom bar shows the counter");
+    assert(plain.includes("line 1/3"), "Bottom bar shows the cursor position");
+    assert(plain.includes("Watching... (q to quit)"), "Right side still shows the watching text");
+    assert(plain.endsWith("Watching... (q to quit)"), "Watching text stays right-aligned");
+    assert(!plain.includes("main"), "The branch segment is dropped while searching");
+  });
+
+  test("marks an open + error search with the red Invalid regex message instead of the counter", () => {
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0 };
+    const search = searchFixture({
+      query: "(",
+      error: "Unterminated group",
+      matches: [],
+      counter: "0/0",
+    });
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", null, search);
+    });
+    const bottom = bottomBarFrom(writes, 10);
+    assert(bottom.includes("\x1b[31mInvalid regex: Unterminated group"), "Error message renders in ANSI.RED");
+    const plain = stripAnsi(bottom);
+    assert(plain.includes("/("), "Prompt text is kept");
+    assert(plain.includes("█"), "Block cursor is kept");
+    assert(!plain.includes("0/0"), "The counter is replaced by the error");
+    assert(!plain.includes("Invalid regex: Unterminated group") === false, "Error text is shown");
+  });
+
+  test("renders the 0/0 counter when no matches exist", () => {
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0 };
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", null, searchFixture({ matches: [], counter: "0/0" }));
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("0/0"), "Empty match set still shows the caller-provided counter");
+    assert(plain.includes("line 1/3"), "Line position is kept");
+  });
+
+  test("keeps the transient notice on the right side when searching", () => {
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0 };
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", "staged all files", searchFixture());
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("staged all files"), "Notice is shown right-aligned");
+    assert(!plain.includes("Watching... (q to quit)"), "Watching text is replaced by the notice");
+    assert(plain.includes("/line"), "Prompt is kept");
+  });
+
+  test("shows the counter and line position when search is not open", () => {
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 1 };
+    const search = searchFixture({ open: false, matches: [{ lineIndex: 0, spans: [{ start: 0, end: 5 }] }], counter: "1/1" });
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", null, search);
+    });
+    const rows = contentRows(writes);
+    assert(rows[0].includes(ORANGE_BG), "A match line is highlighted even when the search prompt is closed");
+    const bottom = bottomBarFrom(writes, 10);
+    const plain = stripAnsi(bottom);
+    assert(plain.includes("/line"), "Prompt is kept");
+    assert(plain.includes("1/1"), "Counter is shown when the prompt is closed");
+    assert(plain.includes("line 2/3"), "Line position is shown when the prompt is closed");
+    assert(!plain.includes("█"), "No block cursor when the prompt is closed");
+    assert(!bottom.includes("Invalid regex:"), "No red error when the prompt is closed");
+  });
+
+  test("shows the counter (not the error) when the prompt is closed with an error set", () => {
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 1 };
+    const search = searchFixture({
+      open: false,
+      error: "Unterminated group",
+      counter: "0/1",
+      matches: [{ lineIndex: 0, spans: [{ start: 0, end: 5 }] }],
+    });
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", null, search);
+    });
+    const bottom = bottomBarFrom(writes, 10);
+    const plain = stripAnsi(bottom);
+    assert(plain.includes("/line"), "Prompt is kept");
+    assert(plain.includes("0/1"), "Counter is shown even when an error is set but the prompt is closed");
+    assert(plain.includes("line 2/3"), "Line position is shown even when an error is set but the prompt is closed");
+    assert(!plain.includes("█"), "No block cursor when the prompt is closed");
+    assert(!plain.includes("Invalid regex:"), "Error is suppressed when the prompt is closed");
+    assert(!bottom.includes("\x1b[31m"), "No red error escape when the prompt is closed");
+  });
+
+  test("truncates a long prompt on a narrow terminal with an ellipsis", () => {
+    process.env.COLUMNS = "40";
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0 };
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", null, searchFixture({ query: "x".repeat(40) }));
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.length <= 40, "Bottom bar fits the terminal width");
+    assert(plain.includes("…"), "Prompt is truncated with an ellipsis");
+    assert(plain.includes("Watching... (q to quit)"), "Watching text keeps right priority");
   });
 });

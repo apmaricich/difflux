@@ -227,6 +227,111 @@ export function highlightLine(line, cols, hScrollOffset = 0) {
 }
 
 /**
+ * Wrap the visible characters of each span in a line with orange-background
+ * bold text, closing the SGR pair immediately after the last visible
+ * character of the span (reset bold + reset background — never a full
+ * reset, which would destroy the underlying line's colors and the cursor
+ * machinery). The base foreground color of the line is preserved.
+ *
+ * Spans are addressed in visible-character space (UTF-16 code units),
+ * counted across the whole line while ANSI escape sequences are carried
+ * verbatim and never counted. Spans are validated defensively — non-numeric,
+ * non-integer, non-finite, negative-start, and empty (start >= end) ranges
+ * are dropped — then sorted by start. Overlapping or adjacent spans are
+ * deliberately not merged: each span opens and closes its own SGR pair,
+ * which is harmless repetition.
+ *
+ * Empty or falsy input, or no valid spans, returns the line unchanged.
+ * Never throws.
+ * @param {string} line - Line to highlight (may contain ANSI SGR sequences).
+ * @param {Array<{start: number, end: number}>} [spans] - Visible-character-range spans (sorted by start not required).
+ * @returns {string} Line with each span's visible characters highlighted.
+ */
+export function applyMatchSpans(line, spans = []) {
+  if (!line || !Array.isArray(spans) || spans.length === 0) return line;
+
+  const valid = [];
+  for (const span of spans) {
+    if (!span || typeof span !== "object") continue;
+    const { start, end } = span;
+    if (typeof start !== "number" || typeof end !== "number") continue;
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    if (!Number.isInteger(start) || !Number.isInteger(end)) continue;
+    if (start < 0 || start >= end) continue;
+    valid.push({ start, end });
+  }
+  if (valid.length === 0) return line;
+  valid.sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const parts = [];
+  let visibleIndex = 0;
+  let i = 0;
+  while (i < line.length) {
+    const ch = line[i];
+    const seq = line.slice(i).match(/^\x1b\[[0-9;]*m/);
+    if (ch === "\x1b" && seq) {
+      // ANSI escape: carry verbatim, never count as a visible character.
+      parts.push(seq[0]);
+      i += seq[0].length;
+      continue;
+    }
+    for (const span of valid) {
+      if (visibleIndex === span.start) {
+        parts.push(`${ANSI.ORANGE_BG}${ANSI.BOLD}`);
+      }
+    }
+    parts.push(ch);
+    for (const span of valid) {
+      if (visibleIndex === span.end - 1) {
+        parts.push("\x1b[22m\x1b[49m");
+      }
+    }
+    visibleIndex += 1;
+    i += 1;
+  }
+  return parts.join("");
+}
+
+/**
+ * Truncate an ANSI-carrying line to a maximum visible width, keeping the
+ * left edge and appending an ellipsis. Escape sequences are carried verbatim;
+ * when truncation cuts the line, any open SGR state is closed with a reset
+ * and the surrounding DIM is re-asserted so the ellipsis and what follows
+ * (gap, right-aligned text) do not inherit the truncated text's styling.
+ * Used for the search prompt segment, which may carry ANSI escapes (block
+ * cursor, red error) — the plain-text/left-truncation path in
+ * renderWatchFrame keeps its existing exact behavior.
+ * @param {string} text - Line to truncate (may contain ANSI SGR sequences).
+ * @param {number} width - Maximum visible width in columns (including the ellipsis).
+ * @returns {string} Truncated text.
+ */
+function truncateLeftWithEllipsis(text, width) {
+  if (!text || width <= 0) return "";
+  if (lineVisibleWidth(text) <= width) return text;
+  const target = Math.max(0, width - 1); // room for the ellipsis
+  const parts = [];
+  let visible = 0;
+  let i = 0;
+  while (i < text.length && visible < target) {
+    const ch = text[i];
+    const seq = text.slice(i).match(/^\x1b\[[0-9;]*m/);
+    if (ch === "\x1b" && seq) {
+      parts.push(seq[0]);
+      i += seq[0].length;
+      continue;
+    }
+    parts.push(ch);
+    visible += 1;
+    i += 1;
+  }
+  // Close any open SGR left by the truncated text (bold/red on the prompt),
+  // re-assert the surrounding DIM so the ellipsis and the right-aligned text
+  // do not inherit the truncated segment's styling, then append the ellipsis.
+  parts.push(ANSI.RESET, ANSI.DIM, "…");
+  return parts.join("");
+}
+
+/**
  * Truncate a plain (non-ANSI) line to a visible width, keeping the tail and
  * prefixing an ellipsis.
  * @param {string} text - Visible text (no ANSI).
@@ -388,8 +493,9 @@ export function renderCommitDialog({ message = "", error = null, committing = fa
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
+ * @param {object|null} [search] - Optional search state. When provided, visible lines with spans from `search.matches` are highlighted via applyMatchSpans (non-cursor lines only), and the bottom status bar's left segment renders the `/query` prompt, the pre-computed counter and the line position — shown whenever a search is active (open or closed), with the bold block cursor added only while the prompt is open and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex — instead of the branch/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here.
  */
-export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null) {
+export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null) {
   const dims = getTerminalDimensions();
   const lines = content.split("\n");
   const totalLines = lines.length;
@@ -416,6 +522,24 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   // Top status bar (full width, with optional diff summary)
   const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
 
+  // Search-driven span map: line index → spans, keyed on the absolute line
+  // index into the full content (not the visible slice). Matches whose spans
+  // are missing or empty are ignored; applyMatchSpans validates defensively.
+  const spansByLine = new Map();
+  if (search && Array.isArray(search.matches)) {
+    for (const match of search.matches) {
+      if (!match || typeof match !== "object") continue;
+      if (!Number.isInteger(match.lineIndex) || match.lineIndex < 0) continue;
+      if (!Array.isArray(match.spans) || match.spans.length === 0) continue;
+      const existing = spansByLine.get(match.lineIndex);
+      if (existing) {
+        existing.push(...match.spans);
+      } else {
+        spansByLine.set(match.lineIndex, [...match.spans]);
+      }
+    }
+  }
+
   // Bottom status bar: branch name, cursor line position and the horizontal
   // pan indicator (left), with the watching/quit text right-aligned. The
   // watching text keeps right priority — the left segment is truncated with
@@ -426,10 +550,39 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   const rightText = notice === null || notice === undefined
     ? "Watching... (q to quit)"
     : sanitizeForTerminal(notice).replace(/[\r\n]+/g, " ").trim();
-  const branch = branchName ? sanitizeForTerminal(branchName) : "";
-  const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
-  const panIndicator = maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
-  const leftText = [branch, lineSegment, panIndicator].filter(Boolean).join(" · ");
+
+  // When a search is active, the left segment renders the `/query` prompt
+  // instead of the branch/pan segment: the prompt text (sanitized), the pre-
+  // computed counter and the line position — shown whenever a search is
+  // active (open or closed), with the bold block cursor added only while
+  // the prompt is open. The line segment is kept only when a valid cursor
+  // exists; the branch and pan segments are dropped entirely. When the
+  // prompt is open and the regex is broken, the counter/line part is
+  // replaced by the red `Invalid regex: <error>` message instead.
+  let leftText;
+  if (search) {
+    const safeQuery = sanitizeForTerminal(search.query ?? "").replace(/[\r\n]+/g, " ").trim();
+    leftText = `/${safeQuery}`;
+    if (search.open && search.error) {
+      const safeError = sanitizeForTerminal(search.error).replace(/[\r\n]+/g, " ").trim();
+      leftText += `${ANSI.BOLD}█${ANSI.RESET}  `;
+      leftText += `${ANSI.RED}Invalid regex: ${safeError}${ANSI.RESET}`;
+    } else {
+      if (search.open) {
+        leftText += `${ANSI.BOLD}█${ANSI.RESET}`;
+      }
+      const safeCounter = sanitizeForTerminal(String(search.counter ?? "0/0")).replace(/[\r\n]+/g, " ").trim();
+      leftText += `  ${safeCounter}`;
+      if (cursor !== null) {
+        leftText += ` · line ${cursor + 1}/${totalLines}`;
+      }
+    }
+  } else {
+    const branch = branchName ? sanitizeForTerminal(branchName) : "";
+    const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
+    const panIndicator = maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
+    leftText = [branch, lineSegment, panIndicator].filter(Boolean).join(" · ");
+  }
 
   const maxWidth = dims.cols;
   let right = rightText;
@@ -442,13 +595,27 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   } else {
     // Truncate the left segment to leave room for the right-aligned text.
     const leftBudget = Math.max(0, maxWidth - right.length - 1);
-    if (left.length > leftBudget) {
+    if (search) {
+      // The search left segment may carry ANSI escapes, so truncate by
+      // visible width instead of raw string length.
+      left = truncateLeftWithEllipsis(left, leftBudget);
+    } else if (left.length > leftBudget) {
       left = `${left.slice(0, Math.max(0, leftBudget - 1))}…`;
     }
   }
 
-  const gap = Math.max(0, maxWidth - left.length - right.length);
-  const bottomVisible = `${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
+  // Bottom bar assembly. The plain-text path keeps its exact legacy
+  // construction (raw-length gap, raw-slice) — the search path measures
+  // visible width instead, since its left segment may carry ANSI escapes.
+  let bottomVisible;
+  if (search) {
+    const leftVisible = lineVisibleWidth(left);
+    const gap = Math.max(0, maxWidth - leftVisible - right.length);
+    bottomVisible = truncateLineToWidth(`${left}${" ".repeat(gap)}${right}`, dims.cols);
+  } else {
+    const gap = Math.max(0, maxWidth - left.length - right.length);
+    bottomVisible = `${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
+  }
   const bottomStatusBar = truncateLineToWidth(
     `${ANSI.DIM}${bottomVisible}${ANSI.RESET}`,
     dims.cols,
@@ -466,11 +633,15 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   const renderedLines = [];
   for (let i = 0; i < visibleLines.length; i++) {
     const absoluteIndex = startLine + i;
+    // The cursor line renders exactly as before (full-width reverse video);
+    // no match spans are wrapped around it.
     if (cursor !== null && absoluteIndex === cursor) {
       renderedLines.push(highlightLine(visibleLines[i], dims.cols, hScrollOffset));
-    } else {
-      renderedLines.push(truncateLineToWidth(visibleLines[i], dims.cols, hScrollOffset));
+      continue;
     }
+    const spans = spansByLine.get(absoluteIndex);
+    const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
+    renderedLines.push(truncateLineToWidth(line, dims.cols, hScrollOffset));
   }
   process.stdout.write(renderedLines.join("\n"));
 

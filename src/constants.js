@@ -27,6 +27,7 @@ export const ANSI = {
   REVERSE: "\x1b[7m",
   BG_LIGHT_GRAY: "\x1b[48;5;250m",
   FG_BLACK: "\x1b[30m",
+  ORANGE_BG: "\x1b[48;5;208m",
 };
 
 export const TERMINAL = {

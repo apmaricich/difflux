@@ -1051,9 +1051,9 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return;
     }
 
-    // o: open the file under the cursor in the editor. editorRunning is set
+    // e: open the file under the cursor in the editor. editorRunning is set
     // synchronously (before any await) so this branch can never re-enter.
-    if (key === "o") {
+    if (key === "e") {
       if (editorRunning) return;
       editorRunning = true;
       const lines = prevContent ? prevContent.split("\n") : [];

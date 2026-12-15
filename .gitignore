@@ -5,3 +5,6 @@ dist/
 dashboard.yaml
 plugin-tree/node_modules/
 plugin-tree/dist/
+
+tasks.json
+tasks.json.lock

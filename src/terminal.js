@@ -805,10 +805,11 @@ function truncateRightWithEllipsis(line, cols) {
  * Render one sidebar model line as a single visible row of exactly `width`
  * (ANSI-free visible) columns. Styling mirrors the sidebar model's kinds:
  * headers are bold+dim, dir/empty lines are dim, file lines render plain with
- * the `(+A, -D)` counts colored green/red (the ` (New)` suffix stays plain),
+ * the `(+A, -D)` counts in green/red text (the ` (New)` suffix stays plain),
  * staged file lines append a dim trailing `(staged)` suffix, and the
  * highlighted line is bold dark text on a light-gray background (dark text,
- * with the counts keeping their green/red color) padded across the full width.
+ * with the counts on green/red backgrounds + dark text) padded across the
+ * full width.
  * Long text is right-truncated with a "…" suffix; every non-empty row is
  * padded to exactly `width` columns (inside the highlight when present).
  * @param {string|null} width - Target visible columns.
@@ -826,10 +827,15 @@ export function renderSidebarRow(line, index, width, highlightedIndex) {
     return `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${padded}${ANSI.RESET}`;
   }
   const kind = line.kind;
-  // Colorize the (+A, -D) counts suffix for file rows (staged or not),
-  // mirroring formatLineCounts in format.js; other kinds carry no counts.
+  // Colorize the (+A, -D) counts suffix for file rows (staged or not):
+  // non-highlighted rows use green/red text, mirroring formatLineCounts in
+  // format.js; highlighted rows put the counts on green/red backgrounds with
+  // dark text (the same dark text as the rest of the selected row). Other kinds
+  // carry no counts.
   const colorized = kind === "file"
-    ? line.text.replace(/\(\+(\d+), -(\d+)\)/, `(${ANSI.GREEN}+$1${ANSI.RESET}, ${ANSI.RED}-$2${ANSI.RESET})`)
+    ? highlighted
+      ? line.text.replace(/\(\+(\d+), -(\d+)\)/, `(${ANSI.BG_GREEN}${ANSI.FG_BLACK}+$1${ANSI.RESET}, ${ANSI.BG_RED}${ANSI.FG_BLACK}-$2${ANSI.RESET})`)
+      : line.text.replace(/\(\+(\d+), -(\d+)\)/, `(${ANSI.GREEN}+$1${ANSI.RESET}, ${ANSI.RED}-$2${ANSI.RESET})`)
     : line.text;
   let styled;
   if (kind === "header") {
@@ -847,8 +853,7 @@ export function renderSidebarRow(line, index, width, highlightedIndex) {
   if (highlighted) {
     // Wrap with bold + light-gray background + dark text across the full
     // width, re-asserting after every inner reset so the padding stays
-    // dark-on-light-gray. The colored counts inside keep their green/red
-    // codes, mirroring the top status bar.
+    // dark-on-light-gray. The counts inside keep their colored backgrounds.
     const wrapped = `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${styled}${ANSI.RESET}`;
     styled = wrapped.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}`);
   }

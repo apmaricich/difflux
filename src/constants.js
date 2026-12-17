@@ -26,6 +26,8 @@ export const ANSI = {
   UNDERLINE: "\x1b[4m",
   REVERSE: "\x1b[7m",
   BG_LIGHT_GRAY: "\x1b[48;5;250m",
+  BG_GREEN: "\x1b[42m",
+  BG_RED: "\x1b[41m",
   FG_BLACK: "\x1b[30m",
   ORANGE_BG: "\x1b[48;5;208m",
 };

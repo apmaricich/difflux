@@ -21,8 +21,9 @@ import path from "node:path";
 const TRACKED_EDIT_DELAY_MS = 3000;
 const UNTRACKED_EDIT_DELAY_MS = 2000;
 
-// index of the first argument after the script name (argv[0] = node, argv[1] = script)
-const [repoDir] = process.argv.slice(2);
+// Slice past argv[0] (node) and argv[1] (script) to get to the first argument.
+const ARGV_START_INDEX = 2;
+const [repoDir] = process.argv.slice(ARGV_START_INDEX);
 
 if (!repoDir) {
   console.error("Usage: node demo-driver.mjs <repoDir>");

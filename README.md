@@ -9,8 +9,6 @@ Difflux is a small command-line tool that turns Git's native `git diff` output i
 
 Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/difflux) — `npm install -g difflux` puts a `difflux` command on your `PATH` (see [Install](#install)). The OpenCode plugin ships inside the same package.
 
-## Hero
-
 ![Difflux two-pane view](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-demo.gif)
 
 *Live two-pane view: the changed-files tree on the left, the live diff on the right, updating as edits land.*

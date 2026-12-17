@@ -117,7 +117,9 @@ export function findNonBlankIndex(lines, index, direction = 1) {
  * below the cursor, "prev" = strictly above, both wrapping) and snaps it off
  * blank/skip lines (findNonBlankIndex). The target is the raw matched line —
  * the caller needs it for the horizontal pan, which must center the original
- * line's span — while the cursor is the snapped navigable line.
+ * line's span — while the cursor is the snapped navigable line, snapped in
+ * the direction the target moves the cursor (down when the target is below
+ * the cursor, up when above, including the wrap-around cases).
  * @param {string[]} lines - Content lines.
  * @param {Array<{lineIndex: number, spans: Array<{start: number, end: number}>}>} matches - Matches from findMatches / searchArgumentFor.
  * @param {number} cursor - Current cursor line index (clamped defensively).
@@ -127,11 +129,13 @@ export function findNonBlankIndex(lines, index, direction = 1) {
 export function resolveSearchNavTarget(lines, matches, cursor, direction) {
   try {
     if (!Array.isArray(lines) || lines.length === 0) return undefined;
+    const cursorClamped = Number.isFinite(Number(cursor)) ? Math.max(0, Math.floor(Number(cursor))) : 0;
     const target = direction === "prev"
-      ? prevMatchLine(matches, cursor)
-      : nextMatchLine(matches, cursor);
+      ? prevMatchLine(matches, cursorClamped)
+      : nextMatchLine(matches, cursorClamped);
     if (target === undefined) return undefined;
-    return { target, cursor: findNonBlankIndex(lines, target, 1) };
+    const snapDirection = target > cursorClamped ? 1 : -1;
+    return { target, cursor: findNonBlankIndex(lines, target, snapDirection) };
   } catch {
     return undefined;
   }

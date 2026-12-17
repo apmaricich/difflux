@@ -623,11 +623,24 @@ describe("resolveSearchNavTarget", () => {
     assert.deepStrictEqual(nav, { target: 1, cursor: 1 });
   });
 
-  test("prev direction snaps an anchor target", () => {
+  test("wrap-around prev snaps the anchor target toward the travel direction (down)", () => {
+    // Cursor at 0, no match above: prev wraps to the last match at line 3,
+    // which is a skipped anchor — the snap travels down toward the target and
+    // falls back up when nothing is navigable below it, landing at line 2.
+    const lines = ["a", "b", "c", "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m"];
+    const matches = [{ lineIndex: 3, spans: [{ start: 0, end: 1 }] }];
+    const nav = resolveSearchNavTarget(lines, matches, 0, "prev");
+    assert.deepStrictEqual(nav, { target: 3, cursor: 2 });
+  });
+
+  test("prev direction snaps an anchor target toward the direction of travel (up)", () => {
+    // Cursor at 2, match at 1 (anchor, skipped): the snap travels up from the
+    // target so the cursor lands on the previous navigable line (0), not back
+    // where it started.
     const lines = ["a", "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m", "b"];
     const matches = [{ lineIndex: 1, spans: [{ start: 0, end: 1 }] }];
     const nav = resolveSearchNavTarget(lines, matches, 2, "prev");
-    assert.deepStrictEqual(nav, { target: 1, cursor: 2 });
+    assert.deepStrictEqual(nav, { target: 1, cursor: 0 });
   });
 
   test("returns undefined when there are no matches", () => {

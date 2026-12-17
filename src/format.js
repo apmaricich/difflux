@@ -798,6 +798,7 @@ function renderUntracked(directory, prefix, indent = DEFAULT_INDENT) {
 export function formatHelp() {
   return `Usage:
   difflux [path]
+  difflux ui [path]
   difflux tree [path]
   difflux --watch [path]
   difflux tree --watch [path]
@@ -822,6 +823,7 @@ Config file:
     { "treeIndent": 1 }  // tree view connector/indent width in chars (0-10, default: 3)
     { "hunkDisplay": "stacked" }  // hunk rendering: "stacked" (default) or "inline"
     { "typewriterCursor": true }  // cursor stays centered in the window (default: false, no CLI flag)
+    { "sidebarWidth": 30 }  // sidebar width in columns (16-60, default: 30, no CLI flag)
   CLI flags override config file values.
 
 Keyboard shortcuts (watch mode):
@@ -841,6 +843,8 @@ Keyboard shortcuts (watch mode):
 
 Examples:
   difflux
+  difflux ui
+  difflux ui src
   difflux src
   difflux --context=3 src
   difflux --watch

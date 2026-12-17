@@ -28,6 +28,8 @@ async function main() {
       treeIndent,
       hunkDisplay,
       typewriterCursor,
+      // Reserved for the two-pane frame (phase 2); unused here for now.
+      sidebarWidth, // eslint-disable-line no-unused-vars
       wordWrap,
     } = parseArgs(process.argv);
 
@@ -36,7 +38,7 @@ async function main() {
       return;
     }
 
-    if (isWatchMode) {
+    if (command === "ui" || isWatchMode) {
       await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, hunkDisplay, typewriterCursor, wordWrap);
       return;
     }

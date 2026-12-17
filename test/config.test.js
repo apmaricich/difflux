@@ -292,3 +292,49 @@ describe("parseArgs word-wrap flag", () => {
     assert.strictEqual(result.wordWrap, true);
   });
 });
+
+describe("readConfig sidebarWidth", () => {
+  let tmpDir;
+  let configPath;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-sidebar-"));
+    configPath = resolve(tmpDir, "config.json");
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("default sidebarWidth is 30", () => {
+    const config = readConfig(resolve(tmpDir, "nonexistent.json"));
+    assert.strictEqual(config.sidebarWidth, 30);
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.hScrollStep, 1);
+    assert.strictEqual(config.treeIndent, 3);
+  });
+
+  test("valid sidebarWidth values are accepted unchanged", () => {
+    for (const value of [16, 30, 60]) {
+      writeFileSync(configPath, JSON.stringify({ sidebarWidth: value }));
+      const config = readConfig(configPath);
+      assert.strictEqual(config.sidebarWidth, value);
+    }
+  });
+
+  test("invalid sidebarWidth values throw descriptive error", () => {
+    const invalidValues = [15, 61, 2.5, "30", null];
+    for (const value of invalidValues) {
+      writeFileSync(configPath, JSON.stringify({ sidebarWidth: value }));
+      assert.throws(
+        () => readConfig(configPath),
+        (err) => {
+          assert.match(err.message, /"sidebarWidth"/);
+          assert.match(err.message, /an integer between 16 and 60/);
+          return true;
+        },
+        `expected error for sidebarWidth=${JSON.stringify(value)}`,
+      );
+    }
+  });
+});

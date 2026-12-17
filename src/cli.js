@@ -82,10 +82,11 @@ export function parseArgs(argv) {
     argv.slice(SCRIPT_PREFIX_LENGTH),
   );
 
-  // A leading "tree" is the command; everything else is a path target.
+  // A leading "tree" or "ui" is the command; everything else is a path target.
   const isTreeCommand = positional[0] === "tree";
-  const command = isTreeCommand ? "tree" : undefined;
-  const targetArg = isTreeCommand ? positional[1] : positional[0];
+  const isUiCommand = positional[0] === "ui";
+  const command = isUiCommand ? "ui" : isTreeCommand ? "tree" : undefined;
+  const targetArg = isUiCommand || isTreeCommand ? positional[1] : positional[0];
 
   const currentDir = flags.get("cwd") ?? process.cwd();
   const configPath = flags.get("config") ?? null;
@@ -115,6 +116,7 @@ export function parseArgs(argv) {
   const treeIndent = config.treeIndent;
   const hunkDisplay = config.hunkDisplay;
   const typewriterCursor = config.typewriterCursor;
+  const sidebarWidth = config.sidebarWidth;
 
   // --word-wrap forces the config file's wordWrap to true; otherwise the
   // config file's value (default false) is used.
@@ -170,6 +172,7 @@ export function parseArgs(argv) {
     treeIndent,
     hunkDisplay,
     typewriterCursor,
+    sidebarWidth,
     wordWrap,
   };
 }

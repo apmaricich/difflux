@@ -12,6 +12,9 @@ const CONFIG_FILE = join(CONFIG_DIR, "config.json");
 
 const MAX_TREE_INDENT = 10;
 
+const MIN_SIDEBAR_WIDTH = 16;
+const MAX_SIDEBAR_WIDTH = 60;
+
 const DEFAULT_CONFIG = {
   context: 0,
   hScrollStep: 1,
@@ -19,6 +22,7 @@ const DEFAULT_CONFIG = {
   hunkDisplay: "stacked",
   typewriterCursor: false,
   wordWrap: false,
+  sidebarWidth: 30,
 };
 
 /**
@@ -32,6 +36,7 @@ const DEFAULT_CONFIG = {
  * @throws {Error} If the hunkDisplay value is not "inline" or "stacked".
  * @throws {Error} If the typewriterCursor value is not a boolean.
  * @throws {Error} If the wordWrap value is not a boolean.
+ * @throws {Error} If the sidebarWidth value is not an integer between 16 and 60.
  */
 export function readConfig(configPath = null) {
   const file = configPath || CONFIG_FILE;
@@ -87,6 +92,18 @@ export function readConfig(configPath = null) {
       ) {
         throw new Error(
           `Invalid config: "treeIndent" must be a non-negative integer between 0 and ${MAX_TREE_INDENT}, got ${JSON.stringify(config.treeIndent)}.`,
+        );
+      }
+    }
+
+    if (config.sidebarWidth !== undefined) {
+      if (
+        !Number.isInteger(config.sidebarWidth) ||
+        config.sidebarWidth < MIN_SIDEBAR_WIDTH ||
+        config.sidebarWidth > MAX_SIDEBAR_WIDTH
+      ) {
+        throw new Error(
+          `Invalid config: "sidebarWidth" must be an integer between ${MIN_SIDEBAR_WIDTH} and ${MAX_SIDEBAR_WIDTH}, got ${JSON.stringify(config.sidebarWidth)}.`,
         );
       }
     }

@@ -10,6 +10,7 @@ import {
   searchArgumentFor,
   searchScrollOffset,
 } from "../src/search.js";
+import { resolveSearchNavTarget } from "../src/watch.js";
 
 const CLOSED = { open: false, query: "", confirmedQuery: null, error: null };
 
@@ -581,5 +582,62 @@ describe("searchScrollOffset", () => {
     assert.strictEqual(searchScrollOffset(undefined, undefined, undefined), 0);
     assert.strictEqual(searchScrollOffset(0, 0, 0), 0);
     assert.strictEqual(searchScrollOffset([], 80, 0), 0);
+  });
+});
+
+describe("resolveSearchNavTarget", () => {
+  // nextMatchLine is only reachable with a cursor below the match; the match
+  // cursor here starts at 0 so the forward target is the match.
+  test("returns { target, cursor } with the snapped cursor when the match line is navigable", () => {
+    const lines = ["a", "b", "c"];
+    const matches = [{ lineIndex: 1, spans: [{ start: 0, end: 1 }] }];
+    const nav = resolveSearchNavTarget(lines, matches, 0, "next");
+    assert.deepStrictEqual(nav, { target: 1, cursor: 1 });
+  });
+
+  test("snaps an anchor target to the nearest navigable line (forward first)", () => {
+    const lines = ["a", "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m", "b"];
+    const matches = [{ lineIndex: 1, spans: [{ start: 0, end: 1 }] }];
+    const nav = resolveSearchNavTarget(lines, matches, 0, "next");
+    assert.deepStrictEqual(nav, { target: 1, cursor: 2 }, "target stays the raw anchor line; cursor snaps down");
+  });
+
+  test("snaps an anchor target backward when nothing is navigable below it", () => {
+    const lines = ["a", "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m"];
+    const matches = [{ lineIndex: 1, spans: [{ start: 0, end: 1 }] }];
+    const nav = resolveSearchNavTarget(lines, matches, 0, "next");
+    assert.deepStrictEqual(nav, { target: 1, cursor: 0 }, "target stays the raw anchor line; cursor falls back up");
+  });
+
+  test("snaps a gap-marker target to the nearest navigable line", () => {
+    const lines = ["a", "\x1b[2m··· 5 unchanged lines ···\x1b[0m", "b"];
+    const matches = [{ lineIndex: 1, spans: [{ start: 0, end: 1 }] }];
+    const nav = resolveSearchNavTarget(lines, matches, 0, "next");
+    assert.deepStrictEqual(nav, { target: 1, cursor: 2 });
+  });
+
+  test("prev direction works", () => {
+    const lines = ["a", "b", "c"];
+    const matches = [{ lineIndex: 1, spans: [{ start: 0, end: 1 }] }];
+    const nav = resolveSearchNavTarget(lines, matches, 2, "prev");
+    assert.deepStrictEqual(nav, { target: 1, cursor: 1 });
+  });
+
+  test("prev direction snaps an anchor target", () => {
+    const lines = ["a", "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m", "b"];
+    const matches = [{ lineIndex: 1, spans: [{ start: 0, end: 1 }] }];
+    const nav = resolveSearchNavTarget(lines, matches, 2, "prev");
+    assert.deepStrictEqual(nav, { target: 1, cursor: 2 });
+  });
+
+  test("returns undefined when there are no matches", () => {
+    assert.strictEqual(resolveSearchNavTarget(["a", "b"], [], 0, "next"), undefined);
+    assert.strictEqual(resolveSearchNavTarget(["a", "b"], [], 1, "prev"), undefined);
+    assert.strictEqual(resolveSearchNavTarget(["a", "b"], undefined, 0, "next"), undefined);
+  });
+
+  test("returns undefined for non-array lines or garbage input", () => {
+    assert.strictEqual(resolveSearchNavTarget([], [{ lineIndex: 0, spans: [] }], 0, "next"), undefined);
+    assert.strictEqual(resolveSearchNavTarget(undefined, [{ lineIndex: 0, spans: [] }], 0, "next"), undefined);
   });
 });

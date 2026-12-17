@@ -240,6 +240,22 @@ describe("normalizeScrollState blank-skipping", () => {
     assert.strictEqual(state.cursor, 3, "Cursor snapped to the next non-blank line");
   });
 
+  test("snaps a stale cursor off an anchor line", () => {
+    // Cursor is stale: line 2 of the new content is a hunk anchor.
+    const lines = ["a", "b", "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m", "d", "e"];
+    const state = { cursor: 2, scrollOffset: 0 };
+    normalizeScrollState(state, lines.join("\n"), blankDims);
+    assert.strictEqual(state.cursor, 3, "Cursor snapped to the next navigable line past the anchor");
+  });
+
+  test("snaps a stale cursor off a gap-marker line", () => {
+    // Cursor is stale: line 2 of the new content is a gap marker.
+    const lines = ["a", "b", "\x1b[2m··· 5 unchanged lines ···\x1b[0m", "d", "e"];
+    const state = { cursor: 2, scrollOffset: 0 };
+    normalizeScrollState(state, lines.join("\n"), blankDims);
+    assert.strictEqual(state.cursor, 3, "Cursor snapped to the next navigable line past the gap marker");
+  });
+
   test("followBottom pin with a blank last line lands on the last non-blank line", () => {
     const lines = ["a", "b", "c", "d", "e", ""];
     const state = { cursor: 5, followBottom: true, scrollOffset: 0 };

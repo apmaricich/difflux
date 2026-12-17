@@ -20,8 +20,8 @@ import { buildRowModel, cursorRowFor } from "./wordwrap.js";
 /**
  * Move the cursor by delta lines, clamped to [0, lineCount - 1].
  * Returns 0 when lineCount <= 0. The destination is nominal — the caller is
- * responsible for snapping it off blank lines (see findNonBlankIndex), since
- * the cursor must never rest on a blank line.
+ * responsible for snapping it off blank/skip lines (see findNonBlankIndex), since
+ * the cursor must never rest on a blank or skip line.
  * @param {number} cursor - Current cursor line index.
  * @param {number} delta - Line delta (negative = up, positive = down).
  * @param {number} lineCount - Total content lines.
@@ -58,18 +58,39 @@ export function isBlankLine(line) {
 }
 
 /**
- * Index of the nearest non-blank line, starting AT `index` (clamped to
+ * Whether a content line is a skip line: it stays displayed but is treated as
+ * non-navigable — blank/formatting-only lines (the same sanitize-then-trim
+ * rule as isBlankLine), hunk anchor lines (`@@ -oldStart,oldCount +newStart,newCount @@`)
+ * and gap markers (`··· N unchanged lines ···`). Never throws.
+ * @param {string} line - Raw content line.
+ * @returns {boolean} True when the line is a blank or skip line.
+ */
+export function isSkipLine(line) {
+  try {
+    const trimmed = sanitizeForTerminal(line ?? "").trim();
+    if (trimmed === "") return true;
+    if (/^@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@/.test(trimmed)) return true;
+    if (/^···\s*\d+\s*unchanged lines\s*···$/.test(trimmed)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Index of the nearest navigable line, starting AT `index` (clamped to
  * [0, lines.length - 1]) and moving `direction` steps toward the target
  * (-1 = up/backward, +1 = down/forward). The search scans every line in the
- * direction of travel, then falls back to the opposite direction starting one
+ * direction of travel, skipping blank lines and hunk anchor/gap-marker lines
+ * (see isSkipLine), then falls back to the opposite direction starting one
  * step past the start line (index minus the search step) so the region already
- * scanned is not re-checked. Returns the clamped start index when no non-blank
- * line exists anywhere. Returns 0 for an empty lines array.
+ * scanned is not re-checked. Returns the clamped start index when no
+ * navigable line exists anywhere. Returns 0 for an empty lines array.
  * Pure function: no state, no I/O.
  * @param {string[]} lines - Content lines.
  * @param {number} index - Starting line index.
  * @param {number} [direction=1] - Step direction: -1 (up/backward) or +1 (down/forward).
- * @returns {number} Index of a non-blank line.
+ * @returns {number} Index of a navigable (non-blank, non-skip) line.
  */
 export function findNonBlankIndex(lines, index, direction = 1) {
   if (!Array.isArray(lines) || lines.length === 0) return 0;
@@ -78,16 +99,42 @@ export function findNonBlankIndex(lines, index, direction = 1) {
   const step = direction < 0 ? -1 : 1;
 
   for (let i = start; i >= 0 && i < lines.length; i += step) {
-    if (!isBlankLine(lines[i])) return i;
+    if (!isSkipLine(lines[i])) return i;
   }
 
   // Nothing in the search direction: search the opposite direction, starting
   // just outside the region already scanned.
   for (let i = start - step; i >= 0 && i < lines.length; i -= step) {
-    if (!isBlankLine(lines[i])) return i;
+    if (!isSkipLine(lines[i])) return i;
   }
 
   return start;
+}
+
+/**
+ * Resolve the cursor-navigation target for the search n/p keys. Looks up the
+ * nearest match line in the given direction ("next" = the match strictly
+ * below the cursor, "prev" = strictly above, both wrapping) and snaps it off
+ * blank/skip lines (findNonBlankIndex). The target is the raw matched line —
+ * the caller needs it for the horizontal pan, which must center the original
+ * line's span — while the cursor is the snapped navigable line.
+ * @param {string[]} lines - Content lines.
+ * @param {Array<{lineIndex: number, spans: Array<{start: number, end: number}>}>} matches - Matches from findMatches / searchArgumentFor.
+ * @param {number} cursor - Current cursor line index (clamped defensively).
+ * @param {"next"|"prev"} direction - "next" (down, n) or "prev" (up, p).
+ * @returns {{target: number, cursor: number}|undefined} The raw match line plus the snapped cursor line, or undefined when there is no match.
+ */
+export function resolveSearchNavTarget(lines, matches, cursor, direction) {
+  try {
+    if (!Array.isArray(lines) || lines.length === 0) return undefined;
+    const target = direction === "prev"
+      ? prevMatchLine(matches, cursor)
+      : nextMatchLine(matches, cursor);
+    if (target === undefined) return undefined;
+    return { target, cursor: findNonBlankIndex(lines, target, 1) };
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -144,7 +191,7 @@ export function prevFileHeaderIndex(headerOffsets, cursor) {
  * Pin a Shift+J/Shift+K jump target to the top of the visible window.
  * Mutates `state` in place (same pattern as normalizeScrollState): sets
  * the cursor to `destination`, sets followBottom when the destination is
- * the last non-blank line, and sets scrollOffset so the jumped-to header is
+ * the last navigable line (not a blank/skip line), and sets scrollOffset so the jumped-to header is
  * the first visible line — the file can then be reviewed below it, not
  * stranded at the bottom edge of the window.
  * normalizeScrollState keeps an in-window offset unchanged via
@@ -166,7 +213,7 @@ export function prevFileHeaderIndex(headerOffsets, cursor) {
  * at render time differs.
  * @param {{cursor: number, followBottom?: boolean, scrollOffset: number}} state - Mutable scroll state to update in place.
  * @param {number} destination - Target line index (the file header line).
- * @param {number} lastNonBlank - Index of the last non-blank line.
+ * @param {number} lastNonBlank - Index of the last navigable line (not a blank/skip line).
  * @param {Array<{lineIndex: number}>} [rows] - Row model for the content (wrap mode). When provided, scrollOffset is set to the first row of `destination`; otherwise it is set to `destination`.
  */
 export function pinHeaderToTop(state, destination, lastNonBlank, rows) {
@@ -483,10 +530,10 @@ export function resolveEditorTarget(lines, cursor, { isTree = false, indent = DE
  * The cursor-based model: when the state is following the bottom
  * (followBottom), the cursor is pinned to the last line so it follows newly
  * appended content across refreshes; otherwise the cursor is clamped into
- * [0, lineCount - 1]. The cursor is then snapped off any blank line
- * (findNonBlankIndex), so a refreshed/shrunken content never strands it on a
- * blank line — the followBottom pin therefore lands the cursor on the last
- * non-blank line, not the last raw line. The scroll offset is then derived
+ * [0, lineCount - 1]. The cursor is then snapped off any blank/skip line
+ * (findNonBlankIndex), so a refreshed/shrunken content never strands it on
+ * one — the followBottom pin therefore lands the cursor on the last
+ * navigable line, not the last raw line. The scroll offset is then derived
  * from the snapped cursor, clamped to [0, maxOffset].
  *
  * In the default (non-typewriter) mode the offset rule is edge-only:
@@ -521,9 +568,9 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
     state.cursor = Math.min(Math.max(0, state.cursor ?? 0), Math.max(0, lineCount - 1));
   }
 
-  // Snap the cursor off any blank line so refreshed/shrunken content never
-  // strands it on a blank line. The followBottom pin above lands on the last
-  // line, and this snap pulls it back onto the last non-blank line.
+  // Snap the cursor off any blank/skip line so refreshed/shrunken content
+  // never strands it on one. The followBottom pin above lands on the last
+  // line, and this snap pulls it back onto the last navigable line.
   state.cursor = findNonBlankIndex(lines, state.cursor, 1);
 
   if (wrap) {
@@ -990,23 +1037,23 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       const active = searchArgumentFor(lines, scrollState.cursor, search);
       if (active === null) return;
       if (active.matches.length > 0) {
-        const target = key === "n" ? nextMatchLine(active.matches, scrollState.cursor) : prevMatchLine(active.matches, scrollState.cursor);
-        if (target !== undefined) {
-          scrollState.cursor = target;
+        const nav = resolveSearchNavTarget(lines, active.matches, scrollState.cursor, key === "n" ? "next" : "prev");
+        if (nav) {
+          const target = nav.target;
+          const targetMatch = active.matches.find((m) => m.lineIndex === target);
+          const targetSpan = targetMatch && Array.isArray(targetMatch.spans) ? targetMatch.spans[0] : null;
+          scrollState.cursor = nav.cursor;
           scrollState.followBottom = scrollState.cursor === findNonBlankIndex(lines, lines.length - 1, -1);
           // Pan horizontally so the full matched term on the destination line
           // is visible (preferably centered); keep H=0 when the term fits there.
           // In wrap mode the wrapped match is visible without panning, so the
-          // horizontal-pan block is skipped entirely.
-          if (!wordWrap) {
-            const targetMatch = active.matches.find((m) => m.lineIndex === scrollState.cursor);
-            const targetSpan = targetMatch && Array.isArray(targetMatch.spans) ? targetMatch.spans[0] : null;
-            if (targetSpan) {
-              const dims = getTerminalDimensions();
-              const line = lines[scrollState.cursor] ?? "";
-              const maxOffset = Math.max(0, lineVisibleWidth(line) - dims.cols);
-              scrollState.hScrollOffset = searchScrollOffset(targetSpan, dims.cols, maxOffset);
-            }
+          // horizontal-pan block is skipped entirely. The pan centers the
+          // ORIGINAL matched line's term, not the snapped cursor line's.
+          if (!wordWrap && targetSpan) {
+            const dims = getTerminalDimensions();
+            const line = lines[target] ?? "";
+            const maxOffset = Math.max(0, lineVisibleWidth(line) - dims.cols);
+            scrollState.hScrollOffset = searchScrollOffset(targetSpan, dims.cols, maxOffset);
           }
         }
         render();
@@ -1081,10 +1128,10 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     const lines = prevContent ? prevContent.split("\n") : [];
     if (lines.length === 0) return;
 
-    // Shared last-non-blank line for the cursor keys below.
+    // Shared last navigable line for the cursor keys below.
     const lastNonBlank = findNonBlankIndex(lines, lines.length - 1, -1);
 
-    // Page Up: move the cursor one full page up, skipping blank lines
+    // Page Up: move the cursor one full page up, skipping blank/skip lines
     if (key === "\x1b[5~") {
       const dims = getTerminalDimensions();
       const pageRows = dims.rows - STATUS_BAR_ROWS;
@@ -1109,7 +1156,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       }
     }
 
-    // Page Down: move the cursor one full page down, skipping blank lines
+    // Page Down: move the cursor one full page down, skipping blank/skip lines
     if (key === "\x1b[6~") {
       const dims = getTerminalDimensions();
       const pageRows = dims.rows - STATUS_BAR_ROWS;
@@ -1133,7 +1180,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       }
     }
 
-    // Up arrow / k: move the cursor one line up, skipping blank lines
+    // Up arrow / k: move the cursor one line up, skipping blank/skip lines
     if (key === "k" || key === "\x1b[A") {
       const dest = moveCursor(scrollState.cursor, -1, scrollState.lineCount);
       scrollState.cursor = findNonBlankIndex(lines, dest, -1);
@@ -1141,7 +1188,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       render();
     }
 
-    // Down arrow / j: move the cursor one line down, skipping blank lines
+    // Down arrow / j: move the cursor one line down, skipping blank/skip lines
     if (key === "j" || key === "\x1b[B") {
       const dest = moveCursor(scrollState.cursor, 1, scrollState.lineCount);
       scrollState.cursor = findNonBlankIndex(lines, dest, 1);
@@ -1178,14 +1225,14 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       render();
     }
 
-    // g: jump the cursor to the first non-blank line
+    // g: jump the cursor to the first navigable line
     if (key === "g") {
       scrollState.cursor = findNonBlankIndex(lines, 0, 1);
       scrollState.followBottom = scrollState.cursor === lastNonBlank;
       render();
     }
 
-    // G: jump the cursor to the last non-blank line
+    // G: jump the cursor to the last navigable line
     if (key === "G") {
       scrollState.cursor = findNonBlankIndex(lines, lines.length - 1, -1);
       scrollState.followBottom = true;

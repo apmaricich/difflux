@@ -8,6 +8,7 @@ import {
   pinHeaderToTop,
   normalizeScrollState,
   isBlankLine,
+  isSkipLine,
   findNonBlankIndex,
 } from "../src/watch.js";
 
@@ -100,6 +101,20 @@ describe("normalizeScrollState", () => {
     assert.strictEqual(state.cursor, 50, "Cursor preserved at its absolute index");
     assert.strictEqual(state.maxScrollOffset, 92);
     assert.strictEqual(state.scrollOffset, 43, "Offset derived to keep the cursor visible: 50 - 8 + 1");
+  });
+
+  test("followBottom pin with a trailing anchor line lands on the last navigable line", () => {
+    const lines = ["a", "b", "c", "d", "e", "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m"];
+    const state = { cursor: 5, followBottom: true, scrollOffset: 0 };
+    normalizeScrollState(state, lines.join("\n"), DIMS);
+    assert.strictEqual(state.cursor, 4, "Pin lands on the last navigable line, not the trailing anchor");
+  });
+
+  test("followBottom pin with a trailing gap-marker line lands on the last navigable line", () => {
+    const lines = ["a", "b", "c", "d", "e", "\x1b[2m··· 5 unchanged lines ···\x1b[0m"];
+    const state = { cursor: 5, followBottom: true, scrollOffset: 0 };
+    normalizeScrollState(state, lines.join("\n"), DIMS);
+    assert.strictEqual(state.cursor, 4, "Pin lands on the last navigable line, not the trailing gap marker");
   });
 
   test("followBottom pins the cursor to the last line across refresh", () => {
@@ -212,6 +227,23 @@ describe("normalizeScrollState typewriterCursor", () => {
     assert.strictEqual(state.scrollOffset, 7, "Offset derived from the snapped cursor: 11 - 4");
   });
 
+  test("anchor-line snap: cursor on an anchor line snaps first, then the offset derives from the snapped cursor", () => {
+    // 20 lines, lines 9-10 are hunk anchors; cursor lands on anchor line 9.
+    const content = Array.from({ length: 20 }, (_, i) => (i === 9 || i === 10 ? "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m" : "line"));
+    const state = { cursor: 9, scrollOffset: 0 };
+    normalizeScrollState(state, content.join("\n"), DIMS, { typewriterCursor: true });
+    assert.strictEqual(state.cursor, 11, "Cursor snapped past anchor lines 9-10 to 11");
+    assert.strictEqual(state.scrollOffset, 7, "Offset derived from the snapped cursor: 11 - 4");
+  });
+
+  test("gap-line snap: cursor on a gap marker snaps off to the next navigable line", () => {
+    // 20 lines, lines 9-10 are gap markers; cursor lands on gap line 9.
+    const content = Array.from({ length: 20 }, (_, i) => (i === 9 || i === 10 ? "\x1b[2m··· 5 unchanged lines ···\x1b[0m" : "line"));
+    const state = { cursor: 9, scrollOffset: 0 };
+    normalizeScrollState(state, content.join("\n"), DIMS);
+    assert.strictEqual(state.cursor, 11, "Cursor snapped past gap lines 9-10 to 11");
+  });
+
   test("default mode (options omitted) is unchanged", () => {
     const state = { cursor: 50, scrollOffset: 0 };
     normalizeScrollState(state, CONTENT, DIMS);
@@ -288,6 +320,61 @@ describe("blank-line helpers", () => {
     assert.strictEqual(findNonBlankIndex(lines, 2, 1), 2, "forward search direction");
     assert.strictEqual(findNonBlankIndex(lines, 2, -1), 2, "backward search direction");
     assert.strictEqual(findNonBlankIndex([""], 0, 1), 0);
+  });
+
+  test("findNonBlankIndex skips anchor and gap lines forward to the next line", () => {
+    const lines = ["a", "@@ -10,4 +12,7 @@", "··· 5 unchanged lines ···", "c"];
+    assert.strictEqual(findNonBlankIndex(lines, 1, 1), 3, "skips anchor and gap lines forward");
+  });
+
+  test("findNonBlankIndex skips anchor and gap lines backward to the previous line", () => {
+    const lines = ["a", "@@ -10,4 +12,7 @@", "··· 5 unchanged lines ···", "c"];
+    assert.strictEqual(findNonBlankIndex(lines, 2, -1), 0, "skips gap and anchor lines backward");
+  });
+
+  test("findNonBlankIndex snaps past a leading anchor line at line 0", () => {
+    const lines = ["@@ -1,1 +1,1 @@", "b", "c"];
+    assert.strictEqual(findNonBlankIndex(lines, 0, 1), 1, "forward lands past the anchor");
+    assert.strictEqual(findNonBlankIndex(lines, 0, -1), 1, "backward falls back forward");
+  });
+
+  test("findNonBlankIndex falls back to the start index when every line is a skip line", () => {
+    const lines = ["@@ -1,1 +1,1 @@", "··· 5 unchanged lines ···", ""];
+    assert.strictEqual(findNonBlankIndex(lines, 1, 1), 1, "forward: nothing navigable, returns the start index");
+    assert.strictEqual(findNonBlankIndex(lines, 1, -1), 1, "backward: nothing navigable, returns the start index");
+  });
+
+  test("findNonBlankIndex skips ANSI-wrapped anchor and gap lines", () => {
+    const lines = ["a", "\x1b[2m@@ -10,4 +12,7 @@\x1b[0m", "\x1b[2m··· 5 unchanged lines ···\x1b[0m", "b"];
+    assert.strictEqual(findNonBlankIndex(lines, 1, 1), 3);
+    assert.strictEqual(findNonBlankIndex(lines, 2, -1), 0);
+  });
+});
+
+describe("isSkipLine", () => {
+  test("is true for blank and formatting-only lines", () => {
+    assert.strictEqual(isSkipLine("   "), true, "whitespace-only");
+    assert.strictEqual(isSkipLine("\x1b[2m\x1b[0m"), true, "ANSI-only");
+    assert.strictEqual(isSkipLine(""), true, "empty string");
+    assert.strictEqual(isSkipLine(undefined), true, "undefined input");
+    assert.strictEqual(isSkipLine(null), true, "null input");
+  });
+
+  test("is true for hunk anchor lines, bare and ANSI-wrapped", () => {
+    assert.strictEqual(isSkipLine("@@ -10,4 +12,7 @@"), true);
+    assert.strictEqual(isSkipLine("@@ -10 +12 @@"), true, "no counts");
+    assert.strictEqual(isSkipLine("\x1b[2m@@ -10,4 +12,7 @@\x1b[0m"), true, "dim-wrapped");
+  });
+
+  test("is true for gap markers, bare and ANSI-wrapped", () => {
+    assert.strictEqual(isSkipLine("··· 5 unchanged lines ···"), true);
+    assert.strictEqual(isSkipLine("\x1b[2m··· 5 unchanged lines ···\x1b[0m"), true, "dim-wrapped");
+  });
+
+  test("is false for normal content, file headers and no-newline markers", () => {
+    assert.strictEqual(isSkipLine("  1 │    7  hello"), false);
+    assert.strictEqual(isSkipLine("● mod ./file.js (+1, -2)"), false, "file header");
+    assert.strictEqual(isSkipLine("\\ No newline at end of file"), false, "no-newline marker");
   });
 });
 

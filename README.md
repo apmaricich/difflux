@@ -23,6 +23,7 @@ The tool was built to make it easier to review what an AI agent is changing in a
 - Limit output to a specific file or directory.
 - View changed files as a sorted directory tree with addition and deletion counts, including untracked files labeled "(New)".
 - Watch a repository for live changes using filesystem notifications plus periodic polling.
+- Two-pane view: `difflux ui [path]` — the changed-files tree in a left sidebar, the live diff in the main pane, and the sidebar highlight follows the file under the cursor.
 - Move and keep a highlighted cursor line while reviewing long outputs (optionally keep it centered in the window with the `typewriterCursor` config option).
 - Configure the watch refresh interval from 1 to 60,000 milliseconds.
 - Configurable number of context lines per diff (via `--context` or the config file).
@@ -204,6 +205,28 @@ Pressing `e` in watch mode opens the file under the cursor in your editor — in
 
 Pressing `/` in watch mode opens a regex search over the content lines — both the diff and the tree views — pre-filling the prompt with the confirmed query when one is set. The bottom bar shows the `/<query>` prompt as you type, with a `k/N` counter and the `line N/M` cursor position; matches highlight orange (background + bold) in the content — including on the cursor line, which keeps its full-width reverse video with the orange span on top of it. The search runs against the full content lines, not just the visible window, and matches per line (patterns containing newlines never match). `Enter` confirms the search — keeping the highlight while discarding the stale draft. `n` / `p` move the cursor between matched lines, wrapping around the ends — when the matched line is an `@@` anchor or an unchanged-count gap line, the cursor snaps to the nearest navigable line while the highlight and the `k/N` counter still track the matched line; when the matched term is off the screen, the view pans horizontally so the full term is visible on the destination line (preferably centered), keeping H=0 when the term fits there. `Esc` clears the search entirely, highlight included. An invalid regex highlights nothing while typing, and `Enter` on a broken regex rejects it with an inline red `Invalid regex: <error>` message in the bottom bar. The search survives content refreshes and cursor movement — matches recompute on every render. The search applies to watch mode only; there is no CLI flag.
 
+### Two-pane view
+
+`difflux ui [path]` opens a live two-pane view: a fixed-width changed-files tree in a left sidebar and the same live diff view `difflux --watch` renders in the main pane. The sidebar mirrors the data the watch tree shows — a flat `Staged:` section, then a nested `Modified:` tree, then a nested `Untracked:` tree — and the main pane renders the diff view with the same cursor and scroll behavior as watch mode. It uses the same `--interval`, `--context`, and `--word-wrap` flags as `--watch`:
+
+```bash
+difflux ui
+difflux ui src
+difflux ui --interval=250 src
+```
+
+As the cursor scrolls through the file contents, the file the cursor is within is highlighted in the sidebar (bold + light-gray background), and the sidebar scrolls to keep the highlighted line visible — independently of the main pane's scroll offset. The file rule is the same one `a` (stage) and `e` (editor) use — the nearest `● ` file header at-or-above the cursor — so the sidebar highlight, staging, and editor all agree about which file is "under" the cursor; when the cursor is above every header (or the diff is empty), no file is highlighted and the bottom bar omits the file segment.
+
+The `ui` command inherits the full watch key surface: `j`/`k` and arrow keys, `Page Up`/`Page Down`, `g`/`G`, `Shift+J`/`Shift+K`, `/` search with `n`/`p`, `a`/`A` staging, `c` commit dialog, `e` editor, pan keys (`h`/`l`, `Shift+H`/`Shift+L`), and `q`/`Ctrl+C` to quit. The pan keys and the `H x/y` indicator behave exactly like watch mode.
+
+The sidebar is display-only: it never consumes keys — every key acts on the main pane. The bottom status bar shows the file under the cursor as a `./<path>` segment (and `(sidebar hidden)` in narrow terminals). In word wrap mode the sidebar truncates with an ellipsis (never wraps) and the `H x/y` indicator stays inert — the same rule as watch mode in wrap mode.
+
+Below 100 columns the sidebar is hidden entirely: the main pane takes the full width and the bottom bar shows `(sidebar hidden)` in place of the file segment.
+
+The sidebar's requested width is configurable via `sidebarWidth` (columns, default `30`, range `16`–`60`, no CLI flag). The requested width is clamped so the main pane keeps at least 40 columns — including the 1-column divider — and the sidebar is hidden entirely below 100 columns.
+
+The two-pane view is the next evolution of `--watch`, not a replacement: `--watch`, `tree --watch`, and the one-shot view are unchanged.
+
 ### Ignore Files with `.diffluxignore`
 
 Create a `.diffluxignore` file to tell Difflux to ignore specific files and directories when watching for changes and when rendering the diff view. This is useful for excluding build output, generated files, or other noise. It filters untracked files in the diff view (tracked-file ignore filtering is not yet implemented).
@@ -260,7 +283,7 @@ Unpaired deletions render as `<old> │ —` with the whole line rendered in red
 
 ### Configuration File
 
-Difflux reads defaults from `~/.config/difflux/config.json`. Six settings are supported: `context`, `hScrollStep`, `treeIndent`, `hunkDisplay`, `typewriterCursor`, and `wordWrap`:
+Difflux reads defaults from `~/.config/difflux/config.json`. Seven settings are supported: `context`, `hScrollStep`, `treeIndent`, `hunkDisplay`, `typewriterCursor`, `wordWrap`, and `sidebarWidth`:
 
 ```json
 {
@@ -269,7 +292,8 @@ Difflux reads defaults from `~/.config/difflux/config.json`. Six settings are su
   "treeIndent": 1,
   "hunkDisplay": "stacked",
   "typewriterCursor": true,
-  "wordWrap": true
+  "wordWrap": true,
+  "sidebarWidth": 30
 }
 ```
 
@@ -279,6 +303,7 @@ Difflux reads defaults from `~/.config/difflux/config.json`. Six settings are su
 - `hunkDisplay` — how paired deletions and additions render. `"stacked"` (default) renders one line per deletion (red, gutter `<old> │ —`) followed by one line per addition (green, gutter `— │ <new>`), full-line coloring, no word-level diff; `"inline"` renders one line per pair with a word-level diff. No CLI flag overrides it.
 - `typewriterCursor` — boolean, default `false`, watch-mode only. When `true`, the cursor stays anchored to the middle of the visible window and the view scrolls to follow it (instead of edge-only scrolling); `Shift+J`/`Shift+K` still jump to a file header, but the view re-centers the header rather than pinning it to the top of the window. No CLI flag overrides it.
 - `wordWrap` — boolean, default `false`. When `true`, watch mode wraps long lines to the terminal width instead of requiring horizontal panning (the `h`/`l`/`Shift+H`/`Shift+L` pan keys and the `H x/y` indicator become inert); one-shot output wraps too, but only when stdout is a TTY — piped one-shot output stays raw. The `--word-wrap` CLI flag forces `wordWrap` on; there is no `--no-word-wrap` — drop the flag and the config value applies.
+- `sidebarWidth` — columns, default `30`, range `16`–`60`; no CLI flag override; clamped to `totalWidth − 41` so the main pane keeps ≥40 columns (including the divider); the sidebar is hidden entirely below 100-column terminals (bottom bar shows `(sidebar hidden)`).
 
 The CLI `--context` flag overrides the config file's context value; `hScrollStep`, `treeIndent`, `hunkDisplay`, and `typewriterCursor` have no CLI flag. `--word-wrap` forces `wordWrap` on regardless of the config file value — there is no `--no-word-wrap`, so to turn wrap mode off, drop the flag and set the config value to `false`. A missing or empty config file is fine (defaults apply). Use `--config=PATH` to point at a different file — useful for tests or alternate setups.
 
@@ -354,7 +379,9 @@ difflux/
 │   ├── constants.js       # ANSI codes and configuration constants
 │   ├── format.js          # Output formatting and sanitization
 │   ├── git.js             # Git command execution and parsing
+│   ├── sidebar.js         # Sidebar model builder (two-pane view)
 │   ├── terminal.js        # Terminal dimensions and rendering
+│   ├── ui.js              # Two-pane view lifecycle (sidebar + main pane)
 │   └── watch.js           # Live watch mode with filesystem monitoring
 ├── test/
 │   ├── difflux.test.js    # CLI integration tests
@@ -362,7 +389,10 @@ difflux/
 │   ├── format.test.js     # Formatting and sanitization tests
 │   ├── git.test.js        # Git parsing tests
 │   ├── resize.test.js     # Terminal resize handling tests
-│   └── terminal.test.js   # Terminal dimension and status bar tests
+│   ├── sidebar.test.js    # Sidebar model tests
+│   ├── terminal.test.js   # Terminal dimension and status bar tests
+│   ├── ui.test.js         # Two-pane view tests
+│   └── ui-frame.test.js   # Composite frame tests
 └── README.md              # User documentation
 ```
 

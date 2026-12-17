@@ -1,7 +1,9 @@
 # Tree Sidebar — Design Notes (task #130)
 
-> Status: **Approved pending implementation sign-off.** Awaiting task
-> creation and go-ahead to start. Not yet implemented.
+> Status: **Phases 1–4 shipped 2026-12-17.** `difflux ui` is implemented and
+> shipped. This document records the design options, the decisions made, and
+> the phase plan — the phase table and open questions below are kept as the
+> record of the process.
 > Goal of this document: record the design options for the two-pane
 > (sidebar + main view) interface, the recommended approach, the open
 > questions, and a phased implementation plan. Once the open questions are
@@ -15,6 +17,23 @@
 > 3. **Sidebar content** — nested directory tree, consistent with `difflux tree`.
 > 4. **Staged files** — collapsed flat at the top of the sidebar, matching
 >    `--watch`.
+
+## Completion (2026-12-17)
+
+Shipped:
+
+- `difflux ui` — new `src/ui.js` lifecycle (`runUi`, mirroring `runWatch`), CLI wiring, and `sidebarWidth` config (16–60, default 30, no CLI flag).
+- Sidebar + composite frame — `src/sidebar.js` model builder (`buildSidebarModel` / `findFileLineIndex` / `sidebarOffsetFor`), `renderUiFrame` in `src/terminal.js` (additive; `renderWatchFrame` unchanged), file-highlight sync with independent sidebar scroll, narrow-terminal fallback.
+- Full watch key surface through the composite frame — search, staging, editor, commit dialog, notices, pan keys, wrap mode (`--watch`/`tree --watch`/one-shot unchanged).
+- Docs — README two-pane section, configuration, and project-structure entries; AGENTS.md capability bullet.
+
+Intentionally deferred (task #139):
+
+- Shared-session refactor (extract a shared `runWatchSession` from `watch.js`).
+- Sidebar keyboard focus + navigation.
+- Search-in-sidebar matches.
+
+Not done: the phase-4 screenshot mentioned in the phase table — deliberately not generated in this pass; it needs a live two-pane run captured from a demo repo.
 
 ## 1. The feature
 

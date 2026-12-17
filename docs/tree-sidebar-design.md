@@ -123,13 +123,13 @@ The default section order mirrors the current watch tree: `Staged:` (flat, one l
 
 ### 3.5 Cursor → file sync (the core rule)
 
-The main pane resolves the file under the cursor with the **same rule the staging/editor paths already use** for the diff view (`resolveDiffViewFilePath`: nearest `● ` file header at-or-above the cursor, with fallback to the first file when the cursor is above every header). That rule is deliberately reused verbatim so `a`/`e`/sync agree about which file is "under" the cursor.
+The main pane resolves the file under the cursor with the **same rule the staging/editor paths already use** for the diff view (`resolveDiffViewFilePath`: nearest `● ` file header at-or-above the cursor). That rule is deliberately reused verbatim so `a`/`e`/sync agree about which file is "under" the cursor. When the cursor is above every header (or the diff is empty), the rule resolves to nothing — the sidebar shows no highlight, and the bottom bar omits the file segment.
 
 The sidebar highlight rule:
 
 - A file line renders **highlighted** (bold + accent color + faint background) iff its `path` equals the main view's current file.
-- The sidebar scrolls so the highlighted line stays visible in the sidebar's own window (sidebar offset is independent of the main view's scroll offset, following the same `ensureCursorVisible` pattern but with its own cursor — the highlighted line index).
-- When there is no `●` header at-or-above the cursor (empty diff), nothing is highlighted and the sidebar is dimmed with `Working tree clean.`.
+- The sidebar scrolls so the highlighted line stays visible in the sidebar's own window (sidebar offset is independent of the main view's scroll offset).
+- When the main view resolves no file (`resolveDiffViewFilePath` returns undefined — e.g. the cursor is above every `● ` header, or the diff is empty), nothing is highlighted and the bottom bar omits the file segment.
 
 Explicitly rejected: highlight-on-scroll / highlight-on-cursor-line-only. The rule above ("the file the cursor is within") is the most useful definition — moving into a gap line still highlights the file it belongs to.
 
@@ -181,7 +181,7 @@ Rejected: extracting a shared `runWatchSession` out of `watch.js`. That is a leg
 |-----------|-------------------|
 | Terminal too narrow for sidebar | Sidebar hidden, main pane full width, bottom bar shows `(sidebar hidden)` instead of the file segment. |
 | Empty diff / clean tree | Main pane: `Working tree clean.` (same as today). Sidebar: `Working tree clean.` dimmed. |
-| Cursor above the first `●` header | Sync falls back to the first file (same rule as `resolveDiffViewFilePath`). |
+| Cursor above the first `●` header | Sync resolves to nothing — no highlight, bottom bar omits the file segment (same rule as `resolveDiffViewFilePath`). |
 | Cursor on a gap/blank line | File rule still resolves (header at-or-above) — highlight does not flicker when moving across a gap. |
 | Staged + unstaged + untracked at the same time | Staged section at the top of the sidebar, flat; Modified and Untracked below, tree-shaped (mirrors watch mode). |
 | `Shift+J`/`Shift+K` jump to file headers | Same jump; sidebar highlight follows. |

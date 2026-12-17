@@ -11,6 +11,7 @@ import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrac
 import { readIgnorePatterns, createIgnoreFunction } from "./src/ignore.js";
 import { formatDiffOutput, formatTreeOutput, formatHelp } from "./src/format.js";
 import { runWatch } from "./src/watch.js";
+import { runUi } from "./src/ui.js";
 import { renderWrappedOutput } from "./src/wordwrap.js";
 import { getTerminalDimensions } from "./src/terminal.js";
 
@@ -28,8 +29,7 @@ async function main() {
       treeIndent,
       hunkDisplay,
       typewriterCursor,
-      // Reserved for the two-pane frame (phase 2); unused here for now.
-      sidebarWidth, // eslint-disable-line no-unused-vars
+      sidebarWidth,
       wordWrap,
     } = parseArgs(process.argv);
 
@@ -38,7 +38,12 @@ async function main() {
       return;
     }
 
-    if (command === "ui" || isWatchMode) {
+    if (command === "ui") {
+      await runUi(currentDir, relativeTarget, intervalMs, contextLines, hScrollStep, treeIndent, hunkDisplay, typewriterCursor, wordWrap, sidebarWidth);
+      return;
+    }
+
+    if (isWatchMode) {
       await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, hunkDisplay, typewriterCursor, wordWrap);
       return;
     }

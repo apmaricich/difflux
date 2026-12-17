@@ -200,3 +200,39 @@ export function findFileLineIndex(model, path) {
   }
   return -1;
 }
+
+/**
+ * Compute the sidebar's scroll offset that keeps the highlighted line visible
+ * within the visible window, clamped to [0, max(0, model.length - visibleRows)].
+ * When highlightedIndex is -1 (nothing highlighted) the offset is clamped to
+ * the same range without panicking — the caller keeps the current offset
+ * until the next highlight moves it. Pure function: no state, no I/O.
+ * Never throws.
+ * @param {Array<object>|null|undefined} model - Model lines from buildSidebarModel.
+ * @param {number} highlightedIndex - Index of the highlighted line (or -1 when nothing is highlighted).
+ * @param {number} visibleRows - Number of visible sidebar rows.
+ * @param {number} offset - Current sidebar scroll offset.
+ * @returns {number} New sidebar scroll offset, clamped to the valid range.
+ */
+export function sidebarOffsetFor(model, highlightedIndex, visibleRows, offset) {
+  const length = Array.isArray(model) ? model.length : 0;
+  const rows = Number.isFinite(Number(visibleRows)) && Number(visibleRows) >= 1
+    ? Math.floor(Number(visibleRows))
+    : 1;
+  const maxOffset = Math.max(0, length - rows);
+  const parsed = Number(offset);
+  const base = Number.isFinite(parsed) ? Math.min(Math.max(0, Math.floor(parsed)), maxOffset) : 0;
+  if (length === 0 || !Number.isInteger(highlightedIndex) || highlightedIndex < 0) {
+    return base;
+  }
+  const index = Math.min(highlightedIndex, length - 1);
+  let next;
+  if (index < base) {
+    next = index;
+  } else if (index >= base + rows) {
+    next = index - rows + 1;
+  } else {
+    next = base;
+  }
+  return Math.min(Math.max(0, next), maxOffset);
+}

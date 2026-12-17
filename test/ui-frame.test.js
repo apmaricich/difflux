@@ -1,0 +1,327 @@
+import { describe, test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert";
+import {
+  effectiveSidebarWidth,
+  renderSidebarRow,
+  renderUiFrame,
+} from "../src/terminal.js";
+import { sidebarOffsetFor as sidebarOffsetForHelper } from "../src/sidebar.js";
+
+// renderSidebarRow/renderUiFrame instrument process.stdout.write, so we
+// capture the output and strip ANSI escapes before asserting on visible text.
+let originalLines;
+let originalColumns;
+let originalStdoutWrite;
+
+function setDims(rows, cols) {
+  process.env.LINES = String(rows);
+  process.env.COLUMNS = String(cols);
+}
+
+function captureWrites(fn) {
+  const writes = [];
+  process.stdout.write = (chunk) => {
+    writes.push(String(chunk));
+    return true;
+  };
+  try {
+    fn();
+  } finally {
+    process.stdout.write = originalStdoutWrite;
+  }
+  return writes;
+}
+
+function stripAnsi(s) {
+  return s.replace(/\x1b\[[0-9;]*m/g, "");
+}
+
+function visibleLength(s) {
+  return stripAnsi(s).length;
+}
+
+function bottomBarFrom(writes, rows) {
+  const idx = writes.findIndex((w) => w === `\x1b[${rows};1H`);
+  assert(idx !== -1, "Should write a cursor position for the bottom bar");
+  return writes[idx + 1];
+}
+
+beforeEach(() => {
+  originalLines = process.env.LINES;
+  originalColumns = process.env.COLUMNS;
+  originalStdoutWrite = process.stdout.write;
+  setDims(10, 80);
+});
+
+afterEach(() => {
+  if (originalLines === undefined) delete process.env.LINES;
+  else process.env.LINES = originalLines;
+  if (originalColumns === undefined) delete process.env.COLUMNS;
+  else process.env.COLUMNS = originalColumns;
+  process.stdout.write = originalStdoutWrite;
+});
+
+describe("effectiveSidebarWidth", () => {
+  test("is hidden below 100 columns", () => {
+    assert.strictEqual(effectiveSidebarWidth(90, 30), 0);
+    assert.strictEqual(effectiveSidebarWidth(99, 30), 0);
+  });
+
+  test("clamps to cols - 41 so the main pane keeps at least 40 columns", () => {
+    assert.strictEqual(effectiveSidebarWidth(100, 60), 59);
+    assert.strictEqual(effectiveSidebarWidth(120, 60), 60);
+    assert.strictEqual(effectiveSidebarWidth(120, 30), 30);
+  });
+});
+
+describe("renderSidebarRow", () => {
+  test("renders a header line bold + dim, padded to the width", () => {
+    const row = renderSidebarRow({ kind: "header", text: "Staged:" }, 0, 20, -1);
+    assert(row.includes("\x1b[1m"), "header is bold");
+    assert(row.includes("\x1b[2m"), "header is dim");
+    assert.strictEqual(visibleLength(row), 20);
+    assert(stripAnsi(row).trimEnd().length <= 20);
+  });
+
+  test("renders a dir line dim", () => {
+    const row = renderSidebarRow({ kind: "dir", path: "src", text: "└── src/" }, 0, 20, -1);
+    assert(row.includes("\x1b[2m"), "dir is dim");
+    assert(row.includes("src/"), "dir text kept");
+  });
+
+  test("renders an empty state line dim", () => {
+    const row = renderSidebarRow({ kind: "empty", text: "Working tree clean." }, 0, 30, -1);
+    assert(row.includes("\x1b[2m"), "empty is dim");
+    assert(row.includes("Working tree clean."));
+  });
+
+  test("renders a staged file line with a dim (staged) suffix", () => {
+    const row = renderSidebarRow({ kind: "file", path: "src/a.js", text: "src/a.js (+3, -1)", staged: true }, 0, 40, -1);
+    assert(row.includes("(staged)"), "staged suffix rendered");
+    assert(row.includes("\x1b[2m"), "suffix is dim");
+    assert(!row.includes("\x1b[1m"), "file line is not bold");
+  });
+
+  test("truncates long file lines with a trailing ellipsis", () => {
+    const line = { kind: "file", path: "src/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r.js", text: "src/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r.js (+3, -1)" };
+    const row = renderSidebarRow(line, 0, 30, -1);
+    assert(row.endsWith("…"), "truncated with ellipsis");
+    assert.strictEqual(visibleLength(row), 30);
+  });
+
+  test("pads a short highlighted line across the full width with the background", () => {
+    const row = renderSidebarRow({ kind: "file", path: "c.js", text: "├── c.js (+1, -0)" }, 2, 30, 2);
+    assert(row.includes("\x1b[1m"), "highlighted row is bold");
+    assert(row.includes("\x1b[48;5;250m"), "highlighted row has the background");
+    // The background is padded across the full width (spaces after the text).
+    const plain = stripAnsi(row);
+    assert.strictEqual(plain.length, 30, "row pads to exactly the width");
+    assert(plain.endsWith(" ".repeat(10)), "padding sits inside the highlight");
+  });
+
+  test("does not highlight non-matching rows", () => {
+    const row = renderSidebarRow({ kind: "file", path: "c.js", text: "├── c.js (+1, -0)" }, 2, 30, 3);
+    assert(!row.includes("\x1b[1m"), "not bold");
+    assert(!row.includes("\x1b[48;5;250m"), "not highlighted");
+  });
+});
+
+describe("renderUiFrame", () => {
+  function sidebarFor(lines, highlightedIndex, scrollOffset = 0) {
+    return { lines, highlightedIndex, scrollOffset };
+  }
+
+  function modelLines() {
+    return [
+      { kind: "header", text: "Modified:" },
+      { kind: "dir", path: "src", text: "└── src/" },
+      { kind: "file", path: "src/a.js", text: "    ├── a.js (+3, -1)", additions: 3, deletions: 1 },
+      { kind: "file", path: "src/lib/b.js", text: "    └── b.js (+2, -0)", additions: 2, deletions: 0 },
+    ];
+  }
+
+  test("renders the full-width top bar, middle rows (sidebar + divider + main) and bottom bar", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 1, lineCount: 3 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), 2), state, "fix: bug", "2 files changed, +5 -1", "myrepo", "main", { sidebarWidth: 30 });
+    });
+    const written = writes.join("");
+    assert(written.includes("myrepo: fix: bug"), "top bar carries the commit message");
+    assert(written.includes("2 files changed"), "top bar carries the summary");
+    // Middle rows: sidebar column + divider + main pane
+    const middleWrite = writes.find((w) => w.includes("line1"));
+    assert(middleWrite, "middle rows rendered");
+    const rows = middleWrite.split("\n");
+    assert(rows[0].includes("Modified:"), "sidebar header row rendered");
+    assert(rows[0].includes("│"), "divider column rendered");
+    assert(rows[0].includes("line1"), "main pane row rendered");
+    // Bottom bar
+    const bottom = stripAnsi(bottomBarFrom(writes, 10));
+    assert(bottom.includes("main"), "bottom bar shows the branch");
+    assert(bottom.includes("line 2/3"), "bottom bar shows the cursor position");
+    assert(bottom.includes("./src/a.js"), "bottom bar shows the highlighted file");
+  });
+
+  test("highlights the sidebar file line matching the highlight index", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 1, lineCount: 3 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), 2), state, "fix: bug", null, "myrepo", "main", { sidebarWidth: 30 });
+    });
+    const rows = writes.find((w) => w.includes("line1")).split("\n");
+    const highlighted = rows.filter((r) => r.includes("\x1b[48;5;250m"));
+    assert.strictEqual(highlighted.length, 1, "exactly one sidebar row is highlighted");
+    assert(stripAnsi(highlighted[0]).includes("a.js"), "the highlighted row is the a.js file line");
+  });
+
+  test("hides the sidebar below 100 columns and shows the hidden marker in the bottom bar", () => {
+    setDims(10, 90);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 1, lineCount: 3 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), 2), state, "fix: bug", null, "myrepo", "main", { sidebarWidth: 30 });
+    });
+    const middleWrite = writes.find((w) => w.includes("line1"));
+    const rows = middleWrite.split("\n");
+    assert(!rows.some((r) => r.includes("│")), "no divider in narrow mode");
+    const plain = middleWrite.replace(/\x1b\[[0-9;]*m/g, "");
+    assert(!plain.includes("Modified:"), "no sidebar content");
+    const bottom = stripAnsi(bottomBarFrom(writes, 10));
+    assert(bottom.includes("(sidebar hidden)"), "bottom bar shows the hidden marker");
+    assert(!bottom.includes("a.js"), "no file segment");
+  });
+
+  test("clamps the sidebar to cols - 41 and keeps the main pane at 40 columns", () => {
+    setDims(10, 100);
+    const content = "a".repeat(50);
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 1 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), -1), state, "fix: bug", null, "myrepo", "main", { sidebarWidth: 60 });
+    });
+    const middleWrite = writes.find((w) => w.includes("a".repeat(10)));
+    assert(middleWrite, "middle rows rendered");
+    // Effective sidebar = 100 - 41 = 59, divider = 1, main pane = 40.
+    const firstRow = stripAnsi(middleWrite).split("\n")[0];
+    assert.strictEqual(firstRow.slice(59, 60), "│", "divider at column 60");
+    assert.strictEqual(firstRow.slice(60).length, 40, "main pane is exactly 40 columns");
+    assert(firstRow.slice(60).startsWith("aaaa"), "main pane content starts right after the divider");
+  });
+
+  test("truncates a too-long sidebar file line to the effective width", () => {
+    setDims(10, 100);
+    const longText = "src/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r.js (+3, -1)";
+    const sidebar = sidebarFor([{ kind: "file", path: "src/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r.js", text: longText }], 0);
+    const content = "line1\nline2";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebar, state, "fix: bug", null, "myrepo", "main", { sidebarWidth: 30 });
+    });
+    const middleWrite = writes.find((w) => w.includes("line1"));
+    const rows = middleWrite.split("\n");
+    const sidebarRow = rows[0];
+    const plainSidebar = stripAnsi(sidebarRow).slice(0, 30);
+    assert(plainSidebar.endsWith("…"), "sidebar row truncated with an ellipsis");
+    assert.strictEqual(plainSidebar.length, 30);
+  });
+
+  test("highlights the cursor line in the main pane with reverse video", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 1, lineCount: 3 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), 2), state, "fix: bug", null, "myrepo", "main", { sidebarWidth: 30 });
+    });
+    const rows = writes.find((w) => w.includes("line1")).split("\n");
+    const highlighted = rows.filter((r) => r.includes("\x1b[7m"));
+    assert.strictEqual(highlighted.length, 1, "exactly one main row is highlighted");
+    assert(highlighted[0].includes("line2"), "the cursor row (line2) is highlighted");
+  });
+
+  test("wrap mode: main pane wraps and clips rows; sidebar stays single-line", () => {
+    setDims(12, 100);
+    // 100 cols - 30 sidebar - 1 divider = 69 main columns.
+    const longLine = "a".repeat(200);
+    const content = `${longLine}\nline2`;
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), -1), state, "fix: bug", null, "myrepo", "main", { wrap: true, sidebarWidth: 30 });
+    });
+    const middleWrite = writes.find((w) => w.includes("a".repeat(10)));
+    assert(middleWrite, "middle rows rendered");
+    const rows = stripAnsi(middleWrite).split("\n");
+    assert(rows[0].includes("a".repeat(69)), "first wrapped row reaches the full main width (69)");
+    assert(rows[1].includes("a".repeat(69)), "second wrapped row reaches the full main width");
+    assert(rows.some((r) => stripAnsi(r).endsWith("line2")), "line2 renders in the main pane");
+    // Every middle row is sidebar (30) + divider (1) + main (<= 69) = <= 100.
+    for (const row of rows) {
+      assert(row.length <= 100, "row stays within the terminal width");
+    }
+    // Wrapped main rows are never longer than the main pane (no horizontal pan).
+    const firstRowMain = rows[0].slice(31);
+    assert(firstRowMain.length <= 69, "main pane wraps to 69 columns");
+  });
+
+  test("bottom bar shows line position, branch, pan indicator and dot-slash file segment", () => {
+    setDims(12, 100);
+    // A 100-char line forces horizontal overflow in the 69-col main pane.
+    const content = "a".repeat(100);
+    const sidebar = sidebarFor([{ kind: "file", path: "src/a.js", text: "├── a.js (+3, -1)" }], 0);
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 1, hScrollOffset: 0, maxHOffset: 31 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebar, state, "fix: bug", null, "myrepo", "main", { sidebarWidth: 30 });
+    });
+    const bottom = stripAnsi(bottomBarFrom(writes, 12));
+    assert(bottom.includes("main"), "branch present");
+    assert(bottom.includes("line 1/1"), "line position present");
+    assert(bottom.includes("./src/a.js"), "dot-slash file segment present");
+    assert(bottom.includes("H 0/31"), "pan indicator present when overflowing");
+  });
+
+  test("bottom bar omits the pan indicator when nothing overflows", () => {
+    setDims(12, 100);
+    const content = "short";
+    const sidebar = sidebarFor(modelLines(), -1);
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 1, hScrollOffset: 0, maxHOffset: 0 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebar, state, "fix: bug", null, "myrepo", "main", { sidebarWidth: 30 });
+    });
+    const bottom = stripAnsi(bottomBarFrom(writes, 12));
+    assert(!bottom.includes("H "), "no pan indicator when maxHOffset is 0");
+    assert(!bottom.includes("./"), "no file segment when nothing is highlighted");
+  });
+});
+
+describe("sidebarOffsetFor (frame-level)", () => {
+  const model = [
+    { kind: "header", text: "Modified:" },
+    { kind: "file", path: "a.js", text: "├── a.js (+1, -0)" },
+    { kind: "file", path: "b.js", text: "└── b.js (+2, -0)" },
+    { kind: "file", path: "c.js", text: "├── c.js (+1, -0)" },
+    { kind: "file", path: "d.js", text: "└── d.js (+1, -0)" },
+    { kind: "file", path: "e.js", text: "├── e.js (+1, -0)" },
+  ];
+
+  test("keeps the highlighted line visible (offset grows)", () => {
+    expectSidebarOffset(4, 2, 3);
+  });
+
+  test("clamps the offset to the maximum", () => {
+    assert.strictEqual(sidebarOffsetForHelper(model, 5, 3, 5), 3);
+  });
+
+  test("empty model settles at 0", () => {
+    assert.strictEqual(sidebarOffsetForHelper([], -1, 3, 5), 0);
+  });
+
+  test("-1 highlight keeps the clamped current offset", () => {
+    assert.strictEqual(sidebarOffsetForHelper(model, -1, 3, 2), 2);
+  });
+
+  function expectSidebarOffset(highlight, offset, visibleRows) {
+    const next = sidebarOffsetForHelper(model, highlight, visibleRows, offset);
+    assert(highlight >= next && highlight < next + visibleRows, "highlighted line stays in the visible window");
+  }
+});

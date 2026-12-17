@@ -735,3 +735,275 @@ export function setupRawInput() {
     process.stdin.pause();
   };
 }
+
+/**
+ * Minimum total terminal width at which the sidebar is shown. Below this
+ * width the sidebar is hidden entirely (main pane takes full width) and the
+ * bottom bar renders `(sidebar hidden)` instead of the file segment.
+ */
+const MIN_SIDEBAR_COLS = 100;
+
+/** Minimum columns the main pane must always keep (divider included). */
+const MAIN_PANE_MIN_COLS = 40;
+
+/**
+ * Effective sidebar width in columns for the current terminal dimensions:
+ * 0 (sidebar hidden) below MIN_SIDEBAR_COLS, otherwise the requested
+ * sidebarWidth clamped so the main pane never drops below 40 columns
+ * (the 1-column divider comes out of the main-pane budget).
+ * @param {number} cols - Total terminal width in columns.
+ * @param {number} sidebarWidth - Requested sidebar width in columns.
+ * @returns {number} Effective sidebar width in columns (0 = hidden).
+ */
+export function effectiveSidebarWidth(cols, sidebarWidth) {
+  const total = Number.isFinite(Number(cols)) ? Math.floor(Number(cols)) : 0;
+  if (total < MIN_SIDEBAR_COLS) return 0;
+  const requested = Math.floor(Number(sidebarWidth));
+  const narrowed = Math.max(0, total - MAIN_PANE_MIN_COLS - 1);
+  const safe = Number.isFinite(requested) ? requested : 0;
+  return Math.max(0, Math.min(safe, narrowed));
+}
+
+/** Width of the divider column between the sidebar and the main pane. */
+const DIVIDER_COLS = 1;
+
+/** Default requested sidebar width in columns. */
+const DEFAULT_SIDEBAR_WIDTH = 30;
+
+/**
+ * Truncate an ANSI-carrying line to a maximum visible width, keeping the
+ * left edge and appending an ellipsis. Escape sequences are carried verbatim;
+ * when truncation cuts the line, any open SGR state is closed with a reset
+ * and the ellipsis is appended as a plain character.
+ * @param {string} line - Line to truncate (may contain ANSI SGR sequences).
+ * @param {number} cols - Maximum visible width in columns (including the ellipsis).
+ * @returns {string} Truncated line.
+ */
+function truncateRightWithEllipsis(line, cols) {
+  if (!line || cols <= 0) return "";
+  if (lineVisibleWidth(line) <= cols) return line;
+  const parts = [];
+  let visible = 0;
+  let i = 0;
+  while (i < line.length && visible < cols - 1) {
+    const ch = line[i];
+    const seq = line.slice(i).match(/^\x1b\[[0-9;]*m/);
+    if (ch === "\x1b" && seq) {
+      parts.push(seq[0]);
+      i += seq[0].length;
+      continue;
+    }
+    parts.push(ch);
+    visible += 1;
+    i += 1;
+  }
+  parts.push(ANSI.RESET, "…");
+  return parts.join("");
+}
+
+/**
+ * Render one sidebar model line as a single visible row of exactly `width`
+ * (ANSI-free visible) columns. Styling mirrors the sidebar model's kinds:
+ * headers are bold+dim, dir/empty lines are dim, file lines render plain (with
+ * the ` (New)` suffix staying plain), staged file lines append a dim trailing
+ * `(staged)` suffix, and the highlighted line is bold + light-gray background
+ * with the background padded across the full width. Long text is right-
+ * truncated with a "…" suffix; every non-empty row is padded to exactly `width`
+ * columns (inside the highlight when present).
+ * @param {string|null} width - Target visible columns.
+ * @param {number} index - Absolute model-line index of this row.
+ * @param {number} highlightedIndex - Absolute index of the highlighted line (-1 = none).
+ * @param {object|null} line - Model line to render (kind/text/staged).
+ * @returns {string} Rendered row (ANSI-carrying, exactly `width` visible columns).
+ */
+export function renderSidebarRow(line, index, width, highlightedIndex) {
+  if (width < 1) return "";
+  const highlighted = Number.isInteger(highlightedIndex) && highlightedIndex >= 0 && index === highlightedIndex;
+  if (!line || typeof line !== "object" || typeof line.text !== "string") {
+    const padded = " ".repeat(width);
+    if (!highlighted) return padded;
+    return `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${padded}${ANSI.RESET}`;
+  }
+  const kind = line.kind;
+  let styled;
+  if (kind === "header") {
+    styled = `${ANSI.BOLD}${ANSI.DIM}${line.text}${ANSI.RESET}`;
+  } else if (kind === "dir" || kind === "empty") {
+    styled = `${ANSI.DIM}${line.text}${ANSI.RESET}`;
+  } else if (kind === "file" && line.staged) {
+    styled = `${line.text} ${ANSI.DIM}(staged)${ANSI.RESET}`;
+  } else {
+    styled = line.text;
+  }
+  styled = truncateRightWithEllipsis(styled, width);
+  const visible = lineVisibleWidth(styled);
+  if (visible < width) styled = `${styled}${" ".repeat(width - visible)}`;
+  if (highlighted) {
+    // Wrap with bold + light-gray background across the full width,
+    // re-asserting after every inner reset so the padding stays highlighted.
+    const wrapped = `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${styled}${ANSI.RESET}`;
+    styled = wrapped.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}`);
+  }
+  return styled;
+}
+
+/**
+ * Render the two-pane `difflux ui` frame: full-width top status bar, middle
+ * rows (sidebar column + 1-column divider + main pane), and a full-width
+ * bottom status bar with the file segment. The main pane reuses the same
+ * semantics as renderWatchFrame (non-wrap: slice visible lines, truncate with
+ * hScrollOffset, highlight the cursor line; wrap: buildRowModel over the main
+ * pane width, scroll by physical rows, highlight every row of the cursor's
+ * logical line) but is drawn only within the main-pane column budget.
+ * Rendered with no scroll region past the content area; cursor/reset
+ * discipline matches renderWatchFrame.
+ * @param {string} content - Content to display (diff body).
+ * @param {{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}} [sidebar] - Sidebar model: `lines` are the model lines from buildSidebarModel (plain, already sanitized); `highlightedIndex` is the file line to bold + background (-1 = none); `scrollOffset` is the sidebar's row offset (clamped defensively). Array input is accepted and treated as `{ lines: sidebar }`.
+ * @param {{scrollOffset: number, maxScrollOffset: number, hScrollOffset: number, maxHOffset: number, cursor?: number, lineCount?: number}} state - Main-pane scroll state (same shape as renderWatchFrame's state).
+ * @param {string} commitMessage - The most recent commit message.
+ * @param {string} [summary] - Optional diff summary shown in the top status bar.
+ * @param {string} folderName - Name of the folder the command was run within.
+ * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
+ * @param {{wrap?: boolean, sidebarWidth?: number}} [options] - `wrap` renders the main pane as wrapped rows (default: false); `sidebarWidth` is the requested sidebar width in columns (default: 30). The sidebar is hidden entirely below 100 columns.
+ */
+export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
+  const wrap = Boolean(options && options.wrap);
+  const sidebarRequested = Number.isFinite(Number(options && options.sidebarWidth)) ? Math.floor(Number(options.sidebarWidth)) : DEFAULT_SIDEBAR_WIDTH;
+  const dims = getTerminalDimensions();
+  const lines = typeof content === "string" ? content.split("\n") : [];
+  const totalLines = lines.length;
+  // Clamp the cursor defensively: it may be missing or out of range.
+  const cursor = totalLines > 0
+    ? Math.min(Math.max(0, state && Number.isFinite(Number(state.cursor)) ? Math.floor(Number(state.cursor)) : 0), totalLines - 1)
+    : null;
+  // Reserve 1 row for the top status bar and 1 row for the bottom status bar.
+  const visibleRows = Math.max(1, dims.rows - STATUS_BAR_ROWS);
+
+  // Resolve the sidebar block: a plain array is accepted and treated as the
+  // `lines` payload; a missing/null sidebar hides it (full-width main pane).
+  let sidebarLines = [];
+  let highlightedIndex = -1;
+  let sidebarOffset = 0;
+  if (Array.isArray(sidebar)) {
+    sidebarLines = sidebar;
+  } else if (sidebar && typeof sidebar === "object") {
+    if (Array.isArray(sidebar.lines)) sidebarLines = sidebar.lines;
+    highlightedIndex = Number.isInteger(sidebar.highlightedIndex) ? sidebar.highlightedIndex : -1;
+    if (Number.isFinite(Number(sidebar.scrollOffset))) sidebarOffset = Math.floor(Number(sidebar.scrollOffset));
+  }
+  const effSidebarWidth = effectiveSidebarWidth(dims.cols, sidebarRequested);
+  const sidebarHidden = effSidebarWidth <= 0;
+  const mainCols = sidebarHidden ? dims.cols : dims.cols - effSidebarWidth - DIVIDER_COLS;
+  const sidebarMaxOffset = Math.max(0, sidebarLines.length - visibleRows);
+  sidebarOffset = Math.min(Math.max(0, sidebarOffset), sidebarMaxOffset);
+
+  // Build the visible main-pane rows. Wrap mode scrolls by physical rows and
+  // keeps the cursor as a logical line index; non-wrap scrolls by logical lines.
+  const renderedMainRows = [];
+  let maxHOffset = 0;
+  let hScrollOffset = 0;
+  if (wrap) {
+    const rows = buildRowModel(lines, mainCols);
+    const maxRowOffset = Math.max(0, rows.length - visibleRows);
+    const rowOffset = Math.min(Math.max(0, state && Number.isFinite(Number(state.scrollOffset)) ? Math.floor(Number(state.scrollOffset)) : 0), maxRowOffset);
+    state.scrollOffset = rowOffset; // row-based scroll offset
+    state.maxHOffset = 0;
+    state.hScrollOffset = 0;
+    const visibleRowsData = rows.slice(rowOffset, rowOffset + visibleRows);
+    for (const row of visibleRowsData) {
+      const logicalIndex = row && typeof row === "object" ? row.lineIndex : -1;
+      const line = row && typeof row.text === "string" ? row.text : "";
+      if (cursor !== null && logicalIndex === cursor) {
+        renderedMainRows.push(highlightLine(line, mainCols, 0));
+        continue;
+      }
+      renderedMainRows.push(line);
+    }
+  } else {
+    const maxOffset = Math.max(0, totalLines - visibleRows);
+    const startLine = Math.min(Math.max(0, state && Number.isFinite(Number(state.scrollOffset)) ? Math.floor(Number(state.scrollOffset)) : 0), maxOffset);
+    state.scrollOffset = startLine;
+    const visibleLines = lines.slice(startLine, startLine + visibleRows);
+    maxHOffset = maxHorizontalOffset(visibleLines, mainCols);
+    hScrollOffset = Math.min(Math.max(0, state && Number.isFinite(Number(state.hScrollOffset)) ? Math.floor(Number(state.hScrollOffset)) : 0), maxHOffset);
+    state.hScrollOffset = hScrollOffset;
+    state.maxHOffset = maxHOffset;
+    for (let i = 0; i < visibleLines.length; i++) {
+      const absoluteIndex = startLine + i;
+      if (cursor !== null && absoluteIndex === cursor) {
+        renderedMainRows.push(highlightLine(visibleLines[i], mainCols, hScrollOffset));
+        continue;
+      }
+      renderedMainRows.push(truncateLineToWidth(visibleLines[i], mainCols, hScrollOffset));
+    }
+  }
+
+  // Top status bar (full width, with optional diff summary)
+  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
+
+  // Bottom status bar: branch, line position, file segment and the horizontal
+  // pan indicator (left), with the watching/quit text right-aligned. The
+  // watching text keeps right priority — the left segment is truncated with
+  // an ellipsis first, keeping the same right-priority truncation style as
+  // renderWatchFrame.
+  const rightText = "Watching... (q to quit)";
+  const branch = branchName ? sanitizeForTerminal(branchName) : "";
+  const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
+  let fileSegment = "";
+  if (sidebarHidden) {
+    fileSegment = "(sidebar hidden)";
+  } else if (highlightedIndex >= 0 && highlightedIndex < sidebarLines.length) {
+    const highlightedLine = sidebarLines[highlightedIndex];
+    if (highlightedLine && highlightedLine.kind === "file" && typeof highlightedLine.path === "string" && highlightedLine.path !== "") {
+      fileSegment = `./${sanitizeForTerminal(highlightedLine.path)}`;
+    }
+  }
+  const panIndicator = !wrap && maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
+  const leftText = [branch, lineSegment, fileSegment, panIndicator].filter(Boolean).join(" · ");
+
+  const maxWidth = dims.cols;
+  let right = rightText;
+  let left = leftText;
+  if (right.length > maxWidth - 1) {
+    // Right-aligned text alone is too wide: give it the whole bar and truncate it.
+    right = `${right.slice(0, Math.max(0, maxWidth - 2))}…`; // eslint-disable-line no-magic-numbers
+    left = "";
+  } else {
+    const leftBudget = Math.max(0, maxWidth - right.length - 1);
+    if (left.length > leftBudget) {
+      left = `${left.slice(0, Math.max(0, leftBudget - 1))}…`;
+    }
+  }
+  const gap = Math.max(0, maxWidth - left.length - right.length);
+  const bottomVisible = `${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
+  const bottomStatusBar = truncateLineToWidth(
+    `${ANSI.DIM}${bottomVisible}${ANSI.RESET}`,
+    dims.cols,
+  );
+
+  // Assemble the middle rows: sidebar column + divider + main pane.
+  const middleRows = [];
+  for (let i = 0; i < visibleRows; i++) {
+    const mainRow = renderedMainRows[i] ?? "";
+    if (!sidebarHidden) {
+      const sidebarRow = renderSidebarRow(sidebarLines[sidebarOffset + i], sidebarOffset + i, effSidebarWidth, highlightedIndex);
+      const divider = `${ANSI.DIM}│${ANSI.RESET}`;
+      middleRows.push(`${sidebarRow}${divider}${mainRow}`);
+    } else {
+      middleRows.push(mainRow);
+    }
+  }
+
+  // Set the scroll region to the content area (rows 2 to dims.rows-1)
+  process.stdout.write(`\x1b[2;${dims.rows - 1}r`);
+  process.stdout.write(TERMINAL.CLEAR_SCREEN);
+  process.stdout.write(topStatusBar);
+  // Move cursor to the content area (row 2)
+  process.stdout.write("\x1b[2;1H");
+  process.stdout.write(middleRows.join("\n"));
+  // Position the cursor at the bottom status bar (last line)
+  process.stdout.write(`\x1b[${dims.rows};1H`);
+  process.stdout.write(bottomStatusBar);
+  // Reset the scroll region to the full screen
+  process.stdout.write("\x1b[r");
+}

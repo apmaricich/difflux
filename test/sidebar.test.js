@@ -205,3 +205,59 @@ describe("findFileLineIndex", () => {
     assert.strictEqual(findFileLineIndex(null, "src/a.js"), -1);
   });
 });
+
+import { sidebarOffsetFor } from "../src/sidebar.js";
+
+describe("sidebarOffsetFor", () => {
+  const model = buildSidebarModel(CHANGED, [], null);
+
+  test("keeps the highlighted line visible: offset grows when the highlight is below the window", () => {
+    // 6-line model, 3 visible rows: offset 0 shows lines 0-2; highlight at 4.
+    const offset = sidebarOffsetFor(model, 4, 3, 0);
+    assert.strictEqual(offset, 2);
+    assert(4 >= offset && 4 < offset + 3, "highlighted line stays in the visible window");
+  });
+
+  test("keeps the highlighted line visible: offset shrinks when the highlight is above the window", () => {
+    const offset = sidebarOffsetFor(model, 0, 3, 3);
+    assert.strictEqual(offset, 0);
+    assert(0 >= offset && 0 < offset + 3);
+  });
+
+  test("leaves the offset unchanged when the highlight is already visible", () => {
+    const offset = sidebarOffsetFor(model, 2, 3, 0);
+    assert.strictEqual(offset, 0);
+  });
+
+  test("clamps to the maximum offset so the tail is reachable", () => {
+    // 6-line model, 3 visible rows: maxOffset = 3.
+    const offset = sidebarOffsetFor(model, 5, 3, 3);
+    assert.strictEqual(offset, 3);
+  });
+
+  test("clamps the incoming offset even with no highlight (-1)", () => {
+    assert.strictEqual(sidebarOffsetFor(model, -1, 3, 99), 3);
+    assert.strictEqual(sidebarOffsetFor(model, -1, 3, -5), 0);
+    assert.strictEqual(sidebarOffsetFor(model, -1, 3, 2), 2);
+  });
+
+  test("clamps the incoming offset for a missing model", () => {
+    assert.strictEqual(sidebarOffsetFor(null, -1, 3, 99), 0);
+    assert.strictEqual(sidebarOffsetFor(undefined, -1, 3, 2), 0);
+    assert.strictEqual(sidebarOffsetFor([], -1, 3, 2), 0);
+  });
+
+  test("empty model: any offset settles at 0", () => {
+    assert.strictEqual(sidebarOffsetFor([], 0, 3, 5), 0);
+    assert.strictEqual(sidebarOffsetFor([], 5, 3, 5), 0);
+  });
+
+  test("out-of-range highlight index is clamped to the model tail", () => {
+    // 6-line model with 3 visible rows: highlight at 99 behaves like the last line.
+    assert.strictEqual(sidebarOffsetFor(model, 99, 3, 0), 3);
+  });
+
+  test("visibleRows below one is treated as a single row", () => {
+    assert.strictEqual(sidebarOffsetFor(model, 4, 0, 0), 4);
+  });
+});

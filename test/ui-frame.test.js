@@ -124,6 +124,31 @@ describe("renderSidebarRow", () => {
     assert(!row.includes("\x1b[1m"), "not bold");
     assert(!row.includes("\x1b[48;5;250m"), "not highlighted");
   });
+
+  test("highlighted rows render dark (FG_BLACK) bold text on the light-gray background", () => {
+    const row = renderSidebarRow({ kind: "file", path: "c.js", text: "├── c.js (+1, -0)", additions: 1, deletions: 0 }, 2, 30, 2);
+    assert(row.includes("\x1b[30m"), "highlighted row is dark text");
+    assert(row.includes("\x1b[48;5;250m"), "highlighted row has the light-gray background");
+    assert(row.includes("\x1b[1m"), "highlighted row is bold");
+  });
+
+  test("file rows colorize the counts green/red", () => {
+    const row = renderSidebarRow({ kind: "file", path: "a.js", text: "    ├── a.js (+3, -1)", additions: 3, deletions: 1 }, 0, 40, -1);
+    assert(row.includes("\x1b[32m+3"), "additions are green");
+    assert(row.includes("\x1b[31m-1"), "deletions are red");
+  });
+
+  test("highlighted file rows also keep the colored counts", () => {
+    const row = renderSidebarRow({ kind: "file", path: "a.js", text: "    ├── a.js (+3, -1)", additions: 3, deletions: 1 }, 0, 40, 0);
+    assert(row.includes("\x1b[30m"), "highlighted row is dark text");
+    assert(row.includes("\x1b[32m"), "additions stay green inside the highlight");
+  });
+
+  test("untracked file rows carry no counts escapes", () => {
+    const row = renderSidebarRow({ kind: "file", path: "new.js", text: "    ├── new.js (New)", untracked: true }, 0, 40, -1);
+    assert(!row.includes("\x1b[32m"), "no green count escapes");
+    assert(!row.includes("\x1b[31m"), "no red count escapes");
+  });
 });
 
 describe("renderUiFrame", () => {

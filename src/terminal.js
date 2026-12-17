@@ -804,12 +804,13 @@ function truncateRightWithEllipsis(line, cols) {
 /**
  * Render one sidebar model line as a single visible row of exactly `width`
  * (ANSI-free visible) columns. Styling mirrors the sidebar model's kinds:
- * headers are bold+dim, dir/empty lines are dim, file lines render plain (with
- * the ` (New)` suffix staying plain), staged file lines append a dim trailing
- * `(staged)` suffix, and the highlighted line is bold + light-gray background
- * with the background padded across the full width. Long text is right-
- * truncated with a "…" suffix; every non-empty row is padded to exactly `width`
- * columns (inside the highlight when present).
+ * headers are bold+dim, dir/empty lines are dim, file lines render plain with
+ * the `(+A, -D)` counts colored green/red (the ` (New)` suffix stays plain),
+ * staged file lines append a dim trailing `(staged)` suffix, and the
+ * highlighted line is bold dark text on a light-gray background (dark text,
+ * with the counts keeping their green/red color) padded across the full width.
+ * Long text is right-truncated with a "…" suffix; every non-empty row is
+ * padded to exactly `width` columns (inside the highlight when present).
  * @param {string|null} width - Target visible columns.
  * @param {number} index - Absolute model-line index of this row.
  * @param {number} highlightedIndex - Absolute index of the highlighted line (-1 = none).
@@ -822,27 +823,34 @@ export function renderSidebarRow(line, index, width, highlightedIndex) {
   if (!line || typeof line !== "object" || typeof line.text !== "string") {
     const padded = " ".repeat(width);
     if (!highlighted) return padded;
-    return `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${padded}${ANSI.RESET}`;
+    return `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${padded}${ANSI.RESET}`;
   }
   const kind = line.kind;
+  // Colorize the (+A, -D) counts suffix for file rows (staged or not),
+  // mirroring formatLineCounts in format.js; other kinds carry no counts.
+  const colorized = kind === "file"
+    ? line.text.replace(/\(\+(\d+), -(\d+)\)/, `(${ANSI.GREEN}+$1${ANSI.RESET}, ${ANSI.RED}-$2${ANSI.RESET})`)
+    : line.text;
   let styled;
   if (kind === "header") {
-    styled = `${ANSI.BOLD}${ANSI.DIM}${line.text}${ANSI.RESET}`;
+    styled = `${ANSI.BOLD}${ANSI.DIM}${colorized}${ANSI.RESET}`;
   } else if (kind === "dir" || kind === "empty") {
-    styled = `${ANSI.DIM}${line.text}${ANSI.RESET}`;
+    styled = `${ANSI.DIM}${colorized}${ANSI.RESET}`;
   } else if (kind === "file" && line.staged) {
-    styled = `${line.text} ${ANSI.DIM}(staged)${ANSI.RESET}`;
+    styled = `${colorized} ${ANSI.DIM}(staged)${ANSI.RESET}`;
   } else {
-    styled = line.text;
+    styled = colorized;
   }
   styled = truncateRightWithEllipsis(styled, width);
   const visible = lineVisibleWidth(styled);
   if (visible < width) styled = `${styled}${" ".repeat(width - visible)}`;
   if (highlighted) {
-    // Wrap with bold + light-gray background across the full width,
-    // re-asserting after every inner reset so the padding stays highlighted.
-    const wrapped = `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${styled}${ANSI.RESET}`;
-    styled = wrapped.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}`);
+    // Wrap with bold + light-gray background + dark text across the full
+    // width, re-asserting after every inner reset so the padding stays
+    // dark-on-light-gray. The colored counts inside keep their green/red
+    // codes, mirroring the top status bar.
+    const wrapped = `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${styled}${ANSI.RESET}`;
+    styled = wrapped.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}`);
   }
   return styled;
 }

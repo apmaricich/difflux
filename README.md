@@ -7,11 +7,11 @@
 
 Difflux is a small command-line tool that turns Git's native `git diff` output into a readable terminal experience. It compares the working tree with `HEAD`, highlights additions and deletions, renders side-by-side old/new line numbers, and watches the repository live—so you can review what an AI agent is changing in real time, jump to a line, open it in your editor, and stage or commit it from the same view.
 
-The package is `private` and not published to npm; it is installed from this repository and run with Node.js directly.
+Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/difflux) — `npm install -g difflux` puts a `difflux` command on your `PATH` (see [Install](#install)). The OpenCode plugin ships inside the same package.
 
 ## Hero
 
-![Difflux two-pane view](docs/screenshots/ui-demo.gif)
+![Difflux two-pane view](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-demo.gif)
 
 *Live two-pane view: the changed-files tree on the left, the live diff on the right, updating as edits land.*
 
@@ -36,7 +36,15 @@ Prerequisites:
 - [Git](https://git-scm.com/) installed and configured
 - [npm](https://www.npmjs.com/) `>=10`
 
-Clone, build, and run:
+Install globally from npm:
+
+```bash
+npm install -g difflux
+```
+
+That puts the `difflux` command on your `PATH` — no build step needed. The package ships `index.js`, `src/`, `plugin-tree/dist/`, `plugin-tree/src/`, `plugin-tree/package.json`, `AGENTS.md`, and `README.md` / `LICENSE` (`files` whitelist); it is licensed under MIT.
+
+Or install from a source checkout:
 
 ```bash
 git clone https://github.com/apmaricich/difflux.git
@@ -45,19 +53,19 @@ cd difflux
 npm start
 ```
 
-The default build is local-only: it installs dependencies, runs `npm run lint` and `npm test`, and makes no global changes. To install the `difflux` command globally (opt-in):
+The default build is local-only: it installs dependencies, runs `npm run lint` and `npm test`, and makes no global changes. To install the `difflux` command globally from source (opt-in):
 
 ```bash
 ./build.sh --global
 ```
 
-That runs the same build steps and then `npm install -g .`, placing `difflux` on your `PATH`. The package ships only `index.js`, `src/`, `plugin-tree/src/`, `plugin-tree/package.json`, and `AGENTS.md` (`files` whitelist); it is licensed under MIT.
+That runs the same build steps and then `npm install -g .`, placing `difflux` on your `PATH`.
 
 ## Typical workflow
 
 Difflux is built for reviewing changes made by an AI agent. The tour:
 
-![Difflux two-pane view, AI edit live](docs/screenshots/ui-hero.png)
+![Difflux two-pane view, AI edit live](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-hero.png)
 
 1. Run `difflux ui` — a live two-pane view: changed-files tree on the left, the diff on the right.
 2. Watch the interface update live as your AI agent makes edits.
@@ -91,11 +99,11 @@ The key surface (both views):
 
 Staged files collapse to a single line under a `Staged:` header (diff view: a bold `● ` + status marker + `./<path>` + `(+A, -D)` + a dim ` (staged)` suffix; tree view: flat single lines).
 
-![Staged state](docs/screenshots/ui-staged.png)
+![Staged state](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-staged.png)
 
 The commit dialog asks for a message and, on `Enter`, runs `git add --all` + `git commit -m <message>` when nothing is staged, or `git commit -m <message>` when something is. `Esc` cancels; failures (including an empty message) are shown inside the dialog and can be retried.
 
-![Commit dialog](docs/screenshots/ui-commit-dialog.png)
+![Commit dialog](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-commit-dialog.png)
 
 Full key-by-key details (cursor anchoring, search behavior, staged/untracked rendering, editor hand-off) are in the reference below and in the [AGENTS.md](AGENTS.md).
 
@@ -180,6 +188,16 @@ Difflux ships an OpenCode TUI plugin (`plugin-tree/`) that displays the `difflux
 
 ### Install
 
+From npm (recommended) — install the package and copy the plugin into your OpenCode plugins directory:
+
+```bash
+npm install -g difflux
+mkdir -p ~/.config/opencode/plugins
+cp -r "$(npm root -g)/difflux/plugin-tree" ~/.config/opencode/plugins/
+```
+
+From a source checkout:
+
 ```bash
 cp -r plugin-tree ~/.config/opencode/plugins/
 ```
@@ -195,7 +213,19 @@ Add the plugin to your OpenCode server config (`~/.config/opencode/opencode.json
 }
 ```
 
-Restart OpenCode after installing or configuring. The plugin resolves the CLI at runtime — first from the repository checkout next to the plugin (when running from source), then from the `difflux` command on your `PATH` (installed via `./build.sh --global`). No machine-specific paths are hardcoded.
+Restart OpenCode after installing or configuring. The plugin resolves the CLI at runtime — first from the repository checkout next to the plugin (when running from source or the npm package), then from the `difflux` command on your `PATH` (installed via `npm install -g difflux` or `./build.sh --global`). No machine-specific paths are hardcoded.
+
+## Releasing
+
+Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/difflux). The version lives in `package.json`.
+
+```bash
+npm publish
+```
+
+This is a one-command flow: `prepack` rebuilds the OpenCode plugin (`plugin-tree/dist/tui.js`, which is gitignored but shipped in the tarball) and `prepublishOnly` runs `npm run lint && npm test` before the tarball is created. Inspect the contents first with `npm pack --dry-run`.
+
+The plugin build requires `plugin-tree`'s dev dependencies once: `npm --prefix plugin-tree install` (needed by `npm pack`/`npm publish` via `prepack`).
 
 ## Regenerating the screenshots
 

@@ -1,8 +1,8 @@
 {
   "name": "difflux",
+  "version": "0.1.0",
   "description": "A clear, live view of changes made in a Git repository—especially changes created by AI agents.",
   "license": "MIT",
-  "private": true,
   "type": "module",
   "engines": {
     "node": ">=20.19.0"
@@ -11,6 +11,8 @@
     "type": "git",
     "url": "https://github.com/apmaricich/difflux.git"
   },
+  "homepage": "https://github.com/apmaricich/difflux#readme",
+  "bugs": "https://github.com/apmaricich/difflux/issues",
   "keywords": [
     "git",
     "diff",
@@ -27,7 +29,10 @@
     "start": "node index.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "node --test test/difflux.test.js test/terminal.test.js test/cursor.test.js test/resize.test.js test/git.test.js test/diffluxignore.test.js test/format.test.js test/config.test.js test/dialog.test.js test/dialog-keys.test.js test/untracked.test.js test/staging.test.js test/editor.test.js test/search.test.js test/wordwrap.test.js test/watch-wrap.test.js test/sidebar.test.js test/ui.test.js test/ui-frame.test.js"
+    "test": "node --test test/difflux.test.js test/terminal.test.js test/cursor.test.js test/resize.test.js test/git.test.js test/diffluxignore.test.js test/format.test.js test/config.test.js test/dialog.test.js test/dialog-keys.test.js test/untracked.test.js test/staging.test.js test/editor.test.js test/search.test.js test/wordwrap.test.js test/watch-wrap.test.js test/sidebar.test.js test/ui.test.js test/ui-frame.test.js",
+    "build:plugin": "npm --prefix plugin-tree run build",
+    "prepack": "npm run build:plugin",
+    "prepublishOnly": "npm run lint && npm test"
   },
   "dependencies": {
     "chokidar": "^5.0.0"
@@ -39,6 +44,7 @@
   "files": [
     "index.js",
     "src/",
+    "plugin-tree/dist/",
     "plugin-tree/src/",
     "plugin-tree/package.json",
     "AGENTS.md"

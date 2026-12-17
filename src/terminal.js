@@ -864,11 +864,13 @@ export function renderSidebarRow(line, index, width, highlightedIndex) {
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number}} [options] - `wrap` renders the main pane as wrapped rows (default: false); `sidebarWidth` is the requested sidebar width in columns (default: 30). The sidebar is hidden entirely below 100 columns.
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null}} [options] - `wrap` renders the main pane as wrapped rows (default: false); `sidebarWidth` is the requested sidebar width in columns (default: 30). The sidebar is hidden entirely below 100 columns. `notice` is an optional transient notice (sanitized before display) shown right-aligned in the bottom status bar, replacing the "Watching... (q to quit)" text. `search` is an optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor); when provided, visible main-pane lines with spans from `search.matches` are highlighted via applyMatchSpans — the cursor line keeps its full-width reverse video, with the orange spans on top of it — and the bottom status bar's left segment renders the `/query` prompt (with the bold block cursor while the prompt is open, the pre-computed counter, the line position, and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex) instead of the branch/file/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here. Pass null for both to get the phase-2 behavior byte-for-byte.
  */
 export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
   const sidebarRequested = Number.isFinite(Number(options && options.sidebarWidth)) ? Math.floor(Number(options.sidebarWidth)) : DEFAULT_SIDEBAR_WIDTH;
+  const notice = options && options.notice !== undefined && options.notice !== null ? options.notice : null;
+  const search = options && options.search !== undefined && options.search !== null ? options.search : null;
   const dims = getTerminalDimensions();
   const lines = typeof content === "string" ? content.split("\n") : [];
   const totalLines = lines.length;
@@ -897,6 +899,24 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
   const sidebarMaxOffset = Math.max(0, sidebarLines.length - visibleRows);
   sidebarOffset = Math.min(Math.max(0, sidebarOffset), sidebarMaxOffset);
 
+  // Search-driven span map: line index → spans, keyed on the absolute line
+  // index into the full content (not the visible slice). Matches whose spans
+  // are missing or empty are ignored; applyMatchSpans validates defensively.
+  const spansByLine = new Map();
+  if (search && Array.isArray(search.matches)) {
+    for (const match of search.matches) {
+      if (!match || typeof match !== "object") continue;
+      if (!Number.isInteger(match.lineIndex) || match.lineIndex < 0) continue;
+      if (!Array.isArray(match.spans) || match.spans.length === 0) continue;
+      const existing = spansByLine.get(match.lineIndex);
+      if (existing) {
+        existing.push(...match.spans);
+      } else {
+        spansByLine.set(match.lineIndex, [...match.spans]);
+      }
+    }
+  }
+
   // Build the visible main-pane rows. Wrap mode scrolls by physical rows and
   // keeps the cursor as a logical line index; non-wrap scrolls by logical lines.
   const renderedMainRows = [];
@@ -912,7 +932,11 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
     const visibleRowsData = rows.slice(rowOffset, rowOffset + visibleRows);
     for (const row of visibleRowsData) {
       const logicalIndex = row && typeof row === "object" ? row.lineIndex : -1;
-      const line = row && typeof row.text === "string" ? row.text : "";
+      const spans = logicalIndex >= 0 ? spansByLine.get(logicalIndex) : undefined;
+      const clipped = clipSpansToRow(spans, row ? row.start : 0, row ? row.width : 0);
+      const line = clipped.length > 0 && row && typeof row.text === "string"
+        ? applyMatchSpans(row.text, clipped)
+        : (row && typeof row.text === "string" ? row.text : "");
       if (cursor !== null && logicalIndex === cursor) {
         renderedMainRows.push(highlightLine(line, mainCols, 0));
         continue;
@@ -930,11 +954,16 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
     state.maxHOffset = maxHOffset;
     for (let i = 0; i < visibleLines.length; i++) {
       const absoluteIndex = startLine + i;
+      // The cursor line keeps the full-width reverse video, but like every
+      // other visible line it also gets its match spans wrapped (the orange
+      // span sits on top of the reverse video).
+      const spans = spansByLine.get(absoluteIndex);
+      const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
       if (cursor !== null && absoluteIndex === cursor) {
-        renderedMainRows.push(highlightLine(visibleLines[i], mainCols, hScrollOffset));
+        renderedMainRows.push(highlightLine(line, mainCols, hScrollOffset));
         continue;
       }
-      renderedMainRows.push(truncateLineToWidth(visibleLines[i], mainCols, hScrollOffset));
+      renderedMainRows.push(truncateLineToWidth(line, mainCols, hScrollOffset));
     }
   }
 
@@ -945,21 +974,54 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
   // pan indicator (left), with the watching/quit text right-aligned. The
   // watching text keeps right priority — the left segment is truncated with
   // an ellipsis first, keeping the same right-priority truncation style as
-  // renderWatchFrame.
-  const rightText = "Watching... (q to quit)";
-  const branch = branchName ? sanitizeForTerminal(branchName) : "";
-  const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
-  let fileSegment = "";
-  if (sidebarHidden) {
-    fileSegment = "(sidebar hidden)";
-  } else if (highlightedIndex >= 0 && highlightedIndex < sidebarLines.length) {
-    const highlightedLine = sidebarLines[highlightedIndex];
-    if (highlightedLine && highlightedLine.kind === "file" && typeof highlightedLine.path === "string" && highlightedLine.path !== "") {
-      fileSegment = `./${sanitizeForTerminal(highlightedLine.path)}`;
+  // renderWatchFrame. An optional transient notice (e.g. a staging result)
+  // replaces the watching text; it is sanitized like the other right-aligned
+  // text before display.
+  const rightText = notice === null || notice === undefined
+    ? "Watching... (q to quit)"
+    : sanitizeForTerminal(notice).replace(/[\r\n]+/g, " ").trim();
+
+  // When a search is active, the left segment renders the `/query` prompt
+  // instead of the branch/file/pan segment: the prompt text (sanitized), the
+  // pre-computed counter and the line position — shown whenever a search is
+  // active (open or closed), with the bold block cursor added only while the
+  // prompt is open. The line segment is kept only when a valid cursor exists;
+  // the branch and file/pan segments are dropped entirely. When the prompt
+  // is open and the regex is broken, the counter/line part is replaced by the
+  // red `Invalid regex: <error>` message instead.
+  let leftText;
+  if (search) {
+    const safeQuery = sanitizeForTerminal(search.query ?? "").replace(/[\r\n]+/g, " ").trim();
+    leftText = `/${safeQuery}`;
+    if (search.open && search.error) {
+      const safeError = sanitizeForTerminal(search.error).replace(/[\r\n]+/g, " ").trim();
+      leftText += `${ANSI.BOLD}█${ANSI.RESET}  `;
+      leftText += `${ANSI.RED}Invalid regex: ${safeError}${ANSI.RESET}`;
+    } else {
+      if (search.open) {
+        leftText += `${ANSI.BOLD}█${ANSI.RESET}`;
+      }
+      const safeCounter = sanitizeForTerminal(String(search.counter ?? "0/0")).replace(/[\r\n]+/g, " ").trim();
+      leftText += `  ${safeCounter}`;
+      if (cursor !== null) {
+        leftText += ` · line ${cursor + 1}/${totalLines}`;
+      }
     }
+  } else {
+    const branch = branchName ? sanitizeForTerminal(branchName) : "";
+    const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
+    let fileSegment = "";
+    if (sidebarHidden) {
+      fileSegment = "(sidebar hidden)";
+    } else if (highlightedIndex >= 0 && highlightedIndex < sidebarLines.length) {
+      const highlightedLine = sidebarLines[highlightedIndex];
+      if (highlightedLine && highlightedLine.kind === "file" && typeof highlightedLine.path === "string" && highlightedLine.path !== "") {
+        fileSegment = `./${sanitizeForTerminal(highlightedLine.path)}`;
+      }
+    }
+    const panIndicator = !wrap && maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
+    leftText = [branch, lineSegment, fileSegment, panIndicator].filter(Boolean).join(" · ");
   }
-  const panIndicator = !wrap && maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
-  const leftText = [branch, lineSegment, fileSegment, panIndicator].filter(Boolean).join(" · ");
 
   const maxWidth = dims.cols;
   let right = rightText;
@@ -970,12 +1032,24 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
     left = "";
   } else {
     const leftBudget = Math.max(0, maxWidth - right.length - 1);
-    if (left.length > leftBudget) {
+    if (search) {
+      // The search left segment may carry ANSI escapes, so truncate by
+      // visible width instead of raw string length.
+      left = truncateLeftWithEllipsis(left, leftBudget);
+    } else if (left.length > leftBudget) {
       left = `${left.slice(0, Math.max(0, leftBudget - 1))}…`;
     }
   }
-  const gap = Math.max(0, maxWidth - left.length - right.length);
-  const bottomVisible = `${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
+  let bottomVisible;
+  if (search) {
+    // The search left segment carries ANSI escapes; measure visible width.
+    const leftVisible = lineVisibleWidth(left);
+    const gap = Math.max(0, maxWidth - leftVisible - right.length);
+    bottomVisible = truncateLineToWidth(`${left}${" ".repeat(gap)}${right}`, dims.cols);
+  } else {
+    const gap = Math.max(0, maxWidth - left.length - right.length);
+    bottomVisible = `${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
+  }
   const bottomStatusBar = truncateLineToWidth(
     `${ANSI.DIM}${bottomVisible}${ANSI.RESET}`,
     dims.cols,

@@ -325,3 +325,136 @@ describe("sidebarOffsetFor (frame-level)", () => {
     assert(highlight >= next && highlight < next + visibleRows, "highlighted line stays in the visible window");
   }
 });
+
+describe("renderUiFrame with search and notice", () => {
+  const ORANGE_BG = "\x1b[48;5;208m";
+
+  function sidebarFor(lines, highlightedIndex, scrollOffset = 0) {
+    return { lines, highlightedIndex, scrollOffset };
+  }
+
+  function modelLines() {
+    return [
+      { kind: "header", text: "Modified:" },
+      { kind: "file", path: "src/a.js", text: "    ├── a.js (+3, -1)", additions: 3, deletions: 1 },
+    ];
+  }
+
+  test("search active bottom bar: /query prompt, counter and line position; branch segment dropped", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
+    const search = { query: "abc", open: false, error: null, matches: [{ lineIndex: 0, spans: [{ start: 0, end: 5 }] }], counter: "1/2" };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), 1), state, "fix: bug", null, "myrepo", "main", { wrap: false, sidebarWidth: 30, search });
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("/abc"), "prompt renders");
+    assert(plain.includes("1/2"), "counter renders");
+    assert(plain.includes("line 1/3"), "line position renders");
+    assert(!plain.includes("main"), "branch segment is dropped while searching");
+    assert(!plain.includes("./src/a.js"), "file segment is dropped while searching");
+  });
+
+  test("open prompt shows the block cursor", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
+    const search = { query: "x", open: true, error: null, matches: [], counter: "0/0" };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), -1), state, "fix: bug", null, "myrepo", "main", { wrap: false, sidebarWidth: 30, search });
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("█"), "block cursor renders while the prompt is open");
+    assert(plain.includes("/x"), "prompt text renders");
+  });
+
+  test("open prompt with a broken regex renders the red Invalid regex error", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
+    const search = { open: true, error: "Invalid regular expression", matches: [], counter: "0/0" };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), -1), state, "fix: bug", null, "myrepo", "main", { wrap: false, sidebarWidth: 30, search });
+    });
+    const bottom = bottomBarFrom(writes, 10);
+    assert(bottom.includes("\x1b[31mInvalid regex: Invalid regular expression"), "error renders in ANSI.RED");
+    const plain = stripAnsi(bottom);
+    assert(plain.includes("Invalid regex: Invalid regular expression"), "error text renders");
+    assert(!plain.includes("0/0"), "counter is replaced by the error");
+  });
+
+  test("notice replaces the watching text on the right side", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), 1), state, "fix: bug", null, "myrepo", "main", { wrap: false, sidebarWidth: 30, notice: "Staged ./a.js" });
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("Staged ./a.js"), "notice renders right-aligned");
+    assert(!plain.includes("Watching... (q to quit)"), "watching text is replaced");
+  });
+
+  test("non-wrap: match line carries the orange span", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
+    const search = { query: "line", open: false, error: null, matches: [{ lineIndex: 1, spans: [{ start: 0, end: 5 }] }], counter: "1/1" };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), -1), state, "fix: bug", null, "myrepo", "main", { wrap: false, sidebarWidth: 30, search });
+    });
+    const rows = writes.find((w) => w.includes("line1")).split("\n");
+    assert(rows[1].includes(ORANGE_BG), "match line carries the orange-bg escape");
+    assert(!rows[2].includes(ORANGE_BG), "unmatched line stays plain");
+  });
+
+  test("non-wrap: cursor line keeps reverse video with spans applied first", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
+    const search = { query: "line", open: false, error: null, matches: [{ lineIndex: 0, spans: [{ start: 0, end: 5 }] }], counter: "1/1" };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), -1), state, "fix: bug", null, "myrepo", "main", { wrap: false, sidebarWidth: 30, search });
+    });
+    const rows = writes.find((w) => w.includes("line1")).split("\n");
+    const cursorRow = rows[0];
+    assert(cursorRow.includes("\x1b[7m"), "cursor line keeps the reverse video");
+    assert(cursorRow.includes(ORANGE_BG), "cursor line carries the orange-bg escape");
+  });
+
+  test("wrap: search spans are clipped per row and the cursor row keeps reverse video with spans", () => {
+    setDims(12, 100);
+    // Main pane = 100 - 30 - 1 = 69 columns. Line 0 wraps into two rows.
+    const longLine = `${"a".repeat(69)}b${"c".repeat(9)}`;
+    const content = `${longLine}\nline2`;
+    const state = { scrollOffset: 0, cursor: 1, lineCount: 2 };
+    const search = { query: "b", open: false, error: null, matches: [{ lineIndex: 0, spans: [{ start: 69, end: 70 }] }], counter: "1/1" };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), -1), state, "fix: bug", null, "myrepo", "main", { wrap: true, sidebarWidth: 30, search });
+    });
+    const middleWrite = writes.find((w) => w.includes("a".repeat(10)));
+    assert(middleWrite, "middle rows rendered");
+    const rows = stripAnsi(middleWrite).split("\n");
+    assert(rows[0].slice(31).length === 69, "first wrapped row is clipped to the main pane width");
+    assert(!stripAnsi(rows[0]).includes("b"), "match row content is not duplicated on the first row");
+    const row1 = stripAnsi(rows[1]);
+    assert(row1.includes("b"), "second wrapped row holds the match text");
+    // The orange span survives the row clip and renders on the expected row.
+    const rawRow1 = middleWrite.split("\n")[1];
+    assert(rawRow1.includes(ORANGE_BG), "orange-bg escape is present on the match row");
+  });
+
+  test("bottom bar: a very long search prompt is truncated with an ellipsis; watching text keeps the right side", () => {
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
+    const search = { query: "x".repeat(100), open: false, error: null, matches: [], counter: "0/0" };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), -1), state, "fix: bug", null, "myrepo", "main", { wrap: false, sidebarWidth: 30, search });
+    });
+    const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("…"), "prompt is truncated with an ellipsis");
+    assert(plain.includes("Watching... (q to quit)"), "watching text keeps the right side");
+  });
+});

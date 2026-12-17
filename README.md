@@ -9,6 +9,12 @@ Difflux is a small command-line tool that turns Git's native `git diff` output i
 
 The package is `private` and not published to npm; it is installed from this repository and run with Node.js directly.
 
+## Hero
+
+![Difflux two-pane view](docs/screenshots/ui-demo.gif)
+
+*Live two-pane view: the changed-files tree on the left, the live diff on the right, updating as edits land.*
+
 ## Features
 
 - Display a complete diff between `HEAD` and the working tree, with untracked files rendered as synthetic per-file blocks (plain-text files as green additions, binary files as a `Binary file (N bytes)` note, empty files as an `(empty file)` note).
@@ -21,12 +27,6 @@ The package is `private` and not published to npm; it is installed from this rep
 - Sanitize terminal control characters from repository content before display.
 - A persistent top bar (folder + latest commit message) and bottom bar (branch, line N/M, pan indicator) in watch mode.
 - An OpenCode TUI plugin that renders the changed-files tree in your sidebar.
-
-## Hero
-
-![Difflux two-pane view](docs/screenshots/ui-demo.gif)
-
-*Live two-pane view: the changed-files tree on the left, the live diff on the right, updating as edits land.*
 
 ## Install
 

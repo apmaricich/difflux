@@ -16,12 +16,10 @@ const LOCAL_CLI = existsSync(REPO_INDEX)
 
 async function getDiffluxTree(dir: string): Promise<string> {
   return new Promise((resolve) => {
-    execFile(LOCAL_CLI.command, [...LOCAL_CLI.args, "tree"], { cwd: dir }, (error, stdout, stderr) => {
-      if (error || stderr) {
-        resolve("");
-      } else {
-        resolve(stdout.trim());
-      }
+    execFile(LOCAL_CLI.command, [...LOCAL_CLI.args, "tree"], { cwd: dir }, (error, stdout) => {
+      // Trust the exit status only: a warning on stderr must not blank a
+      // valid tree that arrived on stdout.
+      resolve(error ? "" : stdout.trim());
     });
   });
 }
@@ -58,22 +56,40 @@ function toOpenTuiStyle(style?: { fg?: string; bg?: string; bold?: boolean; unde
 export default Plugin.define({
   id: "plugin-tree.tui",
   setup(ctx) {
+    let disposed = false;
     let refreshing = false;
-    let lastDir: string | null = null;
-    const [tree, setTree] = createSignal<string>("");
+
+    // Prefer the host-owned reactive store: updates are synchronous, it
+    // survives plugin hot reloads, and the host re-renders the slot when
+    // the store changes. Fall back to a local signal on older hosts whose
+    // Context predates ctx.storage.
+    let tree: () => string;
+    let setTree: (value: string) => void;
+    if (typeof ctx.storage?.memory === "function") {
+      const [state, setState] = ctx.storage.memory<{ tree: string }>("plugin-tree", {
+        initial: { tree: "" },
+      });
+      tree = () => state.tree;
+      setTree = (value: string) => {
+        setState((draft) => {
+          draft.tree = value;
+        });
+      };
+    } else {
+      const [signal, setter] = createSignal<string>("");
+      tree = signal;
+      setTree = setter;
+    }
 
     const refresh = async () => {
-      if (refreshing) return;
+      if (disposed || refreshing) return;
       refreshing = true;
       try {
-        const currentDir = ctx.location?.directory ?? process.cwd();
-        if (currentDir !== lastDir) {
-          lastDir = currentDir;
-        }
-        const result = await getDiffluxTree(currentDir);
-        setTree(result);
+        const dir = ctx.location?.directory ?? process.cwd();
+        const result = await getDiffluxTree(dir);
+        if (!disposed) setTree(result);
       } catch {
-        setTree("");
+        if (!disposed) setTree("");
       } finally {
         refreshing = false;
       }
@@ -82,9 +98,10 @@ export default Plugin.define({
     refresh();
     const interval = setInterval(refresh, 30000);
 
-    return ctx.ui.slot({
+    const disposeSlot = ctx.ui.slot({
       append: "sidebar.content",
       render: () => {
+        if (disposed) return null;
         const treeText = tree();
         if (!treeText) {
           return null;
@@ -131,5 +148,13 @@ export default Plugin.define({
         );
       },
     });
+
+    // The host expects a cleanup function for everything the plugin owns:
+    // stop polling AND release the slot claim.
+    return () => {
+      disposed = true;
+      clearInterval(interval);
+      disposeSlot();
+    };
   },
 });

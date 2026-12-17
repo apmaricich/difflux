@@ -4,11 +4,11 @@
   "description": "OpenCode plugin showing difflux tree in sidebar",
   "type": "module",
   "scripts": {
-    "build": "esbuild src/tui.tsx --bundle --format=esm --platform=node --outfile=dist/tui.js",
+    "build": "esbuild src/tui.tsx --bundle --format=esm --platform=node --jsx=automatic --jsx-import-source=@opentui/solid --external:@opencode/plugin --external:@opencode/plugin/* --external:solid-js --external:solid-js/* --external:@opentui/solid --external:@opentui/solid/* --external:@opentui/core --external:@opentui/core/* --outfile=dist/tui.js",
     "typecheck": "tsc --noEmit"
   },
   "exports": {
-    "./tui": "./dist/tui.js"
+    "./tui": "./src/tui.tsx"
   },
   "dependencies": {
     "@opencode/plugin": "latest"

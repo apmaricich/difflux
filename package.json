@@ -1,6 +1,6 @@
 {
   "name": "difflux",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "A clear, live view of changes made in a Git repository—especially changes created by AI agents.",
   "license": "MIT",
   "type": "module",

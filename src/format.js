@@ -4,6 +4,7 @@
  */
 
 import { ANSI } from "./constants.js";
+import { detectLanguage, highlightLine } from "./highlight.js";
 
 /**
  * Sanitize text for terminal display by removing ANSI codes and control chars.
@@ -25,115 +26,6 @@ export function sanitizeForTerminal(text) {
  */
 export function formatLineCounts(additions, deletions) {
   return `(${ANSI.GREEN}+${additions}${ANSI.RESET}, ${ANSI.RED}-${deletions}${ANSI.RESET})`;
-}
-
-/**
- * Split a line into word and whitespace tokens.
- * Words are runs of non-whitespace characters; whitespace is kept as
- * separate tokens so the rendered output preserves the original spacing.
- * Empty input yields no tokens; whitespace-only input yields just the
- * whitespace tokens.
- * @param {string} text - Line to tokenize.
- * @returns {string[]} Ordered tokens, each either a word or a whitespace run.
- */
-export function tokenizeWords(text) {
-  if (!text) return [];
-  return text.match(/\S+|\s+/g) ?? [];
-}
-
-/**
- * Render a word-level diff between an old and a new line.
- * The two token sequences are partitioned into maximal regions via an LCS:
- * matched regions (kept tokens) separated by edit blocks. Within an edit
- * block, new-side inserted tokens render highlighted green (green text) and old-side deleted tokens render red; matched
- * tokens render as plain text. Whitespace tokens are always plain, never
- * highlighted.
- * @param {string} oldText - Original line.
- * @param {string} newText - Replacement line.
- * @returns {string} Rendered line with ANSI highlighting.
- */
-export function renderWordDiff(oldText, newText) {
-  const oldTokens = tokenizeWords(oldText);
-  const newTokens = tokenizeWords(newText);
-
-  // LCS DP table: dp[i][j] = length of the longest common subsequence of
-  // oldTokens[i:] and newTokens[j:].
-  const m = oldTokens.length;
-  const n = newTokens.length;
-  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i--) {
-    for (let j = n - 1; j >= 0; j--) {
-      if (oldTokens[i] === newTokens[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-  }
-
-  // Partition into maximal regions of matched tokens and edit blocks.
-  const regions = []; // { kind: "matched", tokens: [] } | { kind: "edit", oldSide: [], newSide: [] }
-  let currentRegion = null;
-  let i = 0;
-  let j = 0;
-  while (i < m || j < n) {
-    if (i < m && j < n && oldTokens[i] === newTokens[j]) {
-      if (!currentRegion || currentRegion.kind !== "matched") {
-        currentRegion = { kind: "matched", tokens: [] };
-        regions.push(currentRegion);
-      }
-      currentRegion.tokens.push(oldTokens[i]);
-      i++;
-      j++;
-    } else {
-      if (!currentRegion || currentRegion.kind !== "edit") {
-        currentRegion = { kind: "edit", oldSide: [], newSide: [] };
-        regions.push(currentRegion);
-      }
-      if (i < m && (j >= n || (dp[i + 1][j] > dp[i][j + 1]))) {
-        currentRegion.oldSide.push(oldTokens[i]);
-        i++;
-      } else {
-        currentRegion.newSide.push(newTokens[j]);
-        j++;
-      }
-    }
-  }
-
-  const parts = [];
-  for (const region of regions) {
-    if (region.kind === "matched") {
-      parts.push(region.tokens.join(""));
-      continue;
-    }
-    const bothSides = region.oldSide.length > 0 && region.newSide.length > 0;
-    // Trailing whitespace of the inserted side is redundant when the deleted
-    // side follows: a single plain space separates them.
-    const newSide = [...region.newSide];
-    if (bothSides) {
-      while (newSide.length && /\s/.test(newSide[newSide.length - 1])) {
-        newSide.pop();
-      }
-    }
-    const render = (tokens, highlight) =>
-      tokens
-        .map((token) => {
-          if (/\s/.test(token)) return token;
-          return highlight === "inserted"
-            ? `${ANSI.GREEN}${token}${ANSI.RESET}`
-            : `${ANSI.RED}${token}${ANSI.RESET}`;
-        })
-        .join("");
-    const newText = render(newSide, "inserted");
-    const oldText = render(region.oldSide, "deleted");
-    parts.push(newText);
-    if (bothSides) {
-      parts.push(" ");
-    }
-    parts.push(oldText);
-  }
-
-  return parts.join("");
 }
 
 /**
@@ -224,15 +116,16 @@ function parseHunks(lines) {
  * Format a single diff file with color, line numbers, and hunk elision.
  * @param {string} file - Raw diff content for one file.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
- * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "inline" (word-level diff on one line per pair) or "stacked" (one line per deletion and one per addition).
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side; when false, output is identical to the pre-highlighting stacked rendering.
  * @returns {string} Formatted file diff.
  */
-function formatFile(file, statusMap, hunkDisplay = "stacked") {
+function formatFile(file, statusMap, syntaxHighlight = true) {
   const lines = file.split(/\r?\n/);
 
   // Extract display path (use b/ path for renames)
   const rawPath = pathFromDiffBlock(file);
   const displayPath = `./${rawPath}`;
+  const lang = syntaxHighlight ? detectLanguage(rawPath) : null;
 
   // Status marker for the header (e.g. "M", "A", "D", "R")
   const status = statusMap?.get(rawPath);
@@ -310,21 +203,19 @@ function formatFile(file, statusMap, hunkDisplay = "stacked") {
     const pad = (value) => String(value).padStart(padWidth);
     const missing = () => "\u2014".padStart(padWidth);
 
-    const renderContext = (rec) =>
-      `${gutter(pad(rec.oldLine), pad(rec.newLine))}${rec.text}`;
-    const renderPairInline = (deletion, addition) =>
-      `${gutter(pad(deletion.oldLine), pad(addition.newLine))}${renderWordDiff(deletion.text, addition.text)}`;
-    const renderPairStackedDeletion = (deletion) =>
-      `${gutter(pad(deletion.oldLine), missing())}${ANSI.RED}${deletion.text}${ANSI.RESET}`;
-    const renderPairStackedAddition = (addition) =>
-      `${gutter(missing(), pad(addition.newLine))}${ANSI.GREEN}${addition.text}${ANSI.RESET}`;
-    const renderPair = hunkDisplay === "stacked"
-      ? (deletion, addition) => [renderPairStackedDeletion(deletion), renderPairStackedAddition(addition)]
-      : (deletion, addition) => [renderPairInline(deletion, addition)];
-    const renderUnpairedDeletion = (deletion) =>
-      `${gutter(pad(deletion.oldLine), missing())}${ANSI.RED}${deletion.text}${ANSI.RESET}`;
-    const renderUnpairedAddition = (addition) =>
-      `${gutter(missing(), pad(addition.newLine))}${ANSI.GREEN}${addition.text}${ANSI.RESET}`;
+    const renderContext = (rec) => {
+      const code = syntaxHighlight ? highlightLine(rec.text, lang) : rec.text;
+      return `${gutter(pad(rec.oldLine), pad(rec.newLine))}${code}`;
+    };
+    // Paired and unpaired deletions/additions render identically: the paired
+    // case is two of these lines (deletion first, then addition).
+    const renderDeletion = (deletion) => syntaxHighlight
+      ? `${gutter(ANSI.RED + pad(deletion.oldLine) + ANSI.RESET, missing())}${highlightLine(deletion.text, lang)}`
+      : `${gutter(pad(deletion.oldLine), missing())}${ANSI.RED}${deletion.text}${ANSI.RESET}`;
+    const renderAddition = (addition) => syntaxHighlight
+      ? `${gutter(missing(), ANSI.GREEN + pad(addition.newLine) + ANSI.RESET)}${highlightLine(addition.text, lang)}`
+      : `${gutter(missing(), pad(addition.newLine))}${ANSI.GREEN}${addition.text}${ANSI.RESET}`;
+    const renderPair = (deletion, addition) => [renderDeletion(deletion), renderAddition(addition)];
     const renderMetadata = (meta) => `${ANSI.DIM}${meta.text}${ANSI.RESET}`;
 
     const formattedLines = [];
@@ -337,10 +228,10 @@ function formatFile(file, statusMap, hunkDisplay = "stacked") {
         formattedLines.push(...renderPair(current.deletions[k], current.additions[k]));
       }
       for (let k = pairs; k < current.deletions.length; k++) {
-        formattedLines.push(renderUnpairedDeletion(current.deletions[k]));
+        formattedLines.push(renderDeletion(current.deletions[k]));
       }
       for (let k = pairs; k < current.additions.length; k++) {
-        formattedLines.push(renderUnpairedAddition(current.additions[k]));
+        formattedLines.push(renderAddition(current.additions[k]));
       }
       for (const meta of current.trailing) {
         formattedLines.push(renderMetadata(meta));
@@ -420,10 +311,11 @@ function buildSummary(files) {
  * Render the formatted diff body (no summary line) for parsed blocks.
  * @param {string[]} files - Parsed per-file diff blocks.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side.
  * @returns {string} Formatted body.
  */
-function renderDiffBody(files, statusMap, hunkDisplay = "stacked") {
-  return files.map((file) => formatFile(file, statusMap, hunkDisplay)).join("\n\n\n");
+function renderDiffBody(files, statusMap, syntaxHighlight = true) {
+  return files.map((file) => formatFile(file, statusMap, syntaxHighlight)).join("\n\n\n");
 }
 
 /**
@@ -475,10 +367,10 @@ function buildCombinedSummary(diff, untracked) {
  * @param {string} diff - Raw git diff output.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
- * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side.
  * @returns {string} Formatted, colorized diff.
  */
-export function formatDiffOutput(diff, statusMap = null, untracked = null, hunkDisplay = "stacked") {
+export function formatDiffOutput(diff, statusMap = null, untracked = null, syntaxHighlight = true) {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -490,7 +382,7 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null, hunkD
   }
 
   const summary = buildCombinedSummary(diff, untracked);
-  const body = renderDiffBody(files, statusMap, hunkDisplay);
+  const body = renderDiffBody(files, statusMap, syntaxHighlight);
 
   return `${summary}\n\n${body}\n`;
 }
@@ -508,11 +400,11 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null, hunkD
  * @param {string} diff - Raw git diff output.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
- * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
  * @param {Set<string>} [stagedSet] - Optional set of repo-relative paths of files currently staged in the index.
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side.
  * @returns {string} Formatted body.
  */
-export function formatDiffBody(diff, statusMap = null, untracked = null, hunkDisplay = "stacked", stagedSet = null) {
+export function formatDiffBody(diff, statusMap = null, untracked = null, stagedSet = null, syntaxHighlight = true) {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -524,7 +416,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, hunkDis
   }
 
   if (!stagedSet || !stagedSet.size) {
-    return renderDiffBody(files, statusMap, hunkDisplay);
+    return renderDiffBody(files, statusMap, syntaxHighlight);
   }
 
   // Files from the untracked bundle carry no git status, so their collapsed
@@ -543,7 +435,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, hunkDis
   }
 
   if (!stagedBlocks.length) {
-    return renderDiffBody(files, statusMap, hunkDisplay);
+    return renderDiffBody(files, statusMap, syntaxHighlight);
   }
 
   const stagedLines = stagedBlocks.map(({ file, rawPath }) => {
@@ -556,7 +448,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, hunkDis
 
   const parts = [`Staged:\n${stagedLines.join("\n")}`];
   if (unstagedBlocks.length) {
-    parts.push(renderDiffBody(unstagedBlocks, statusMap, hunkDisplay));
+    parts.push(renderDiffBody(unstagedBlocks, statusMap, syntaxHighlight));
     return parts.join("\n\n");
   }
   return parts.join("\n");
@@ -812,6 +704,7 @@ Options:
   --interval=N   Poll interval in milliseconds (default: 1000, max: 60000)
   --context=N    Number of context lines in diff (default: 0, max: 100)
   --config=PATH  Path to config file (default: ~/.config/difflux/config.json)
+  --no-syntax    Disable syntax highlighting (forces syntaxHighlight off)
 
 Arguments:
   path  Optional path within the current directory to inspect
@@ -821,7 +714,7 @@ Config file:
     { "context": 3 }  // default context lines (0-100)
     { "hScrollStep": 2 }  // horizontal pan step in watch mode (default: 1, positive integer)
     { "treeIndent": 1 }  // tree view connector/indent width in chars (0-10, default: 3)
-    { "hunkDisplay": "stacked" }  // hunk rendering: "stacked" (default) or "inline"
+    { "syntaxHighlight": false }  // syntax highlighting: false disables (default: true, no CLI flag to enable; --no-syntax forces it off)
     { "typewriterCursor": true }  // cursor stays centered in the window (default: false, no CLI flag)
     { "sidebarWidth": 30 }  // sidebar width in columns (16-60, default: 30, no CLI flag)
   CLI flags override config file values.

@@ -19,7 +19,7 @@ const DEFAULT_CONFIG = {
   context: 0,
   hScrollStep: 1,
   treeIndent: 3,
-  hunkDisplay: "stacked",
+  syntaxHighlight: true,
   typewriterCursor: false,
   wordWrap: false,
   sidebarWidth: 30,
@@ -33,7 +33,7 @@ const DEFAULT_CONFIG = {
  * @throws {Error} If the context value is not a non-negative integer.
  * @throws {Error} If the hScrollStep value is not a positive integer.
  * @throws {Error} If the treeIndent value is not a non-negative integer between 0 and 10.
- * @throws {Error} If the hunkDisplay value is not "inline" or "stacked".
+ * @throws {Error} If the syntaxHighlight value is not a boolean.
  * @throws {Error} If the typewriterCursor value is not a boolean.
  * @throws {Error} If the wordWrap value is not a boolean.
  * @throws {Error} If the sidebarWidth value is not an integer between 16 and 60.
@@ -66,9 +66,9 @@ export function readConfig(configPath = null) {
       }
     }
 
-    if (config.hunkDisplay !== undefined && config.hunkDisplay !== "inline" && config.hunkDisplay !== "stacked") {
+    if (config.syntaxHighlight !== undefined && typeof config.syntaxHighlight !== "boolean") {
       throw new Error(
-        `Invalid config: "hunkDisplay" must be "inline" or "stacked", got ${JSON.stringify(config.hunkDisplay)}.`,
+        `Invalid config: "syntaxHighlight" must be a boolean, got ${JSON.stringify(config.syntaxHighlight)}.`,
       );
     }
 
@@ -107,6 +107,9 @@ export function readConfig(configPath = null) {
         );
       }
     }
+
+    // hunkDisplay is deprecated and silently ignored — strip it so callers never see it again.
+    delete config.hunkDisplay;
 
     return { ...DEFAULT_CONFIG, ...config };
   } catch (err) {

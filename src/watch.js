@@ -702,11 +702,11 @@ export function applyDialogKey(dialogState, key) {
  * @param {number} [contextLines] - Number of context lines (default: 0).
  * @param {number} [hScrollStep] - Horizontal pan step in characters (default: 1).
  * @param {number} [treeIndent] - Number of characters inserted after the angle/vertical glyph in the tree connector/prefix
- * @param {string} [hunkDisplay="stacked"] - Hunk rendering mode: "stacked" (default) or "inline".
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side.
  * @param {boolean} [typewriterCursor=false] - When true, the cursor is anchored to the middle of the visible window and the view scrolls to follow it (scroll offset = cursor - middleRow, clamped); when false (default), the cursor only scrolls the view when it reaches the top/bottom edge.
  * @param {boolean} [wordWrap=false] - When true, watch mode renders lines wrapped to the terminal width instead of the pan-based view: the horizontal H x/y indicator is dropped, the pan keys (h/l/Shift+H/Shift+L and the left/right arrows) are inert, search spans are clipped to wrapped rows, and the scroll offset is row-based. The cursor stays a logical line index. When false (default), the view is unchanged.
  */
-export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, hunkDisplay = "stacked", typewriterCursor = false, wordWrap = false) {
+export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, syntaxHighlight = true, typewriterCursor = false, wordWrap = false) {
   const folderName = path.basename(currentDir) || ".";
   const customPatterns = readIgnorePatterns(currentDir);
   const ignoreFn = createIgnoreFunction(currentDir, customPatterns);
@@ -923,7 +923,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           const ignoreFn = createIgnoreFunction(currentDir, readIgnorePatterns(currentDir));
           const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
           for (const f of untracked.files) statusMap.set(f.path, "A");
-          content = formatDiffBody(output, statusMap, untracked, hunkDisplay, stagedSet);
+          content = formatDiffBody(output, statusMap, untracked, stagedSet, syntaxHighlight);
           summary = formatDiffSummary(output, untracked);
         }
 

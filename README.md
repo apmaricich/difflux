@@ -16,7 +16,7 @@ Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/diff
 ## Features
 
 - Display a complete diff between `HEAD` and the working tree, with untracked files rendered as synthetic per-file blocks (plain-text files as green additions, binary files as a `Binary file (N bytes)` note, empty files as an `(empty file)` note).
-- Render each hunk line with side-by-side old/new line numbers, in a stacked or inline hunk mode.
+- Render each hunk line with side-by-side old/new line numbers — code is syntax-highlighted (JS/TS/JSX, JSON, Clojure, Rust), with red/green line numbers per side.
 - Limit the diff to a specific file or directory.
 - View changed files as a sorted directory tree with addition/deletion counts (untracked files labeled `(New)`).
 - Watch for live changes via filesystem notifications + polling — or the two-pane `ui` view with a live sidebar.
@@ -126,6 +126,7 @@ Full key-by-key details (cursor anchoring, search behavior, staged/untracked ren
 | `--context=N` | Context lines per hunk — `0`–`100` (default `0`, overrides config) |
 | `--config=PATH` | Read config from a different file |
 | `--word-wrap` | Force word wrap on (overrides the config value; no `--no-word-wrap`) |
+| `--no-syntax` | Disable syntax highlighting (forces `syntaxHighlight` off; no `--syntax` to enable) |
 
 Usage examples: `difflux`, `difflux tree`, `difflux ui src`, `difflux --watch src`, `difflux --context=3`.
 
@@ -133,26 +134,18 @@ Untracked files render in the diff view as synthetic per-file blocks after the t
 
 ### Side-by-side line numbers
 
-Each diff line shows old and new line numbers in a gutter, separated by `│`: `<old> │ <new>  <content>`. Context lines show both numbers in plain text; a missing number is an em dash.
+Each diff line shows old and new line numbers in a gutter, separated by `│`: `<old> │ <new>  <content>`. Context lines show both numbers in plain text; a missing number is an em dash. When syntax highlighting is on (the default), the line number on the deletion side is red and on the addition side is green; the code itself is syntax-highlighted, so the red/green gutter numbers are the only full-line color.
 
-### Hunk modes
+### Hunk rendering
 
-Changed lines render differently in the two modes. In the default **stacked** mode, each paired deletion renders on its own red line and each paired addition on its own green line (full-line coloring, no word-level diff):
+Changed lines render stacked — one line per paired deletion and one per paired addition (no word-level diff). With syntax highlighting on (the default), each deletion line shows a red gutter number and the code syntax-highlighted; each addition line shows a green gutter number and the code syntax-highlighted. With syntax highlighting off (`--no-syntax` or `syntaxHighlight: false`), the code is full-line red/green text instead. The gutter and line identity are identical either way:
 
 ```text
 5 │ —  let timeout = 1000;
 — │ 5  let timeout = 5000;
 ```
 
-In the **inline** mode, a run of deletions followed by a run of additions in one hunk collapses into a single line with a word-level diff — inserted words render green, deleted words red, matched words plain:
-
-```text
-3 │ 3  function render(input) {
-5 │ 5  let timeout = 5000;
-— │ 6  handle("fatal")
-```
-
-Unpaired deletions render as `<old> │ —` in red; unpaired additions as `— │ <new>` in green. `\ No newline at end of file` markers render dim with no line number.
+Unpaired deletions render as `<old> │ —`, unpaired additions as `— │ <new>`, and context lines show both numbers in plain text. `\ No newline at end of file` markers render dim with no line number.
 
 ### `.diffluxignore`
 
@@ -171,12 +164,12 @@ Difflux reads defaults from `~/.config/difflux/config.json`. A missing or empty 
 | `context` | `0` | Context lines per hunk — `0`–`100`. CLI `--context` overrides this. |
 | `hScrollStep` | `1` | Horizontal pan step per `h`/`l` press — positive integer. No CLI flag. |
 | `treeIndent` | `3` | Characters inserted after the connector glyph in the tree view — `0`–`10`. No CLI flag. |
-| `hunkDisplay` | `"stacked"` | `"stacked"`: one red line per deletion + one green line per addition, full-line coloring; `"inline"`: one line per pair with a word-level diff. No CLI flag. |
+| `syntaxHighlight` | `true` | Syntax-highlight code in the diff view (JS/TS/JSX, JSON, Clojure, Rust); gutter numbers render red/green per side. `--no-syntax` forces it off. |
 | `typewriterCursor` | `false` | Keep the cursor anchored to the middle of the visible window (watch mode). No CLI flag. |
 | `wordWrap` | `false` | Wrap lines to the terminal width instead of panning — watch mode and one-shot output (TTY only; piped output stays raw). `--word-wrap` forces it on. |
 | `sidebarWidth` | `30` | Sidebar columns — `16`–`60`, clamped so the main pane keeps ≥40 columns; the sidebar hides entirely below 100-column terminals (bottom bar shows `(sidebar hidden)`). No CLI flag. |
 
-`--context` overrides the config's `context`; `--word-wrap` forces `wordWrap` on regardless of the config value. `--config=PATH` points at a different file (useful for tests or alternate setups).
+`--context` overrides the config's `context`; `--word-wrap` forces `wordWrap` on regardless of the config value; `--no-syntax` forces `syntaxHighlight` off. `--config=PATH` points at a different file (useful for tests or alternate setups).
 
 Display help: `difflux --help`.
 

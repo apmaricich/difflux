@@ -101,12 +101,12 @@ describe("readConfig", () => {
   });
 });
 
-describe("readConfig hunkDisplay", () => {
+describe("readConfig syntaxHighlight", () => {
   let tmpDir;
   let configPath;
 
   before(() => {
-    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-hunk-"));
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-syntax-"));
     configPath = resolve(tmpDir, "config.json");
   });
 
@@ -114,45 +114,64 @@ describe("readConfig hunkDisplay", () => {
     rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  test("default hunkDisplay is stacked", () => {
+  test("default syntaxHighlight is true", () => {
     const config = readConfig(resolve(tmpDir, "nonexistent.json"));
-    assert.strictEqual(config.hunkDisplay, "stacked");
+    assert.strictEqual(config.syntaxHighlight, true);
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.hScrollStep, 1);
+    assert.strictEqual(config.treeIndent, 3);
   });
 
-  test("valid hunkDisplay values are accepted", () => {
-    for (const value of ["inline", "stacked"]) {
-      writeFileSync(configPath, JSON.stringify({ hunkDisplay: value }));
+  test("valid syntaxHighlight values are accepted", () => {
+    for (const value of [true, false]) {
+      writeFileSync(configPath, JSON.stringify({ syntaxHighlight: value }));
       const config = readConfig(configPath);
-      assert.strictEqual(config.hunkDisplay, value);
+      assert.strictEqual(config.syntaxHighlight, value);
     }
   });
 
-  test("invalid hunkDisplay values throw descriptive error", () => {
-    const invalidValues = ["list", "stacked2", 1, true, null];
+  test("invalid syntaxHighlight values throw descriptive error", () => {
+    const invalidValues = ["yes", "true", 42, 1, 0, null, {}, [true]];
     for (const value of invalidValues) {
-      writeFileSync(configPath, JSON.stringify({ hunkDisplay: value }));
+      writeFileSync(configPath, JSON.stringify({ syntaxHighlight: value }));
       assert.throws(
         () => readConfig(configPath),
         (err) => {
-          assert.match(err.message, /"hunkDisplay"/);
-          assert.match(err.message, /"inline" or "stacked"/);
+          assert.match(err.message, /"syntaxHighlight"/);
+          assert.match(err.message, /boolean/);
           return true;
         },
-        `expected error for hunkDisplay=${JSON.stringify(value)}`,
+        `expected error for syntaxHighlight=${JSON.stringify(value)}`,
       );
     }
   });
+});
 
-  test("non-string hunkDisplay throws", () => {
-    writeFileSync(configPath, JSON.stringify({ hunkDisplay: 42 }));
-    assert.throws(
-      () => readConfig(configPath),
-      (err) => {
-        assert.match(err.message, /"hunkDisplay"/);
-        assert.match(err.message, /got 42/);
-        return true;
-      },
-    );
+describe("stale hunkDisplay silently ignored", () => {
+  let tmpDir;
+  let configPath;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-stale-"));
+    configPath = resolve(tmpDir, "config.json");
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("config with hunkDisplay parses without throwing and strips the key", () => {
+    writeFileSync(configPath, JSON.stringify({ hunkDisplay: "inline" }));
+    const config = readConfig(configPath);
+    assert(!("hunkDisplay" in config), "Stale hunkDisplay key should be stripped");
+    assert.strictEqual(config.syntaxHighlight, true, "syntaxHighlight defaults to true when no key is present");
+  });
+
+  test("stale hunkDisplay does not override an explicit syntaxHighlight", () => {
+    writeFileSync(configPath, JSON.stringify({ hunkDisplay: "stacked", syntaxHighlight: false }));
+    const config = readConfig(configPath);
+    assert(!("hunkDisplay" in config), "Stale hunkDisplay key should be stripped");
+    assert.strictEqual(config.syntaxHighlight, false);
   });
 });
 
@@ -175,7 +194,6 @@ describe("readConfig typewriterCursor", () => {
     assert.strictEqual(config.context, 0);
     assert.strictEqual(config.hScrollStep, 1);
     assert.strictEqual(config.treeIndent, 3);
-    assert.strictEqual(config.hunkDisplay, "stacked");
   });
 
   test("valid typewriterCursor values are accepted", () => {
@@ -186,8 +204,7 @@ describe("readConfig typewriterCursor", () => {
       assert.strictEqual(config.context, 0);
       assert.strictEqual(config.hScrollStep, 1);
       assert.strictEqual(config.treeIndent, 3);
-      assert.strictEqual(config.hunkDisplay, "stacked");
-    }
+      }
   });
 
   test("invalid typewriterCursor values throw descriptive error", () => {
@@ -226,7 +243,6 @@ describe("readConfig wordWrap", () => {
     assert.strictEqual(config.context, 0);
     assert.strictEqual(config.hScrollStep, 1);
     assert.strictEqual(config.treeIndent, 3);
-    assert.strictEqual(config.hunkDisplay, "stacked");
     assert.strictEqual(config.typewriterCursor, false);
   });
 
@@ -290,6 +306,51 @@ describe("parseArgs word-wrap flag", () => {
     writeFileSync(configPath, JSON.stringify({ wordWrap: false }));
     const result = parseArgs(["node", "difflux", `--config=${configPath}`, "--word-wrap"]);
     assert.strictEqual(result.wordWrap, true);
+  });
+});
+
+describe("parseArgs --no-syntax flag", () => {
+  let tmpDir;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-nosyntax-"));
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("default syntaxHighlight is true when the flag is absent", () => {
+    const configPath = resolve(tmpDir, "nonexistent.json");
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`]);
+    assert.strictEqual(result.syntaxHighlight, true);
+  });
+
+  test("--no-syntax forces syntaxHighlight to false", () => {
+    const configPath = resolve(tmpDir, "nonexistent.json");
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`, "--no-syntax"]);
+    assert.strictEqual(result.syntaxHighlight, false);
+  });
+
+  test("config-driven syntaxHighlight is respected when the flag is absent", () => {
+    const configPath = resolve(tmpDir, "config-false.json");
+    writeFileSync(configPath, JSON.stringify({ syntaxHighlight: false }));
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`]);
+    assert.strictEqual(result.syntaxHighlight, false);
+  });
+
+  test("flag forces syntaxHighlight false even when the config sets it true", () => {
+    const configPath = resolve(tmpDir, "config-true.json");
+    writeFileSync(configPath, JSON.stringify({ syntaxHighlight: true }));
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`, "--no-syntax"]);
+    assert.strictEqual(result.syntaxHighlight, false);
+  });
+
+  test("config-driven syntaxHighlight stays false without the flag", () => {
+    const configPath = resolve(tmpDir, "config-false-no-flag.json");
+    writeFileSync(configPath, JSON.stringify({ syntaxHighlight: false }));
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`]);
+    assert.strictEqual(result.syntaxHighlight, false);
   });
 });
 

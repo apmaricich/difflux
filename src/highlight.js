@@ -16,7 +16,7 @@ import { sanitizeForTerminal } from "./format.js";
 
 /**
  * Supported language identifiers returned by detectLanguage.
- * @typedef {"javascript" | "json" | "clojure" | "rust"} HighlightLanguage
+ * @typedef {"javascript" | "json" | "clojure" | "rust" | "python" | "bash" | "lua"} HighlightLanguage
  */
 
 /** @type {Map<string, HighlightLanguage>} Extension (lowercase) -> language. */
@@ -35,6 +35,14 @@ const LANGUAGE_BY_EXTENSION = new Map([
   ["cljc", "clojure"],
   ["edn", "clojure"],
   ["rs", "rust"],
+  ["py", "python"],
+  ["pyi", "python"],
+  ["sh", "bash"],
+  ["bash", "bash"],
+  ["zsh", "bash"],
+  ["bashrc", "bash"],
+  ["ksh", "bash"],
+  ["lua", "lua"],
 ]);
 
 /** @type {Map<string, string>} Token class -> ANSI color (no reset suffix). */
@@ -81,6 +89,24 @@ const RUST_KEYWORDS = [
 ];
 
 const JSON_KEYWORDS = ["true", "false", "null"];
+
+const PYTHON_KEYWORDS = [
+  "False", "None", "True", "as", "assert", "async", "await", "break", "class", "continue",
+  "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if",
+  "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return",
+  "try", "while", "with", "yield", "match", "case",
+];
+
+const BASH_KEYWORDS = [
+  "if", "then", "elif", "else", "fi", "for", "in", "do", "done", "while", "until",
+  "case", "esac", "function", "select", "time",
+];
+
+const LUA_KEYWORDS = [
+  "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto",
+  "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true",
+  "until", "while",
+];
 
 /**
  * Shared number literal: hex/octal/binary/legacy-octal/decimal/float,
@@ -192,12 +218,64 @@ const RUST_SCANNER = {
   classify: identifierClassifier(new Set(RUST_KEYWORDS)),
 };
 
+const PYTHON_SCANNER = {
+  identifierRe: /^[A-Za-z_][A-Za-z0-9_]*/,
+  patterns: [
+    // Triple-quoted strings: optional r/b/f prefix, then triple quotes.
+    ["string", /^[rRbBfF]*"""[\s\S]*?(?:"""|$)/],
+    ["string", /^[rRbBfF]*'''[\s\S]*?(?:'''|$)/],
+    // Regular strings: optional r/f/b prefix, double- or single-quoted.
+    ["string", /^[rRbBfF]*"(?:[^"\\\n]|\\.)*"/],
+    ["string", /^[rRbBfF]*'(?:[^'\\\n]|\\.)*'/],
+    // Line comment: `#` through the end of the line.
+    ["comment", /^#[\s\S]*/],
+    // Numbers: decimal/hex/octal/binary/float (optional leading minus).
+    ["number", new RegExp(`^-?${NUMBER_LITERAL}`)],
+  ],
+  classify: identifierClassifier(new Set(PYTHON_KEYWORDS)),
+};
+
+const BASH_SCANNER = {
+  identifierRe: /^[A-Za-z_][A-Za-z0-9_]*/,
+  patterns: [
+    // Line comment: `#` through the end of the line.
+    ["comment", /^#[\s\S]*/],
+    // Double-quoted string (JS-style escape handling).
+    ["string", /^"(?:[^"\\\n]|\\.)*"/],
+    // Single-quoted string: bash single quotes process no escapes.
+    ["string", /^'[^'\n]*'/],
+    // Numbers: decimal/hex/octal/binary/float (optional leading minus).
+    ["number", new RegExp(`^-?${NUMBER_LITERAL}`)],
+  ],
+  classify: identifierClassifier(new Set(BASH_KEYWORDS)),
+};
+
+const LUA_SCANNER = {
+  identifierRe: /^[A-Za-z_][A-Za-z0-9_]*/,
+  patterns: [
+    // Long-bracket string: `[[...]]` or `[==[ ... ]==]`.
+    ["string", /^\[=*\[[\s\S]*?(?:\]=*\]|$)/],
+    // Double-quoted string.
+    ["string", /^"(?:[^"\\\n]|\\.)*"/],
+    // Single-quoted string.
+    ["string", /^'(?:[^'\\\n]|\\.)*'/],
+    // Line comment: `--` through the end of the line.
+    ["comment", /^--[\s\S]*/],
+    // Numbers: decimal/hex/float only (no octal/binary).
+    ["number", new RegExp(`^-?(?:0[xX][0-9a-fA-F]+|[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`)],
+  ],
+  classify: identifierClassifier(new Set(LUA_KEYWORDS)),
+};
+
 /** @type {Map<HighlightLanguage, LanguageScanner>} */
 const SCANNERS = new Map([
   ["javascript", JAVA_SCRIPT_SCANNER],
   ["json", JSON_SCANNER],
   ["clojure", CLOJURE_SCANNER],
   ["rust", RUST_SCANNER],
+  ["python", PYTHON_SCANNER],
+  ["bash", BASH_SCANNER],
+  ["lua", LUA_SCANNER],
 ]);
 
 /**
@@ -281,7 +359,7 @@ export function detectLanguage(path) {
  * throws — any error or unsupported language returns the sanitized text
  * unchanged.
  * @param {string} text - Raw code line (non-string input sanitizes to "").
- * @param {string} [lang] - One of "javascript" | "json" | "clojure" | "rust".
+ * @param {string} [lang] - One of "javascript" | "json" | "clojure" | "rust" | "python" | "bash" | "lua".
  * @returns {string} ANSI-wrapped line (plain text when unsupported).
  */
 export function highlightLine(text, lang) {

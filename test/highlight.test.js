@@ -22,6 +22,13 @@ describe("detectLanguage", () => {
       assert.strictEqual(detectLanguage(`file.${ext}`), "clojure", `.${ext} should map to clojure`);
     }
     assert.strictEqual(detectLanguage("file.rs"), "rust");
+    for (const ext of ["py", "pyi"]) {
+      assert.strictEqual(detectLanguage(`file.${ext}`), "python", `.${ext} should map to python`);
+    }
+    for (const ext of ["sh", "bash", "zsh", "bashrc", "ksh"]) {
+      assert.strictEqual(detectLanguage(`file.${ext}`), "bash", `.${ext} should map to bash`);
+    }
+    assert.strictEqual(detectLanguage("file.lua"), "lua");
   });
 
   test("returns null for unknown extensions", () => {
@@ -189,6 +196,120 @@ describe("highlightLine rust", () => {
 
   test("attributes render BOLD_BLUE (keyword)", () => {
     assert(highlightLine("#[derive(Debug)]", lang).includes(`${BOLD_BLUE}#[${RESET}`));
+  });
+});
+
+describe("highlightLine python", () => {
+  const lang = "python";
+
+  test("keywords render BOLD_BLUE", () => {
+    assert.strictEqual(highlightLine("def foo():", lang), `${BOLD_BLUE}def${RESET} ${CYAN}foo${RESET}():`);
+    assert.strictEqual(highlightLine("import os", lang), `${BOLD_BLUE}import${RESET} os`);
+    assert.strictEqual(highlightLine("return None", lang), `${BOLD_BLUE}return${RESET} ${BOLD_BLUE}None${RESET}`);
+  });
+
+  test("strings render YELLOW (plain, f-string, triple-quoted, single-quoted)", () => {
+    assert.strictEqual(highlightLine('"hello"', lang), `${YELLOW}"hello"${RESET}`);
+    assert.strictEqual(highlightLine("f\"hello {name}\"", lang), `${YELLOW}f"hello {name}"${RESET}`);
+    assert.strictEqual(highlightLine("'''doc'''", lang), `${YELLOW}'''doc'''${RESET}`);
+    assert.strictEqual(highlightLine("'hello'", lang), `${YELLOW}'hello'${RESET}`);
+  });
+
+  test("triple-quoted string renders as ONE YELLOW block", () => {
+    assert.strictEqual(highlightLine('"""doc"""', lang), `${YELLOW}"""doc"""${RESET}`);
+  });
+
+  test("comments render DIM", () => {
+    assert.strictEqual(highlightLine("# a comment", lang), `${DIM}# a comment${RESET}`);
+  });
+
+  test("numbers render MAGENTA", () => {
+    assert.strictEqual(highlightLine("42", lang), `${MAGENTA}42${RESET}`);
+    assert.strictEqual(highlightLine("0x1F", lang), `${MAGENTA}0x1F${RESET}`);
+  });
+
+  test("function calls render CYAN", () => {
+    assert.strictEqual(highlightLine("print(x)", lang), `${CYAN}print${RESET}(x)`);
+  });
+
+  test("Capitalized identifiers render BOLD (type)", () => {
+    assert.strictEqual(highlightLine("Foo", lang), `${BOLD}Foo${RESET}`);
+  });
+
+  test("plain text stays uncolored", () => {
+    assert.strictEqual(highlightLine("hello world", lang), "hello world");
+  });
+});
+
+describe("highlightLine bash", () => {
+  const lang = "bash";
+
+  test("keywords render BOLD_BLUE", () => {
+    assert.strictEqual(highlightLine("if then", lang), `${BOLD_BLUE}if${RESET} ${BOLD_BLUE}then${RESET}`);
+    assert.strictEqual(highlightLine("for i in 1 2 3; do done", lang), `${BOLD_BLUE}for${RESET} i ${BOLD_BLUE}in${RESET} ${MAGENTA}1${RESET} ${MAGENTA}2${RESET} ${MAGENTA}3${RESET}; ${BOLD_BLUE}do${RESET} ${BOLD_BLUE}done${RESET}`);
+  });
+
+  test("strings render YELLOW (double-quoted, single-quoted)", () => {
+    assert.strictEqual(highlightLine('"hello"', lang), `${YELLOW}"hello"${RESET}`);
+    assert.strictEqual(highlightLine("'hello'", lang), `${YELLOW}'hello'${RESET}`);
+  });
+
+  test("comments render DIM", () => {
+    assert.strictEqual(highlightLine("# a comment", lang), `${DIM}# a comment${RESET}`);
+  });
+
+  test("numbers render MAGENTA", () => {
+    assert.strictEqual(highlightLine("42", lang), `${MAGENTA}42${RESET}`);
+  });
+
+  test("function calls render CYAN", () => {
+    assert.strictEqual(highlightLine("foo() {", lang), `${CYAN}foo${RESET}() {`);
+    assert.strictEqual(highlightLine("echo done", lang), `echo ${BOLD_BLUE}done${RESET}`);
+  });
+
+  test("Capitalized identifiers render BOLD (type)", () => {
+    assert.strictEqual(highlightLine("Foo", lang), `${BOLD}Foo${RESET}`);
+  });
+
+  test("plain text stays uncolored", () => {
+    assert.strictEqual(highlightLine("hello world", lang), "hello world");
+  });
+});
+
+describe("highlightLine lua", () => {
+  const lang = "lua";
+
+  test("keywords render BOLD_BLUE", () => {
+    assert.strictEqual(highlightLine("local x = 1", lang), `${BOLD_BLUE}local${RESET} x = ${MAGENTA}1${RESET}`);
+    assert.strictEqual(highlightLine("return nil", lang), `${BOLD_BLUE}return${RESET} ${BOLD_BLUE}nil${RESET}`);
+  });
+
+  test("strings render YELLOW (long-bracket, double-quoted, single-quoted)", () => {
+    assert.strictEqual(highlightLine('[[hello]]', lang), `${YELLOW}[[hello]]${RESET}`);
+    assert.strictEqual(highlightLine('"hello"', lang), `${YELLOW}"hello"${RESET}`);
+    assert.strictEqual(highlightLine("'hello'", lang), `${YELLOW}'hello'${RESET}`);
+  });
+
+  test("comments render DIM", () => {
+    assert.strictEqual(highlightLine("-- a comment", lang), `${DIM}-- a comment${RESET}`);
+  });
+
+  test("numbers render MAGENTA (decimal, hex, float)", () => {
+    assert.strictEqual(highlightLine("42", lang), `${MAGENTA}42${RESET}`);
+    assert.strictEqual(highlightLine("0x1F", lang), `${MAGENTA}0x1F${RESET}`);
+    assert.strictEqual(highlightLine("1.5", lang), `${MAGENTA}1.5${RESET}`);
+  });
+
+  test("function calls render CYAN", () => {
+    assert.strictEqual(highlightLine("print(x)", lang), `${CYAN}print${RESET}(x)`);
+  });
+
+  test("Capitalized identifiers render BOLD (type)", () => {
+    assert.strictEqual(highlightLine("Foo", lang), `${BOLD}Foo${RESET}`);
+  });
+
+  test("plain text stays uncolored", () => {
+    assert.strictEqual(highlightLine("hello world", lang), "hello world");
   });
 });
 

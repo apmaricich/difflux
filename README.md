@@ -16,7 +16,7 @@ Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/diff
 ## Features
 
 - Display a complete diff between `HEAD` and the working tree, with untracked files rendered as synthetic per-file blocks (plain-text files as green additions, binary files as a `Binary file (N bytes)` note, empty files as an `(empty file)` note).
-- Render each hunk line with side-by-side old/new line numbers — code is syntax-highlighted (JS/TS/JSX, JSON, Clojure, Rust), with the line identity rendered per the `highlight` setting (`lineBG` by default).
+- Render each hunk line with side-by-side old/new line numbers — code is syntax-highlighted (JS/TS/JSX, JSON, Clojure, Rust, Python, Bash, Lua), with the line identity rendered per the `highlight` setting (`lineBG` by default).
 - Limit the diff to a specific file or directory.
 - View changed files as a sorted directory tree with addition/deletion counts (untracked files labeled `(New)`).
 - Watch for live changes via filesystem notifications + polling — or the two-pane `ui` view with a live sidebar.
@@ -170,7 +170,7 @@ Difflux reads defaults from `~/.config/difflux/config.json`. A missing or empty 
 | `context` | `0` | Context lines per hunk — `0`–`100`. CLI `--context` overrides this. |
 | `hScrollStep` | `1` | Horizontal pan step per `h`/`l` press — positive integer. No CLI flag. |
 | `treeIndent` | `3` | Characters inserted after the connector glyph in the tree view — `0`–`10`. No CLI flag. |
-| `syntaxHighlight` | `true` | Syntax-highlight code in the diff view (JS/TS/JSX, JSON, Clojure, Rust). `--no-syntax` forces it off. |
+| `syntaxHighlight` | `true` | Syntax-highlight code in the diff view (JS/TS/JSX, JSON, Clojure, Rust, Python, Bash, Lua). `--no-syntax` forces it off. |
 | `highlight` | `"lineBG"` | Line-identity highlight: `"lineNumberFG"` (numbers colored red/green), `"gutterBG"` (solid red/green background filled over the whole gutter region), `"lineBG"` (subtle dark red/green background filled over the whole line — default). Ignored when `syntaxHighlight` is off. No CLI flag. |
 | `typewriterCursor` | `false` | Keep the cursor anchored to the middle of the visible window (watch mode). No CLI flag. |
 | `wordWrap` | `false` | Wrap lines to the terminal width instead of panning — watch mode and one-shot output (TTY only; piped output stays raw). `--word-wrap` forces it on. |

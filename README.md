@@ -95,6 +95,8 @@ The key surface (both views):
 | `e` | Open the selection in the editor |
 | `q` / `Ctrl+C` | Quit |
 
+All-lowercase queries match case-insensitively; any uppercase letter in the query makes it case-sensitive.
+
 Staged files collapse to a single line under a `Staged:` header (diff view: a bold `● ` + status marker + `./<path>` + `(+A, -D)` + a dim ` (staged)` suffix; tree view: flat single lines).
 
 ![Staged state](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-staged.png)

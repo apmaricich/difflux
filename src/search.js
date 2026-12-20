@@ -41,6 +41,27 @@ function normalizeCursor(cursorLine) {
 }
 
 /**
+ * Compute the flags for a user-typed search query.
+ *
+ * An all-lowercase query (or one with no uppercase letters at all — including
+ * a non-string, empty, or digit/punctuation-only query, which trivially has
+ * no letters) is treated as case-insensitive: flags are "gi". The moment any
+ * uppercase letter appears in the raw query string — including one inside a
+ * character class (e.g. [A-Z]) — the search becomes
+ * case-sensitive: flags are "g". Never throws.
+ * @param {string} query - Raw typed search query.
+ * @returns {"gi"|"g"} Regex flags for the query.
+ */
+export function searchFlagsFor(query) {
+  try {
+    if (typeof query !== "string" || query.length === 0) return "gi";
+    return /[\p{Lu}]/u.test(query) ? "g" : "gi";
+  } catch {
+    return "gi";
+  }
+}
+
+/**
  * Search content lines for a regex and collect non-zero-length span matches.
  * Each line is sanitized first (ANSI escapes and control characters stripped)
  * and skipped when it sanitizes to empty; spans carry sanitized-visible
@@ -65,7 +86,7 @@ export function findMatches(lines, query) {
     }
     let regex;
     try {
-      regex = new RegExp(query, "g");
+      regex = new RegExp(query, searchFlagsFor(query));
     } catch (err) {
       return { ok: false, error: err && err.message ? err.message : String(err) };
     }
@@ -139,7 +160,7 @@ export function applySearchKey(searchState, key) {
         return { searchState: { ...emptyState }, action: "cancel" };
       }
       try {
-        new RegExp(query);
+        new RegExp(query, searchFlagsFor(query));
         return {
           searchState: { open: false, query, confirmedQuery: query, error: null },
           action: "confirm",

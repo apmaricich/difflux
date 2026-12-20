@@ -8,6 +8,7 @@ import {
   nextMatchLine,
   prevMatchLine,
   searchArgumentFor,
+  searchFlagsFor,
   searchScrollOffset,
 } from "../src/search.js";
 import { resolveSearchNavTarget } from "../src/watch.js";
@@ -652,5 +653,103 @@ describe("resolveSearchNavTarget", () => {
   test("returns undefined for non-array lines or garbage input", () => {
     assert.strictEqual(resolveSearchNavTarget([], [{ lineIndex: 0, spans: [] }], 0, "next"), undefined);
     assert.strictEqual(resolveSearchNavTarget(undefined, [{ lineIndex: 0, spans: [] }], 0, "next"), undefined);
+  });
+});
+
+describe("case-insensitivity", () => {
+  test("all-lowercase query matches mixed-case content", () => {
+    // Lines 0 and 2 contain "alpha" (case-insensitively); "beta" does not,
+    // so it must not appear in the matches.
+    const lines = ["Alpha", "beta", "ALPHA"];
+    const { ok, matches } = findMatches(lines, "alpha");
+    assert.strictEqual(ok, true);
+    assert.deepStrictEqual(matches, [
+      { lineIndex: 0, spans: [{ start: 0, end: 5 }] },
+      { lineIndex: 2, spans: [{ start: 0, end: 5 }] },
+    ]);
+    // With all three lines carrying the term, all three match.
+    const allThree = ["Alpha", "ALPHA", "alpha"];
+    const result = findMatches(allThree, "alpha");
+    assert.strictEqual(result.ok, true);
+    assert.deepStrictEqual(result.matches.map((m) => m.lineIndex), [0, 1, 2]);
+  });
+
+  test("all-lowercase query matches mixed-case content via searchArgumentFor", () => {
+    const lines = ["Alpha", "beta", "ALPHA"];
+    const state = { open: false, query: "", confirmedQuery: "alpha", error: null };
+    const arg = searchArgumentFor(lines, 0, state);
+    assert.strictEqual(arg.query, "alpha");
+    assert.strictEqual(arg.matches.length, 2);
+    assert.deepStrictEqual(arg.matches.map((m) => m.lineIndex), [0, 2]);
+    assert.strictEqual(arg.counter, "1/2"); // cursor above all matches → position 1
+  });
+
+  test("any uppercase letter flips the search to case-sensitive", () => {
+    const lines = ["alpha", "Alpha", "ALPHA"];
+    const { ok, matches } = findMatches(lines, "Alpha");
+    assert.strictEqual(ok, true);
+    assert.deepStrictEqual(matches, [
+      { lineIndex: 1, spans: [{ start: 0, end: 5 }] },
+    ]);
+    // "ALPHA" (all-uppercase query) matches only the "ALPHA" line.
+    const upper = findMatches(["alpha", "ALPHA"], "ALPHA");
+    assert.strictEqual(upper.ok, true);
+    assert.deepStrictEqual(upper.matches, [
+      { lineIndex: 1, spans: [{ start: 0, end: 5 }] },
+    ]);
+  });
+
+  test("digit/punct-only queries stay case-insensitive", () => {
+    const numeric = findMatches(["abc123"], "123");
+    assert.strictEqual(numeric.ok, true);
+    assert.deepStrictEqual(numeric.matches, [
+      { lineIndex: 0, spans: [{ start: 3, end: 6 }] },
+    ]);
+    // "." (no letters at all) matches any character on the line.
+    const dot = findMatches(["anything"], ".");
+    assert.strictEqual(dot.ok, true);
+    assert.strictEqual(dot.matches[0].lineIndex, 0);
+    assert.strictEqual(dot.matches[0].spans.length, 8);
+    assert.deepStrictEqual(dot.matches[0].spans[0], { start: 0, end: 1 });
+    assert.deepStrictEqual(dot.matches[0].spans[7], { start: 7, end: 8 });
+  });
+
+  test("an uppercase letter inside a character class flips to case-sensitive", () => {
+    const { ok, matches } = findMatches(["abc", "ABC"], "[A-Z]");
+    assert.strictEqual(ok, true);
+    // Case-insensitive "[A-Z]" would match every line; "g" flags match only "ABC".
+    assert.deepStrictEqual(matches, [
+      {
+        lineIndex: 1,
+        spans: [
+          { start: 0, end: 1 },
+          { start: 1, end: 2 },
+          { start: 2, end: 3 },
+        ],
+      },
+    ]);
+  });
+
+  test("an explicit case-sensitive group overrides the added i flag", () => {
+    // "(?-i:foo)" carries no uppercase letter, so the flags are "gi", but the
+    // inline group restores case-sensitivity for the "foo" inside it.
+    const { ok, matches } = findMatches(["foo", "FOO"], "(?-i:foo)");
+    assert.strictEqual(ok, true);
+    assert.deepStrictEqual(matches, [
+      { lineIndex: 0, spans: [{ start: 0, end: 3 }] },
+    ]);
+  });
+
+  test("searchFlagsFor sanity checks", () => {
+    assert.strictEqual(searchFlagsFor("alpha"), "gi");
+    assert.strictEqual(searchFlagsFor("Alpha"), "g");
+    assert.strictEqual(searchFlagsFor(""), "gi");
+    assert.strictEqual(searchFlagsFor("123"), "gi");
+    // U+1E9E (ẞ) is an uppercase letter (Lu).
+    assert.strictEqual(searchFlagsFor("ẞ"), "g");
+    // Non-string and empty queries fall back to the case-insensitive flags.
+    assert.strictEqual(searchFlagsFor(null), "gi");
+    assert.strictEqual(searchFlagsFor(undefined), "gi");
+    assert.strictEqual(searchFlagsFor(42), "gi");
   });
 });

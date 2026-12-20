@@ -11,7 +11,7 @@ Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/diff
 
 ![Difflux two-pane view](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-demo.gif)
 
-*Live two-pane view: the changed-files tree on the left, the live diff on the right, updating as edits land.*
+*Live two-pane view, from the full flow — live edits land (2 modified + 1 untracked), a minimal vim edit, cursor jumps, regex search, stage-all and a commit: the changed-files tree on the left, the live diff on the right.*
 
 ## Features
 
@@ -63,7 +63,9 @@ That runs the same build steps and then `npm install -g .`, placing `difflux` on
 
 Difflux is built for reviewing changes made by an AI agent. The tour:
 
-![Difflux two-pane view, AI edit live](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-hero.png)
+![Two-pane view, live multi-file edits](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-hero.png)
+
+*The sidebar tracks both modified files (`src/api.js`, `src/utils.js`) plus the untracked `src/logger.js`; the live diff on the right updates as edits land.*
 
 1. Run `difflux ui` — a live two-pane view: changed-files tree on the left, the diff on the right.
 2. Watch the interface update live as your AI agent makes edits.
@@ -97,13 +99,37 @@ The key surface (both views):
 
 All-lowercase queries match case-insensitively; any uppercase letter in the query makes it case-sensitive.
 
+![Search beat — orange highlight, k/N counter](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-search.png)
+
+*Regex search in the two-pane view: matches highlight orange, the bottom bar shows the `/query` prompt and the `k/N` counter.*
+
 Staged files collapse to a single line under a `Staged:` header (diff view: a bold `● ` + status marker + `./<path>` + `(+A, -D)` + a dim ` (staged)` suffix; tree view: flat single lines).
 
-![Staged state](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-staged.png)
+![Staged state — all files collapsed](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-staged.png)
+
+*All three files (`src/api.js`, `src/utils.js`, `src/logger.js`) collapse to single lines under the `Staged:` header.*
 
 The commit dialog asks for a message and, on `Enter`, runs `git add --all` + `git commit -m <message>` when nothing is staged, or `git commit -m <message>` when something is. `Esc` cancels; failures (including an empty message) are shown inside the dialog and can be retried.
 
-![Commit dialog](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-commit-dialog.png)
+![Commit dialog over the staged view](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-commit-dialog.png)
+
+*The commit dialog over the staged state: the example message being typed, with an Enter-to-commit-staged-files hint.*
+
+### Per-beat recordings
+
+The full-flow GIF above is captured end-to-end (live edits land → vim edit → cursor jumps → search → stage-all → commit). Smaller per-beat captures isolate each moment:
+
+![Search beat](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-search.gif)
+
+*Search: `/` + `API_` highlights every match and the bottom bar tracks `k/N`.*
+
+![Cursor jumps](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-cursor.gif)
+
+*Cursor jumps: `g` / `G` jump to the first and last line; `Shift+K` lands on the previous file header, pinned to the top of the window.*
+
+![Stage-all beat](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-stage-all.gif)
+
+*Stage-all: `A` stages the tracked edits and the untracked file — everything collapses under `Staged:`.*
 
 Full key-by-key details (cursor anchoring, search behavior, staged/untracked rendering, editor hand-off) are in the reference below and in the [AGENTS.md](AGENTS.md).
 
@@ -235,7 +261,7 @@ The GIF and PNGs are rendered from a seeded example repo. Run:
 ./docs/screenshots/run-demo.sh
 ```
 
-This reseeds `/tmp/difflux-demo` (throwaway repo, fresh git history) and records `ui` via [vhs](https://github.com/charmbracelet/vhs) (`brew install vhs`; ffmpeg is already installed). Outputs: `docs/screenshots/ui-demo.gif`, `ui-hero.png`, `ui-staged.png`, `ui-commit-dialog.png`.
+This reseeds `/tmp/difflux-demo` (throwaway repo, fresh git history) and records `ui` via [vhs](https://github.com/charmbracelet/vhs) (`brew install vhs`; ffmpeg is already installed) — one fresh seed and one AI-driver launch per tape, so every recording starts clean. With no arguments all four tapes render; with a tape name it renders just that one (e.g. `./docs/screenshots/run-demo.sh ui-search`). Outputs: `docs/screenshots/ui-demo.gif` (full flow), `ui-search.gif`, `ui-cursor.gif`, `ui-stage-all.gif` (per-beat), `ui-hero.png`, `ui-search.png`, `ui-staged.png`, `ui-commit-dialog.png`.
 
 ## Project structure
 
@@ -245,7 +271,8 @@ difflux/
 ├── build.sh                  # Local build/validate script (--global for opt-in global install)
 ├── package.json              # Metadata, binary, files whitelist, scripts
 ├── plugin-tree/              # OpenCode TUI plugin (src/index.ts, src/tui.tsx, src/ansi.ts)
-├── docs/screenshots/         # README GIF + PNGs (+ run-demo.sh, ui-demo.tape)
+├── docs/screenshots/         # vhs recordings: ui-demo.gif + 3 per-beat GIFs + 4 PNGs,
+                              # + run-demo.sh, *.tape, demo-driver.mjs, seed-demo.sh
 ├── src/                      # cli, config, constants, format, git, sidebar, terminal, ui, watch
 └── test/                     # node:test suites (CLI, staging, search, ui, sidebar, …)
 ```

@@ -88,7 +88,7 @@ table and footer all in the same slate/red/green language.
 
 | Option | Pros | Cons |
 |--------|------|------|
-| **A. Reuse existing `docs/screenshots/`** (recommended) | Assets already exist and were captured 2026-12-17; README already references them; zero new generation steps; a page that shows the real UI | The GIF is ~320 KB and the PNGs are 1256×646 — shown large it's heavy (mitigated: lazy-load below the fold, eager only in the hero) |
+| **A. Reuse existing `docs/screenshots/`** (recommended) | Assets already exist and were captured 2026-12-20; README already references them; zero new generation steps; a page that shows the real UI | The hero GIF is ~296 KB, the PNGs are 1256×646 at ~37–92 KB each, and the per-beat GIFs are ~85–145 KB — shown large they're heavy (mitigated: lazy-load below the fold, eager only in the hero) |
 | B. Regenerate dedicated landing-page assets | Tailored sizes/crops; a purpose-built demo image | New capture step (`docs/screenshots/run-demo.sh` — vhs + ffmpeg + seeded demo repo); drifts from README's canonical assets; a second set to keep current |
 
 **Recommendation: A.** Regeneration stays available via `docs/screenshots/run-demo.sh`
@@ -113,7 +113,7 @@ front door).
 | **Hero** | Terminal-window chrome (traffic-light dots + rounded corners) around `ui-demo.gif` (eagerly loaded); positioning headline; short sub-line (the AI-agents framing); two CTAs — primary `npm install -g difflux`, secondary anchor to `#demo` ("See it in action"); a blinking caret (`▊`-style) that pauses under `prefers-reduced-motion`. |
 | **Problem** | 3 cards (below). |
 | **Features** | 6 cards (below). |
-| **Demo** | `ui-demo.gif` shown full-width with a caption, plus the three PNGs (`ui-hero.png`, `ui-staged.png`, `ui-commit-dialog.png`), each with a caption. Lazy-loaded below the fold. |
+| **Demo** | `ui-demo.gif` shown full-width with a caption, plus the four PNGs (`ui-hero.png`, `ui-search.png`, `ui-staged.png`, `ui-commit-dialog.png`) AND the three per-beat GIFs (`ui-search.gif`, `ui-cursor.gif`, `ui-stage-all.gif`), each with a caption. They load lazily below the fold. |
 | **Keybindings** | Table of the key surface (below). |
 | **Install** | The global install command, prerequisites (Node.js >= 20.19.0, Git, npm >= 10), a link to the README's install section for source-checkout details, and the MIT/license line. |
 | **Footer** | Wordmark + MIT license line + GitHub repo + npm package links. |
@@ -185,10 +185,10 @@ read and render fully with JavaScript disabled (the install command is a plain
 | Images resolve on Pages | Relative paths (`screenshots/ui-demo.gif`) from `docs/index.html` — works at the Pages root and at any subpath; the README's absolute `raw.githubusercontent.com` URLs are deliberately not reused (they also break offline and under subpaths). |
 | Repo links from the published dir | `../README.md` would resolve outside the published `docs/` directory — link externally (`https://github.com/apmaricich/difflux`) for the repo, and to `https://www.npmjs.com/package/difflux` for npm. Repo links never point at files in the published directory. |
 | One-page anchors | Single-file fragment links (`#problem`, `#features`, `#demo`, `#keybindings`, `#install`); smooth scrolling is optional and disabled under `prefers-reduced-motion`. |
-| Wide screenshots on small screens | Images `max-width: 100%`; terminal chrome never forces horizontal scroll; the GIF is eager (it is the only hero asset), the PNGs load lazily. |
+| Wide screenshots on small screens | Images `max-width: 100%`; terminal chrome never forces horizontal scroll; the GIF is eager (it is the only hero asset), the PNGs and the per-beat GIFs load lazily. |
 | JS failure / disabled | The page reads fully with JS off — the install command is a plain `<code>` in the install section; the copy button is an affordance, not a requirement. |
 | `prefers-reduced-motion` | Caret blink off, link transitions off, no auto-play beyond what the browser does for the GIF. |
-| Asset weight | One GIF (~320 KB) eager; three PNGs (~88–96 KB each) lazy. Acceptable for a 2026 landing page; no re-compression or re-encoding in scope. |
+| Asset weight | One GIF (~296 KB) eager; 4 PNGs (~37–92 KB each) and 3 per-beat GIFs (~85–145 KB each) lazy. Acceptable for a 2026 landing page; no re-compression or re-encoding in scope. |
 | Focus | `focus-visible` outlines on nav links, pill, buttons, and the copy affordance; headings are in document order (`h1` → `h2` per section). |
 
 **No non-goals counted as open questions**: the page ships with the README
@@ -203,7 +203,8 @@ docs/
   index.html                 — the page (task #146): one self-contained file,
                               inline CSS + inline ~100-line JS, no build step
   screenshots/               — reused: ui-demo.gif (hero + demo), ui-hero.png,
-                              ui-staged.png, ui-commit-dialog.png
+                              ui-search.png, ui-staged.png, ui-commit-dialog.png,
+                              ui-search.gif, ui-cursor.gif, ui-stage-all.gif
 ```
 
 No CLI code changes, no config changes, no `plugin-tree/` changes, no test
@@ -232,7 +233,7 @@ static page:
 | Phase | Scope | Exit criteria |
 |-------|--------|---------------|
 | **1. Design doc** | This note — options, locked decisions, page structure, style tokens, verification plan. | Decisions locked; no implementation. |
-| **2. Page** (task #146) | `docs/index.html` — sticky nav, hero (chrome + `ui-demo.gif` + CTAs + caret), problem (3 cards), features (6 cards), demo (GIF + 3 screenshots, captioned), keybindings table, install section, footer. Inline CSS, ~100 lines of vanilla JS. | Page loads over HTTP from `docs/`; images and anchors resolve; JS-off fallback; `prefers-reduced-motion`; alt text; no broken refs. |
+| **2. Page** (task #146) | `docs/index.html` — sticky nav, hero (chrome + `ui-demo.gif` + CTAs + caret), problem (3 cards), features (6 cards), demo (GIF + 4 screenshots + 3 per-beat GIFs, captioned), keybindings table, install section, footer. Inline CSS, ~100 lines of vanilla JS. | Page loads over HTTP from `docs/`; images and anchors resolve; JS-off fallback; `prefers-reduced-motion`; alt text; no broken refs. |
 | **3. Verification** (task #147) | README landing-page section (link to the page); AGENTS.md capability bullet. `npm test` + `npm run lint` re-run. Page enabled on GitHub Pages (user-owned step). | Page reachable at the expected URL; README/AGENTS.md point at it; full suite green. |
 
 ## 8. Open questions
@@ -255,5 +256,7 @@ static page:
   >= 20.19.0 engine, repository URL, description.
 - `AGENTS.md` — repo conventions (capabilities, test suite, lint).
 - `docs/screenshots/` — the assets to reuse (`ui-demo.gif`, `ui-hero.png`,
-  `ui-staged.png`, `ui-commit-dialog.png`); `run-demo.sh` / `ui-demo.tape` /
-  `demo-driver.mjs` for regeneration if ever needed.
+  `ui-search.png`, `ui-staged.png`, `ui-commit-dialog.png`, `ui-search.gif`,
+  `ui-cursor.gif`, `ui-stage-all.gif`); `run-demo.sh` for regeneration if ever
+  needed (loops all four `*.tape` files, re-seeds the demo repo via
+  `seed-demo.sh`, and launches `demo-driver.mjs` per tape).

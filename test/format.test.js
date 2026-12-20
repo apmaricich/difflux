@@ -1022,23 +1022,53 @@ describe("syntax highlighting", () => {
     "",
   ].join("\n");
 
-  test("deletion/addition lines carry RED/GREEN-colored gutter numbers", () => {
-    const out = formatDiffOutput(jsDiff);
+  test("lineNumberFG mode: deletion/addition lines carry RED/GREEN-colored gutter numbers", () => {
+    const out = formatDiffOutput(jsDiff, null, null, true, "lineNumberFG");
     const lines = out.split("\n").filter((l) => l.includes("│"));
     assert.strictEqual(lines.length, 2, "Paired block should render as two gutter lines");
     assert(lines[0].includes("\x1b[31m1\x1b[0m │"), "Deletion line should carry the red old number");
     assert(lines[1].includes("— │ \x1b[32m1\x1b[0m"), "Addition line should carry the green new number");
   });
 
-  test("deletion line code is NOT full-line red", () => {
-    const out = formatDiffOutput(jsDiff);
+  test("lineNumberFG mode: deletion line code is NOT full-line red", () => {
+    const out = formatDiffOutput(jsDiff, null, null, true, "lineNumberFG");
     const deletion = out.split("\n").filter((l) => l.includes("│"))[0];
     assert(!deletion.includes("\x1b[31mold line"), "Deletion code should not be wrapped full-line in RED");
     assert(deletion.includes("old line"), "Deletion code should still render");
     assert(deletion.includes("\x1b[31m1\x1b[0m │"), "Deletion line still carries the red gutter number");
   });
 
-  test("code is highlighted in a .js file: keywords and hex numbers", () => {
+  test("lineNumberFG mode: code is highlighted in a .js file: keywords and hex numbers", () => {
+    const diff = [
+      "diff --git a/file.js b/file.js",
+      "index 111..222 100644",
+      "--- a/file.js",
+      "+++ b/file.js",
+      "@@ -1 +1 @@",
+      "-const x = 0x1F;",
+      "+const y = 0x1F;",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff, null, null, true, "lineNumberFG");
+    const lines = out.split("\n").filter((l) => l.includes("│"));
+    assert(lines[0].includes("\x1b[1;34mconst\x1b[0m"), "Deletion code should render the keyword in BOLD_BLUE");
+    assert(lines[0].includes("\x1b[35m0x1F\x1b[0m"), "Deletion code should render the hex number in MAGENTA");
+    assert(lines[0].includes("\x1b[31m1\x1b[0m │"), "Deletion line still carries the red gutter number");
+  });
+
+  test("lineBG (default) mode: whole line is wrapped in the subtle dark red/green fill", () => {
+    const out = formatDiffOutput(jsDiff);
+    const lines = out.split("\n").filter((l) => l.includes("│"));
+    assert.strictEqual(lines.length, 2, "Paired block should render as two gutter lines");
+    assert(lines[0].startsWith("\x1b[48;2;108;3;3m"), "Deletion line should start with the subtle dark red fill");
+    assert(lines[0].includes("1 │ —"), "Deletion gutter should render plain numbers inside the fill");
+    assert(lines[1].startsWith("\x1b[48;2;3;108;0m"), "Addition line should start with the subtle dark green fill");
+    assert(lines[1].includes("— │ 1"), "Addition gutter should render plain numbers inside the fill");
+    assert(!lines[0].includes("\x1b[31m"), "Deletion number should not be FG-colored inside the fill");
+    assert(!lines[1].includes("\x1b[32m"), "Addition number should not be FG-colored inside the fill");
+  });
+
+  test("lineBG (default) mode: code is highlighted and the fill survives inner resets", () => {
     const diff = [
       "diff --git a/file.js b/file.js",
       "index 111..222 100644",
@@ -1053,7 +1083,44 @@ describe("syntax highlighting", () => {
     const lines = out.split("\n").filter((l) => l.includes("│"));
     assert(lines[0].includes("\x1b[1;34mconst\x1b[0m"), "Deletion code should render the keyword in BOLD_BLUE");
     assert(lines[0].includes("\x1b[35m0x1F\x1b[0m"), "Deletion code should render the hex number in MAGENTA");
-    assert(lines[0].includes("\x1b[31m1\x1b[0m │"), "Deletion line still carries the red gutter number");
+    // Every inner reset in the code is followed by the fill again (not a bare reset).
+    for (const line of lines) {
+      const occurrences = line.split("\x1b[0m").length - 1;
+      const fillsAfter = line.split("\x1b[0m\x1b[48;2;108;3;3m").length - 1
+        + line.split("\x1b[0m\x1b[48;2;3;108;0m").length - 1;
+      assert(fillsAfter >= occurrences - 1, "Every inner reset should be followed by the fill re-assert");
+    }
+    assert(!lines[0].includes("\x1b[31mold line"), "Deletion code should not be wrapped full-line in RED");
+  });
+
+  test("gutterBG mode: the whole gutter region is filled with a solid background and dark text", () => {
+    const out = formatDiffOutput(jsDiff, null, null, true, "gutterBG");
+    const lines = out.split("\n").filter((l) => l.includes("│"));
+    assert.strictEqual(lines.length, 2, "Paired block should render as two gutter lines");
+    assert(lines[0].includes("\x1b[41m\x1b[30m1 │ —"), "Deletion gutter should be filled solid red with dark text");
+    assert(lines[1].includes("\x1b[42m\x1b[30m— │ 1"), "Addition gutter should be filled solid green with dark text");
+    // The code after the filled gutter must not carry the gutter's background.
+    const deletion = lines[0];
+    const codeStart = deletion.indexOf("old line");
+    assert(codeStart > 0, "Deletion code should be present");
+    assert(!deletion.slice(codeStart).includes("\x1b[41m"), "Deletion code should not carry the gutter's red background");
+  });
+
+  test("gutterBG mode: code is still highlighted", () => {
+    const diff = [
+      "diff --git a/file.js b/file.js",
+      "index 111..222 100644",
+      "--- a/file.js",
+      "+++ b/file.js",
+      "@@ -1 +1 @@",
+      "-const x = 0x1F;",
+      "+const y = 0x1F;",
+      "",
+    ].join("\n");
+    const out = formatDiffOutput(diff, null, null, true, "gutterBG");
+    const lines = out.split("\n").filter((l) => l.includes("│"));
+    assert(lines[0].includes("\x1b[1;34mconst\x1b[0m"), "Deletion code should render the keyword in BOLD_BLUE");
+    assert(lines[0].includes("\x1b[35m0x1F\x1b[0m"), "Deletion code should render the hex number in MAGENTA");
   });
 
   test("context lines keep the plain gutter but the code is highlighted", () => {

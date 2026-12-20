@@ -16,7 +16,7 @@ Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/diff
 ## Features
 
 - Display a complete diff between `HEAD` and the working tree, with untracked files rendered as synthetic per-file blocks (plain-text files as green additions, binary files as a `Binary file (N bytes)` note, empty files as an `(empty file)` note).
-- Render each hunk line with side-by-side old/new line numbers — code is syntax-highlighted (JS/TS/JSX, JSON, Clojure, Rust), with red/green line numbers per side.
+- Render each hunk line with side-by-side old/new line numbers — code is syntax-highlighted (JS/TS/JSX, JSON, Clojure, Rust), with the line identity rendered per the `highlight` setting (`lineBG` by default).
 - Limit the diff to a specific file or directory.
 - View changed files as a sorted directory tree with addition/deletion counts (untracked files labeled `(New)`).
 - Watch for live changes via filesystem notifications + polling — or the two-pane `ui` view with a live sidebar.
@@ -134,11 +134,17 @@ Untracked files render in the diff view as synthetic per-file blocks after the t
 
 ### Side-by-side line numbers
 
-Each diff line shows old and new line numbers in a gutter, separated by `│`: `<old> │ <new>  <content>`. Context lines show both numbers in plain text; a missing number is an em dash. When syntax highlighting is on (the default), the line number on the deletion side is red and on the addition side is green; the code itself is syntax-highlighted, so the red/green gutter numbers are the only full-line color.
+Each diff line shows old and new line numbers in a gutter, separated by `│`: `<old> │ <new>  <content>`. Context lines show both numbers in plain text; a missing number is an em dash. When syntax highlighting is on (the default), the line-identity coloring follows the `highlight` setting (see below); the code itself is syntax-highlighted in every mode.
 
 ### Hunk rendering
 
-Changed lines render stacked — one line per paired deletion and one per paired addition (no word-level diff). With syntax highlighting on (the default), each deletion line shows a red gutter number and the code syntax-highlighted; each addition line shows a green gutter number and the code syntax-highlighted. With syntax highlighting off (`--no-syntax` or `syntaxHighlight: false`), the code is full-line red/green text instead. The gutter and line identity are identical either way:
+Changed lines render stacked — one line per paired deletion and one per paired addition (no word-level diff). With syntax highlighting on (the default), the code is syntax-highlighted in every mode, and the line identity is rendered per the `highlight` setting:
+
+- `"lineNumberFG"` — the gutter numbers are colored red (deletion) or green (addition); the code is syntax-highlighted on a plain background.
+- `"gutterBG"` — the entire gutter region (both number cells, separator, and spacing) is filled with a solid red or green background with dark text; the code is syntax-highlighted on a plain background.
+- `"lineBG"` (the default) — the entire line (gutter and code) is filled with a subtle dark red or dark green background; the code is syntax-highlighted on top of it.
+
+With syntax highlighting off (`--no-syntax` or `syntaxHighlight: false`), the code is full-line red/green text instead. The gutter and line identity are identical either way:
 
 ```text
 5 │ —  let timeout = 1000;
@@ -157,14 +163,15 @@ A `.diffluxignore` file in the working directory lists gitignore-style patterns 
 
 ### Config file
 
-Difflux reads defaults from `~/.config/difflux/config.json`. A missing or empty file is fine (defaults apply). Seven settings:
+Difflux reads defaults from `~/.config/difflux/config.json`. A missing or empty file is fine (defaults apply). Eight settings:
 
 | Setting | Default | Notes |
 | --- | --- | --- |
 | `context` | `0` | Context lines per hunk — `0`–`100`. CLI `--context` overrides this. |
 | `hScrollStep` | `1` | Horizontal pan step per `h`/`l` press — positive integer. No CLI flag. |
 | `treeIndent` | `3` | Characters inserted after the connector glyph in the tree view — `0`–`10`. No CLI flag. |
-| `syntaxHighlight` | `true` | Syntax-highlight code in the diff view (JS/TS/JSX, JSON, Clojure, Rust); gutter numbers render red/green per side. `--no-syntax` forces it off. |
+| `syntaxHighlight` | `true` | Syntax-highlight code in the diff view (JS/TS/JSX, JSON, Clojure, Rust). `--no-syntax` forces it off. |
+| `highlight` | `"lineBG"` | Line-identity highlight: `"lineNumberFG"` (numbers colored red/green), `"gutterBG"` (solid red/green background filled over the whole gutter region), `"lineBG"` (subtle dark red/green background filled over the whole line — default). Ignored when `syntaxHighlight` is off. No CLI flag. |
 | `typewriterCursor` | `false` | Keep the cursor anchored to the middle of the visible window (watch mode). No CLI flag. |
 | `wordWrap` | `false` | Wrap lines to the terminal width instead of panning — watch mode and one-shot output (TTY only; piped output stays raw). `--word-wrap` forces it on. |
 | `sidebarWidth` | `30` | Sidebar columns — `16`–`60`, clamped so the main pane keeps ≥40 columns; the sidebar hides entirely below 100-column terminals (bottom bar shows `(sidebar hidden)`). No CLI flag. |

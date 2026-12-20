@@ -28,6 +28,7 @@ async function main() {
       hScrollStep,
       treeIndent,
       syntaxHighlight,
+      highlight,
       typewriterCursor,
       sidebarWidth,
       wordWrap,
@@ -39,12 +40,12 @@ async function main() {
     }
 
     if (command === "ui") {
-      await runUi(currentDir, relativeTarget, intervalMs, contextLines, hScrollStep, treeIndent, syntaxHighlight, typewriterCursor, wordWrap, sidebarWidth);
+      await runUi(currentDir, relativeTarget, intervalMs, contextLines, hScrollStep, treeIndent, syntaxHighlight, highlight, typewriterCursor, wordWrap, sidebarWidth);
       return;
     }
 
     if (isWatchMode) {
-      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, syntaxHighlight, typewriterCursor, wordWrap);
+      await runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep, treeIndent, syntaxHighlight, highlight, typewriterCursor, wordWrap);
       return;
     }
 
@@ -71,7 +72,7 @@ async function main() {
     const ignoreFn = createIgnoreFunction(currentDir, readIgnorePatterns(currentDir));
     const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
     for (const f of untracked.files) statusMap.set(f.path, "A");
-    const diffOutput = formatDiffOutput(diff, statusMap, untracked, syntaxHighlight);
+    const diffOutput = formatDiffOutput(diff, statusMap, untracked, syntaxHighlight, highlight);
     // One-shot output wraps to the terminal width only when stdout is a TTY;
     // piped output stays raw.
     const wrappedDiff = wordWrap && process.stdout.isTTY

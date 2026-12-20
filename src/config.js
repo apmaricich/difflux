@@ -15,11 +15,14 @@ const MAX_TREE_INDENT = 10;
 const MIN_SIDEBAR_WIDTH = 16;
 const MAX_SIDEBAR_WIDTH = 60;
 
+const HIGHLIGHT_MODES = new Set(["lineNumberFG", "gutterBG", "lineBG"]);
+
 const DEFAULT_CONFIG = {
   context: 0,
   hScrollStep: 1,
   treeIndent: 3,
   syntaxHighlight: true,
+  highlight: "lineBG",
   typewriterCursor: false,
   wordWrap: false,
   sidebarWidth: 30,
@@ -34,6 +37,7 @@ const DEFAULT_CONFIG = {
  * @throws {Error} If the hScrollStep value is not a positive integer.
  * @throws {Error} If the treeIndent value is not a non-negative integer between 0 and 10.
  * @throws {Error} If the syntaxHighlight value is not a boolean.
+ * @throws {Error} If the highlight value is not one of "lineNumberFG", "gutterBG", or "lineBG".
  * @throws {Error} If the typewriterCursor value is not a boolean.
  * @throws {Error} If the wordWrap value is not a boolean.
  * @throws {Error} If the sidebarWidth value is not an integer between 16 and 60.
@@ -69,6 +73,12 @@ export function readConfig(configPath = null) {
     if (config.syntaxHighlight !== undefined && typeof config.syntaxHighlight !== "boolean") {
       throw new Error(
         `Invalid config: "syntaxHighlight" must be a boolean, got ${JSON.stringify(config.syntaxHighlight)}.`,
+      );
+    }
+
+    if (config.highlight !== undefined && !HIGHLIGHT_MODES.has(config.highlight)) {
+      throw new Error(
+        `Invalid config: "highlight" must be one of "lineNumberFG", "gutterBG", or "lineBG", got ${JSON.stringify(config.highlight)}.`,
       );
     }
 

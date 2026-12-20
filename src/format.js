@@ -116,10 +116,11 @@ function parseHunks(lines) {
  * Format a single diff file with color, line numbers, and hunk elision.
  * @param {string} file - Raw diff content for one file.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
- * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side; when false, output is identical to the pre-highlighting stacked rendering.
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode; when false, output is identical to the pre-highlighting stacked rendering.
+ * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG" colors the gutter numbers red/green per side; "gutterBG" fills the whole gutter region with a solid red/green background; "lineBG" (the default) fills the whole line (gutter + code) with a subtle dark red/green background. Ignored when syntaxHighlight is false.
  * @returns {string} Formatted file diff.
  */
-function formatFile(file, statusMap, syntaxHighlight = true) {
+function formatFile(file, statusMap, syntaxHighlight = true, highlight = "lineBG") {
   const lines = file.split(/\r?\n/);
 
   // Extract display path (use b/ path for renames)
@@ -207,14 +208,43 @@ function formatFile(file, statusMap, syntaxHighlight = true) {
       const code = syntaxHighlight ? highlightLine(rec.text, lang) : rec.text;
       return `${gutter(pad(rec.oldLine), pad(rec.newLine))}${code}`;
     };
+    // Re-assert the subtle line fill after every inner reset (highlightLine's
+    // class colors end with a RESET), so the fill survives across the whole
+    // gutter + code region. The trailing RESET emitted after the code is left
+    // untouched, so the fill ends at the end of the line.
+    const wrapLineInFill = (line, fill) => `${fill}${line}${ANSI.RESET}`;
     // Paired and unpaired deletions/additions render identically: the paired
     // case is two of these lines (deletion first, then addition).
-    const renderDeletion = (deletion) => syntaxHighlight
-      ? `${gutter(ANSI.RED + pad(deletion.oldLine) + ANSI.RESET, missing())}${highlightLine(deletion.text, lang)}`
-      : `${gutter(pad(deletion.oldLine), missing())}${ANSI.RED}${deletion.text}${ANSI.RESET}`;
-    const renderAddition = (addition) => syntaxHighlight
-      ? `${gutter(missing(), ANSI.GREEN + pad(addition.newLine) + ANSI.RESET)}${highlightLine(addition.text, lang)}`
-      : `${gutter(missing(), pad(addition.newLine))}${ANSI.GREEN}${addition.text}${ANSI.RESET}`;
+    const renderDeletion = (deletion) => {
+      const code = syntaxHighlight ? highlightLine(deletion.text, lang) : deletion.text;
+      if (!syntaxHighlight) {
+        return `${gutter(pad(deletion.oldLine), missing())}${ANSI.RED}${code}${ANSI.RESET}`;
+      }
+      if (highlight === "lineNumberFG") {
+        return `${gutter(ANSI.RED + pad(deletion.oldLine) + ANSI.RESET, missing())}${code}`;
+      }
+      if (highlight === "gutterBG") {
+        const gutterRegion = gutter(pad(deletion.oldLine), missing());
+        return `${ANSI.BG_RED}${ANSI.FG_BLACK}${gutterRegion}${ANSI.RESET}${code}`;
+      }
+      const filled = `${gutter(pad(deletion.oldLine), missing())}${code.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BG_RED_SUBTLE}`)}`;
+      return wrapLineInFill(filled, ANSI.BG_RED_SUBTLE);
+    };
+    const renderAddition = (addition) => {
+      const code = syntaxHighlight ? highlightLine(addition.text, lang) : addition.text;
+      if (!syntaxHighlight) {
+        return `${gutter(missing(), pad(addition.newLine))}${ANSI.GREEN}${code}${ANSI.RESET}`;
+      }
+      if (highlight === "lineNumberFG") {
+        return `${gutter(missing(), ANSI.GREEN + pad(addition.newLine) + ANSI.RESET)}${code}`;
+      }
+      if (highlight === "gutterBG") {
+        const gutterRegion = gutter(missing(), pad(addition.newLine));
+        return `${ANSI.BG_GREEN}${ANSI.FG_BLACK}${gutterRegion}${ANSI.RESET}${code}`;
+      }
+      const filled = `${gutter(missing(), pad(addition.newLine))}${code.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BG_GREEN_SUBTLE}`)}`;
+      return wrapLineInFill(filled, ANSI.BG_GREEN_SUBTLE);
+    };
     const renderPair = (deletion, addition) => [renderDeletion(deletion), renderAddition(addition)];
     const renderMetadata = (meta) => `${ANSI.DIM}${meta.text}${ANSI.RESET}`;
 
@@ -311,11 +341,12 @@ function buildSummary(files) {
  * Render the formatted diff body (no summary line) for parsed blocks.
  * @param {string[]} files - Parsed per-file diff blocks.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
- * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side.
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode.
+ * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG", "gutterBG", or "lineBG" (default). Ignored when syntaxHighlight is false.
  * @returns {string} Formatted body.
  */
-function renderDiffBody(files, statusMap, syntaxHighlight = true) {
-  return files.map((file) => formatFile(file, statusMap, syntaxHighlight)).join("\n\n\n");
+function renderDiffBody(files, statusMap, syntaxHighlight = true, highlight = "lineBG") {
+  return files.map((file) => formatFile(file, statusMap, syntaxHighlight, highlight)).join("\n\n\n");
 }
 
 /**
@@ -367,10 +398,11 @@ function buildCombinedSummary(diff, untracked) {
  * @param {string} diff - Raw git diff output.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
- * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side.
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode.
+ * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG", "gutterBG", or "lineBG" (default). Ignored when syntaxHighlight is false.
  * @returns {string} Formatted, colorized diff.
  */
-export function formatDiffOutput(diff, statusMap = null, untracked = null, syntaxHighlight = true) {
+export function formatDiffOutput(diff, statusMap = null, untracked = null, syntaxHighlight = true, highlight = "lineBG") {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -382,7 +414,7 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null, synta
   }
 
   const summary = buildCombinedSummary(diff, untracked);
-  const body = renderDiffBody(files, statusMap, syntaxHighlight);
+  const body = renderDiffBody(files, statusMap, syntaxHighlight, highlight);
 
   return `${summary}\n\n${body}\n`;
 }
@@ -401,10 +433,11 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null, synta
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
  * @param {Set<string>} [stagedSet] - Optional set of repo-relative paths of files currently staged in the index.
- * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side.
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode.
+ * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG", "gutterBG", or "lineBG" (default). Ignored when syntaxHighlight is false.
  * @returns {string} Formatted body.
  */
-export function formatDiffBody(diff, statusMap = null, untracked = null, stagedSet = null, syntaxHighlight = true) {
+export function formatDiffBody(diff, statusMap = null, untracked = null, stagedSet = null, syntaxHighlight = true, highlight = "lineBG") {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -416,7 +449,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, stagedS
   }
 
   if (!stagedSet || !stagedSet.size) {
-    return renderDiffBody(files, statusMap, syntaxHighlight);
+    return renderDiffBody(files, statusMap, syntaxHighlight, highlight);
   }
 
   // Files from the untracked bundle carry no git status, so their collapsed
@@ -435,7 +468,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, stagedS
   }
 
   if (!stagedBlocks.length) {
-    return renderDiffBody(files, statusMap, syntaxHighlight);
+    return renderDiffBody(files, statusMap, syntaxHighlight, highlight);
   }
 
   const stagedLines = stagedBlocks.map(({ file, rawPath }) => {
@@ -448,7 +481,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, stagedS
 
   const parts = [`Staged:\n${stagedLines.join("\n")}`];
   if (unstagedBlocks.length) {
-    parts.push(renderDiffBody(unstagedBlocks, statusMap, syntaxHighlight));
+    parts.push(renderDiffBody(unstagedBlocks, statusMap, syntaxHighlight, highlight));
     return parts.join("\n\n");
   }
   return parts.join("\n");
@@ -715,6 +748,7 @@ Config file:
     { "hScrollStep": 2 }  // horizontal pan step in watch mode (default: 1, positive integer)
     { "treeIndent": 1 }  // tree view connector/indent width in chars (0-10, default: 3)
     { "syntaxHighlight": false }  // syntax highlighting: false disables (default: true, no CLI flag to enable; --no-syntax forces it off)
+    { "highlight": "lineBG" }  // line-identity highlight: "lineNumberFG" (numbers colored red/green), "gutterBG" (numbers on a full red/green background), "lineBG" (subtle full-line background — default)
     { "typewriterCursor": true }  // cursor stays centered in the window (default: false, no CLI flag)
     { "sidebarWidth": 30 }  // sidebar width in columns (16-60, default: 30, no CLI flag)
   CLI flags override config file values.

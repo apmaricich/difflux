@@ -294,6 +294,25 @@ export function applyMatchSpans(line, spans = []) {
 }
 
 /**
+ * Re-assert a line's subtle line-identity background fill after the search
+ * machinery's orange-span close (`\x1b[22m\x1b[49m`, which resets the
+ * background to the default and would otherwise kill the fill for the rest
+ * of the line). Only lines whose prefix IS a subtle fill (as emitted by
+ * format.js's lineBG mode) are touched; anything else is returned unchanged.
+ * Never throws.
+ * @param {string} line - Line (may contain ANSI SGR sequences).
+ * @returns {string} Line with the subtle fill re-asserted after each span close.
+ */
+const LINE_FILL_PREFIX_RE = /^(\x1b\[48;(?:2;\d+;\d+;\d+|5;\d+)m)/;
+function reassertLineBgFill(line) {
+  if (typeof line !== "string" || !line) return line;
+  const match = line.match(LINE_FILL_PREFIX_RE);
+  if (!match) return line;
+  const fill = match[1];
+  return line.replace(/\x1b\[22m\x1b\[49m/g, `\x1b[22m\x1b[49m${fill}`);
+}
+
+/**
  * Truncate an ANSI-carrying line to a maximum visible width, keeping the
  * left edge and appending an ellipsis. Escape sequences are carried verbatim;
  * when truncation cuts the line, any open SGR state is closed with a reset
@@ -669,9 +688,9 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
       const logicalIndex = row && typeof row === "object" ? row.lineIndex : -1;
       const spans = logicalIndex >= 0 ? spansByLine.get(logicalIndex) : undefined;
       const clipped = clipSpansToRow(spans, row ? row.start : 0, row ? row.width : 0);
-      const line = clipped.length > 0 && row && typeof row.text === "string"
+      const line = reassertLineBgFill(clipped.length > 0 && row && typeof row.text === "string"
         ? applyMatchSpans(row.text, clipped)
-        : (row && typeof row.text === "string" ? row.text : "");
+        : (row && typeof row.text === "string" ? row.text : ""));
       if (cursor !== null && !noHighlight && logicalIndex === cursor) {
         renderedLines.push(highlightLine(line, dims.cols, 0));
         continue;
@@ -686,12 +705,12 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
       // span sits on top of the reverse video).
       if (cursor !== null && absoluteIndex === cursor) {
         const spans = spansByLine.get(absoluteIndex);
-        const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
+        const line = reassertLineBgFill(spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i]);
         renderedLines.push(highlightLine(line, dims.cols, hScrollOffset));
         continue;
       }
       const spans = spansByLine.get(absoluteIndex);
-      const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
+      const line = reassertLineBgFill(spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i]);
       renderedLines.push(truncateLineToWidth(line, dims.cols, hScrollOffset));
     }
   }
@@ -947,9 +966,9 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
       const logicalIndex = row && typeof row === "object" ? row.lineIndex : -1;
       const spans = logicalIndex >= 0 ? spansByLine.get(logicalIndex) : undefined;
       const clipped = clipSpansToRow(spans, row ? row.start : 0, row ? row.width : 0);
-      const line = clipped.length > 0 && row && typeof row.text === "string"
+      const line = reassertLineBgFill(clipped.length > 0 && row && typeof row.text === "string"
         ? applyMatchSpans(row.text, clipped)
-        : (row && typeof row.text === "string" ? row.text : "");
+        : (row && typeof row.text === "string" ? row.text : ""));
       if (cursor !== null && logicalIndex === cursor) {
         renderedMainRows.push(highlightLine(line, mainCols, 0));
         continue;
@@ -971,7 +990,7 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
       // other visible line it also gets its match spans wrapped (the orange
       // span sits on top of the reverse video).
       const spans = spansByLine.get(absoluteIndex);
-      const line = spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i];
+      const line = reassertLineBgFill(spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i]);
       if (cursor !== null && absoluteIndex === cursor) {
         renderedMainRows.push(highlightLine(line, mainCols, hScrollOffset));
         continue;

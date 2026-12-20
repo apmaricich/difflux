@@ -175,6 +175,7 @@ export function parseArgs(argv) {
     hScrollStep,
     treeIndent,
     syntaxHighlight,
+    highlight: config.highlight,
     typewriterCursor,
     sidebarWidth,
     wordWrap,

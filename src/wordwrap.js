@@ -34,6 +34,16 @@ const SGR_256_MODE = 5;
 // offset two parameters past the start of the unit.
 const SGR_UNIT_PARAMETER_COUNT = 3;
 const SGR_UNIT_INDEX_OFFSET = 2;
+// True-color foreground/background sequences: 38;2;<r>;<g>;<b> and
+// 48;2;<r>;<g>;<b>. A true-color unit is five parameters: the color-space
+// code (38 or 48), the mode marker (2), and the three RGB components.
+const SGR_TRUE_COLOR_MODE = 2;
+const SGR_TRUE_COLOR_UNIT_PARAMETER_COUNT = 5;
+const SGR_TRUE_COLOR_MAX_COMPONENT = 255;
+// Position of each RGB component within the unit, past the mode marker.
+const SGR_TRUE_COLOR_RED_OFFSET = 2;
+const SGR_TRUE_COLOR_GREEN_OFFSET = 3;
+const SGR_TRUE_COLOR_BLUE_OFFSET = 4;
 // Bytes stripped from the front of a raw SGR sequence ("\x1b[").
 const SGR_PREFIX_LENGTH = 2;
 // Named foreground/background color ranges: 30-37 and 90-97 foreground,
@@ -53,7 +63,7 @@ const SGR_SEQUENCE_RE = /^\x1b\[[0-9;]*m/;
 
 /**
  * Fresh, fully-default SGR state.
- * @returns {{bold: boolean, dim: boolean, underline: boolean, reverse: boolean, fg: {type: "color"|"256", value: number}|null, bg: {type: "color"|"256", value: number}|null, unknowns: string[]}} New state.
+ * @returns {{bold: boolean, dim: boolean, underline: boolean, reverse: boolean, fg: {type: "color"|"256"|"true", value: number|number[]}|null, bg: {type: "color"|"256"|"true", value: number|number[]}|null, unknowns: string[]}} New state.
  */
 function freshState() {
   return {
@@ -175,6 +185,25 @@ function applySgr(state, raw) {
       continue;
     }
     if (
+      n === SGR_BG_256
+      && i + SGR_TRUE_COLOR_UNIT_PARAMETER_COUNT <= numbers.length
+      && numbers[i + 1] === SGR_TRUE_COLOR_MODE
+    ) {
+      const r = numbers[i + SGR_TRUE_COLOR_RED_OFFSET];
+      const g = numbers[i + SGR_TRUE_COLOR_GREEN_OFFSET];
+      const b = numbers[i + SGR_TRUE_COLOR_BLUE_OFFSET];
+      if (
+        Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)
+        && r >= 0 && r <= SGR_TRUE_COLOR_MAX_COMPONENT
+        && g >= 0 && g <= SGR_TRUE_COLOR_MAX_COMPONENT
+        && b >= 0 && b <= SGR_TRUE_COLOR_MAX_COMPONENT
+      ) {
+        state.bg = { type: "true", value: [r, g, b] };
+        i += SGR_TRUE_COLOR_UNIT_PARAMETER_COUNT;
+        continue;
+      }
+    }
+    if (
       (n === SGR_FG_256 || n === SGR_BG_256)
       && i + SGR_UNIT_PARAMETER_COUNT <= numbers.length
       && numbers[i + 1] === SGR_256_MODE
@@ -221,7 +250,9 @@ function prefixFor(state) {
   if (state.bg) {
     parts.push(state.bg.type === "256"
       ? `\x1b[${SGR_BG_256};${SGR_256_MODE};${state.bg.value}m`
-      : `\x1b[${state.bg.value}m`);
+      : state.bg.type === "true"
+        ? `\x1b[${SGR_BG_256};${SGR_TRUE_COLOR_MODE};${state.bg.value[0]};${state.bg.value[1]};${state.bg.value[2]}m`  // eslint-disable-line no-magic-numbers
+        : `\x1b[${state.bg.value}m`);
   }
   for (const unknown of state.unknowns) {
     parts.push(unknown);

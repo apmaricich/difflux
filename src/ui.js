@@ -28,12 +28,13 @@ import { STATUS_BAR_ROWS } from "./constants.js";
  * @param {number} [contextLines] - Number of context lines (default: 0).
  * @param {number} [hScrollStep] - Horizontal pan step in characters (default: 1).
  * @param {number} [treeIndent] - Number of characters inserted after the connector/prefix in the tree view.
- * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the gutter numbers are colored red/green per side.
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode.
+ * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG" (gutter numbers colored red/green), "gutterBG" (solid red/green background over the whole gutter region), "lineBG" (default - a subtle dark red/green background over the whole line). Ignored when syntaxHighlight is false.
  * @param {boolean} [typewriterCursor=false] - When true, the cursor is anchored to the middle of the visible window.
  * @param {boolean} [wordWrap=false] - When true, the main pane wraps to the terminal width instead of panning.
  * @param {number} [sidebarWidth=30] - Requested sidebar width in columns (clamped by renderUiFrame).
  */
-export async function runUi(currentDir, relativeTarget, intervalMs, contextLines, hScrollStep = 1, treeIndent, syntaxHighlight = true, typewriterCursor, wordWrap, sidebarWidth) {
+export async function runUi(currentDir, relativeTarget, intervalMs, contextLines, hScrollStep = 1, treeIndent, syntaxHighlight = true, highlight = "lineBG", typewriterCursor, wordWrap, sidebarWidth) {
   const folderName = path.basename(currentDir) || ".";
   const ignoreFn = createIgnoreFunction(currentDir, readIgnorePatterns(currentDir));
 
@@ -282,7 +283,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
         ]);
 
         for (const f of untracked.files) statusMap.set(f.path, "A");
-        const content = formatDiffBody(diffOutput, statusMap, untracked, stagedSet, syntaxHighlight);
+        const content = formatDiffBody(diffOutput, statusMap, untracked, stagedSet, syntaxHighlight, highlight);
         const newSummary = formatDiffSummary(diffOutput, untracked);
         const changedFiles = parseNumstatOutput(numstatOutput);
         const newModel = buildSidebarModel(changedFiles, untrackedFiles, stagedSet, { indent: treeIndent });

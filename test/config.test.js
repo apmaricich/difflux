@@ -147,6 +147,53 @@ describe("readConfig syntaxHighlight", () => {
   });
 });
 
+describe("readConfig highlight", () => {
+  let tmpDir;
+  let configPath;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-highlight-"));
+    configPath = resolve(tmpDir, "config.json");
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("default highlight is lineBG", () => {
+    const config = readConfig(resolve(tmpDir, "nonexistent.json"));
+    assert.strictEqual(config.highlight, "lineBG");
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.syntaxHighlight, true);
+  });
+
+  test("valid highlight values are accepted", () => {
+    for (const value of ["lineNumberFG", "gutterBG", "lineBG"]) {
+      writeFileSync(configPath, JSON.stringify({ highlight: value }));
+      const config = readConfig(configPath);
+      assert.strictEqual(config.highlight, value);
+    }
+  });
+
+  test("invalid highlight values throw descriptive error", () => {
+    const invalidValues = ["lineNumberBG", "lineNumberFG2", "full", "", 42, true, null, {}, ["lineBG"]];
+    for (const value of invalidValues) {
+      writeFileSync(configPath, JSON.stringify({ highlight: value }));
+      assert.throws(
+        () => readConfig(configPath),
+        (err) => {
+          assert.match(err.message, /"highlight"/);
+          assert.match(err.message, /lineNumberFG/);
+          assert.match(err.message, /gutterBG/);
+          assert.match(err.message, /lineBG/);
+          return true;
+        },
+        `expected error for highlight=${JSON.stringify(value)}`,
+      );
+    }
+  });
+});
+
 describe("stale hunkDisplay silently ignored", () => {
   let tmpDir;
   let configPath;

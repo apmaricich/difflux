@@ -142,7 +142,7 @@ Changed lines render stacked — one line per paired deletion and one per paired
 
 - `"lineNumberFG"` — the gutter numbers are colored red (deletion) or green (addition); the code is syntax-highlighted on a plain background.
 - `"gutterBG"` — the entire gutter region (both number cells, separator, and spacing) is filled with a solid red or green background with dark text; the code is syntax-highlighted on a plain background.
-- `"lineBG"` (the default) — the entire line (gutter and code) is filled with a subtle dark red or dark green background; the code is syntax-highlighted on top of it.
+- `"lineBG"` (the default) — the entire line (gutter and code) is filled with a subtle dark red or dark green background that extends to the full width of the terminal; the code is syntax-highlighted on top of it.
 
 With syntax highlighting off (`--no-syntax` or `syntaxHighlight: false`), the code is full-line red/green text instead. The gutter and line identity are identical either way:
 

@@ -1060,9 +1060,9 @@ describe("syntax highlighting", () => {
     const out = formatDiffOutput(jsDiff);
     const lines = out.split("\n").filter((l) => l.includes("│"));
     assert.strictEqual(lines.length, 2, "Paired block should render as two gutter lines");
-    assert(lines[0].startsWith("\x1b[48;2;108;3;3m"), "Deletion line should start with the subtle dark red fill");
+    assert(lines[0].startsWith("\x1b[48;2;79;10;10m"), "Deletion line should start with the subtle dark red fill");
     assert(lines[0].includes("1 │ —"), "Deletion gutter should render plain numbers inside the fill");
-    assert(lines[1].startsWith("\x1b[48;2;3;108;0m"), "Addition line should start with the subtle dark green fill");
+    assert(lines[1].startsWith("\x1b[48;2;10;79;10m"), "Addition line should start with the subtle dark green fill");
     assert(lines[1].includes("— │ 1"), "Addition gutter should render plain numbers inside the fill");
     assert(!lines[0].includes("\x1b[31m"), "Deletion number should not be FG-colored inside the fill");
     assert(!lines[1].includes("\x1b[32m"), "Addition number should not be FG-colored inside the fill");
@@ -1086,8 +1086,8 @@ describe("syntax highlighting", () => {
     // Every inner reset in the code is followed by the fill again (not a bare reset).
     for (const line of lines) {
       const occurrences = line.split("\x1b[0m").length - 1;
-      const fillsAfter = line.split("\x1b[0m\x1b[48;2;108;3;3m").length - 1
-        + line.split("\x1b[0m\x1b[48;2;3;108;0m").length - 1;
+      const fillsAfter = line.split("\x1b[0m\x1b[48;2;79;10;10m").length - 1
+        + line.split("\x1b[0m\x1b[48;2;10;79;10m").length - 1;
       assert(fillsAfter >= occurrences - 1, "Every inner reset should be followed by the fill re-assert");
     }
     assert(!lines[0].includes("\x1b[31mold line"), "Deletion code should not be wrapped full-line in RED");

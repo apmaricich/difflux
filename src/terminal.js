@@ -294,6 +294,50 @@ export function applyMatchSpans(line, spans = []) {
 }
 
 /**
+ * Pad a line that carries the subtle line-identity background fill (lineBG
+ * mode) out to a full terminal width, filling the trailing columns with the
+ * same background the line carries so the changed line is marked across the
+ * whole row rather than just up to the last character. Lines without the
+ * fill are returned unchanged. Never throws.
+ * @param {string} line - Line (may contain ANSI SGR sequences).
+ * @param {number} width - Target visible width in columns.
+ * @returns {string} Line padded to at most `width` columns.
+ */
+const FILL_PREFIX_RE = /\x1b\[48;2;(?:10;79;10|79;10;10)m/;
+export function padFilledLineToWidth(line, width) {
+  if (typeof line !== "string" || !line) return line;
+  const cols = Number(width);
+  if (!Number.isFinite(cols) || cols <= 0) return line;
+  const target = Math.floor(cols);
+  const visible = lineVisibleWidth(line);
+  if (visible >= target) return line;
+  const match = line.match(FILL_PREFIX_RE);
+  if (!match) return line;
+  const fill = match[0];
+  return `${line}${fill}${" ".repeat(target - visible)}${ANSI.RESET}`;
+}
+
+/**
+ * Pad every line in a multi-line output that carries the subtle fill,
+ * preserving order and the terminator-free formatting of the input. Lines
+ * without the fill are unchanged. Never throws.
+ * @param {string} output - Multi-line output (may contain ANSI SGR sequences).
+ * @param {number} width - Target visible width in columns.
+ * @returns {string} Output with every filled line padded to `width`.
+ */
+export function padFilledLinesToWidth(output, width) {
+  if (typeof output !== "string" || !output) return output;
+  const lines = output.split("\n");
+  let changed = false;
+  for (let i = 0; i < lines.length; i++) {
+    const padded = padFilledLineToWidth(lines[i], width);
+    if (padded !== lines[i]) changed = true;
+    lines[i] = padded;
+  }
+  return changed ? lines.join("\n") : output;
+}
+
+/**
  * Re-assert a line's subtle line-identity background fill after the search
  * machinery's orange-span close (`\x1b[22m\x1b[49m`, which resets the
  * background to the default and would otherwise kill the fill for the rest
@@ -303,7 +347,7 @@ export function applyMatchSpans(line, spans = []) {
  * @param {string} line - Line (may contain ANSI SGR sequences).
  * @returns {string} Line with the subtle fill re-asserted after each span close.
  */
-const LINE_FILL_PREFIX_RE = /^(\x1b\[48;(?:2;\d+;\d+;\d+|5;\d+)m)/;
+const LINE_FILL_PREFIX_RE = /^(\x1b\[48;2;(?:10;79;10|79;10;10)m)/;
 function reassertLineBgFill(line) {
   if (typeof line !== "string" || !line) return line;
   const match = line.match(LINE_FILL_PREFIX_RE);
@@ -695,7 +739,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
         renderedLines.push(highlightLine(line, dims.cols, 0));
         continue;
       }
-      renderedLines.push(line);
+      renderedLines.push(padFilledLineToWidth(line, dims.cols));
     }
   } else {
     for (let i = 0; i < visibleLines.length; i++) {
@@ -711,7 +755,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
       }
       const spans = spansByLine.get(absoluteIndex);
       const line = reassertLineBgFill(spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i]);
-      renderedLines.push(truncateLineToWidth(line, dims.cols, hScrollOffset));
+      renderedLines.push(padFilledLineToWidth(truncateLineToWidth(line, dims.cols, hScrollOffset), dims.cols));
     }
   }
   process.stdout.write(renderedLines.join("\n"));
@@ -973,7 +1017,7 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
         renderedMainRows.push(highlightLine(line, mainCols, 0));
         continue;
       }
-      renderedMainRows.push(line);
+      renderedMainRows.push(padFilledLineToWidth(line, mainCols));
     }
   } else {
     const maxOffset = Math.max(0, totalLines - visibleRows);
@@ -995,7 +1039,7 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
         renderedMainRows.push(highlightLine(line, mainCols, hScrollOffset));
         continue;
       }
-      renderedMainRows.push(truncateLineToWidth(line, mainCols, hScrollOffset));
+      renderedMainRows.push(padFilledLineToWidth(truncateLineToWidth(line, mainCols, hScrollOffset), mainCols));
     }
   }
 

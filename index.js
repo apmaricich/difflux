@@ -13,7 +13,7 @@ import { formatDiffOutput, formatTreeOutput, formatHelp } from "./src/format.js"
 import { runWatch } from "./src/watch.js";
 import { runUi } from "./src/ui.js";
 import { renderWrappedOutput } from "./src/wordwrap.js";
-import { getTerminalDimensions } from "./src/terminal.js";
+import { getTerminalDimensions, padFilledLinesToWidth } from "./src/terminal.js";
 
 async function main() {
   try {
@@ -73,12 +73,15 @@ async function main() {
     const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
     for (const f of untracked.files) statusMap.set(f.path, "A");
     const diffOutput = formatDiffOutput(diff, statusMap, untracked, syntaxHighlight, highlight);
-    // One-shot output wraps to the terminal width only when stdout is a TTY;
-    // piped output stays raw.
-    const wrappedDiff = wordWrap && process.stdout.isTTY
-      ? renderWrappedOutput(diffOutput, getTerminalDimensions().cols)
-      : diffOutput;
-    process.stdout.write(wrappedDiff);
+    // One-shot output wraps and fills to the terminal width only when stdout
+    // is a TTY; piped output stays raw.
+    if (process.stdout.isTTY) {
+      const cols = getTerminalDimensions().cols;
+      const rendered = wordWrap ? renderWrappedOutput(diffOutput, cols) : diffOutput;
+      process.stdout.write(padFilledLinesToWidth(rendered, cols));
+    } else {
+      process.stdout.write(diffOutput);
+    }
   } catch (err) {
     process.stderr.write(`${err.message}\n`);
     process.exit(1);

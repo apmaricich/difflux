@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans } from "../src/terminal.js";
+import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans, padFilledLineToWidth, padFilledLinesToWidth } from "../src/terminal.js";
 
 describe("getTerminalDimensions", () => {
   let originalLines;
@@ -853,5 +853,168 @@ describe("renderWatchFrame with search", () => {
     assert.strictEqual(stripAnsi(inner), "line1", "The slice between the orange-bg escape and the closing escape contains exactly the matched visible text");
     assert(cursorRow.startsWith("\x1b[7m"), "The cursor row still starts with the reverse-video escape");
     assert.strictEqual(stripAnsi(cursorRow).length, 80, "The padded cursor row is full-width");
+  });
+});
+
+describe("padFilledLineToWidth", () => {
+  const RED_FILL = "\x1b[48;2;79;10;10m";
+
+  function stripAnsi(s) {
+    return s.replace(/\x1b\[[0-9;]*m/g, "");
+  }
+
+  test("pads a filled line to the full width with the same fill and a trailing reset", () => {
+    const line = `${RED_FILL}1 │ —  hello code\x1b[0m`;
+    const padded = padFilledLineToWidth(line, 20);
+    assert(padded.startsWith(line), "Padded line keeps the original content and escapes");
+    assert(padded.endsWith("\x1b[0m"), "Padding is closed with a reset so it does not bleed into the next row");
+    const tail = padded.slice(line.length);
+    assert(tail.includes(RED_FILL), "The padded columns carry the same fill");
+    assert.strictEqual(stripAnsi(padded).length, 20, "Visible width reaches the target");
+  });
+
+  test("pads a filled line whose fill does not start the line (wrap continuation row)", () => {
+    const line = `\x1b[33m${RED_FILL}long continuation\x1b[0m`;
+    const padded = padFilledLineToWidth(line, 22);
+    assert(padded.startsWith(line), "Padded line keeps the original content and escapes");
+    assert.strictEqual(stripAnsi(padded).length, 22, "Continuation row also reaches the target width");
+  });
+
+  test("leaves a line that is already at or over the target width unchanged", () => {
+    const line = `${RED_FILL}${"x".repeat(20)}\x1b[0m`;
+    assert.strictEqual(padFilledLineToWidth(line, 20), line, "Exactly-width line is unchanged");
+    assert.strictEqual(padFilledLineToWidth(line, 10), line, "Over-width line is unchanged");
+  });
+
+  test("leaves lines without the fill unchanged", () => {
+    assert.strictEqual(padFilledLineToWidth("plain line", 20), "plain line", "Unfilled lines are never padded");
+    assert.strictEqual(padFilledLineToWidth("\x1b[31m\x1b[48;5;208mnot a subtle fill\x1b[0m", 20), "\x1b[31m\x1b[48;5;208mnot a subtle fill\x1b[0m", "A search-orange-bg line is not padded");
+  });
+
+  test("returns unusable input unchanged", () => {
+    assert.strictEqual(padFilledLineToWidth(null, 80), null);
+    assert.strictEqual(padFilledLineToWidth("", 80), "");
+    assert.strictEqual(padFilledLineToWidth("hello", 0), "hello");
+    assert.strictEqual(padFilledLineToWidth("hello", NaN), "hello");
+    assert.strictEqual(padFilledLineToWidth("hello", "abc"), "hello");
+  });
+});
+
+describe("padFilledLinesToWidth", () => {
+  const GREEN_FILL = "\x1b[48;2;10;79;10m";
+
+  function stripAnsi(s) {
+    return s.replace(/\x1b\[[0-9;]*m/g, "");
+  }
+
+  test("pads only the filled lines in an output", () => {
+    const output = `${GREEN_FILL}changed\x1b[0m\nplain line\n${GREEN_FILL}another\x1b[0m`;
+    const padded = padFilledLinesToWidth(output, 20);
+    const lines = padded.split("\n");
+    assert.strictEqual(stripAnsi(lines[0]).length, 20, "First filled line is padded");
+    assert.strictEqual(lines[1], "plain line", "Plain line is not padded");
+    assert.strictEqual(stripAnsi(lines[2]).length, 20, "Third filled line is padded");
+  });
+
+  test("returns the original string when nothing changes", () => {
+    const output = "line1\nline2";
+    assert.strictEqual(padFilledLinesToWidth(output, 40), output);
+  });
+
+  test("returns unusable input unchanged", () => {
+    assert.strictEqual(padFilledLinesToWidth(null, 80), null);
+    assert.strictEqual(padFilledLinesToWidth("", 80), "");
+  });
+});
+
+describe("renderWatchFrame full-width fill", () => {
+  const RED_FILL = "\x1b[48;2;79;10;10m";
+  let originalLines;
+  let originalColumns;
+  let originalStdoutWrite;
+
+  function captureWrites(fn) {
+    const writes = [];
+    process.stdout.write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      fn();
+    } finally {
+      process.stdout.write = originalStdoutWrite;
+    }
+    return writes;
+  }
+
+  function stripAnsi(s) {
+    return s.replace(/\x1b\[[0-9;]*m/g, "");
+  }
+
+  function contentRows(writes, marker = "hello code") {
+    const contentWrite = writes.find((w) => w.includes(marker));
+    assert(contentWrite, "Should render the content rows");
+    return contentWrite.split("\n");
+  }
+
+  beforeEach(() => {
+    originalLines = process.env.LINES;
+    originalColumns = process.env.COLUMNS;
+    originalStdoutWrite = process.stdout.write;
+    process.env.LINES = "10";
+    process.env.COLUMNS = "40";
+  });
+
+  afterEach(() => {
+    if (originalLines === undefined) delete process.env.LINES;
+    else process.env.LINES = originalLines;
+    if (originalColumns === undefined) delete process.env.COLUMNS;
+    else process.env.COLUMNS = originalColumns;
+    process.stdout.write = originalStdoutWrite;
+  });
+
+  test("non-wrap: pads filled lines to the full width while the cursor line stays reverse", () => {
+    const content = `${RED_FILL}1 │ —  hello code\x1b[0m\nplain context line`;
+    const state = { scrollOffset: 0, cursor: 1 };
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main");
+    });
+    const rows = contentRows(writes);
+    const filled = rows.find((r) => r.includes("hello code"));
+    assert(filled, "Should render the filled line");
+    assert.strictEqual(stripAnsi(filled).length, 40, "Filled line is padded out to the full width");
+    assert(filled.endsWith("\x1b[0m"), "Padding is closed with a reset");
+    const cursorRow = rows.find((r) => r.includes("plain context line"));
+    assert(cursorRow.startsWith("\x1b[7m"), "Cursor line keeps the reverse video");
+    assert.strictEqual(stripAnsi(cursorRow).length, 40, "Cursor row is full-width too");
+  });
+
+  test("non-wrap: a filled line exactly at the width is left unchanged", () => {
+    const filledLine = `${RED_FILL}${"x".repeat(40)}\x1b[0m`;
+    const content = `${filledLine}\nplain context line`;
+    const state = { scrollOffset: 0, cursor: 1 };
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main");
+    });
+    const rows = contentRows(writes, RED_FILL);
+    assert.strictEqual(rows[0], filledLine, "Exactly-width filled line is not re-padded");
+  });
+
+  test("wrap: every physical row of a filled line is padded to the full width", () => {
+    const content = `${RED_FILL}one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen\x1b[0m\nplain context`;
+    const state = { scrollOffset: 0, cursor: 1 };
+    const writes = captureWrites(() => {
+      renderWatchFrame(content, state, "fix: bug", null, "myrepo", "main", null, null, { wrap: true });
+    });
+    const contentWrite = writes.find((w) => w.includes("eleven"));
+    assert(contentWrite, "Should render the wrapped rows");
+    const rows = contentWrite.split("\n");
+    const filledRows = rows.filter((r) => r.includes("\x1b[48;2;"));
+    assert(filledRows.length >= 2, "Filled line wraps into multiple rows");
+    for (const row of filledRows) {
+      assert.strictEqual(stripAnsi(row).length, 40, "Each wrapped row is padded to the full width");
+    }
+    const cursorRow = rows.find((r) => r.includes("plain context"));
+    assert(cursorRow.startsWith("\x1b[7m"), "Cursor row keeps the reverse video");
   });
 });

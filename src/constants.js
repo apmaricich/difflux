@@ -32,8 +32,8 @@ export const ANSI = {
   BG_LIGHT_GRAY: "\x1b[48;5;250m",
   BG_GREEN: "\x1b[42m",
   BG_RED: "\x1b[41m",
-  BG_GREEN_SUBTLE: "\x1b[48;2;3;108;0m",
-  BG_RED_SUBTLE: "\x1b[48;2;108;3;3m",
+  BG_GREEN_SUBTLE: "\x1b[48;2;10;79;10m",
+  BG_RED_SUBTLE: "\x1b[48;2;79;10;10m",
   FG_BLACK: "\x1b[30m",
   ORANGE_BG: "\x1b[48;5;208m",
 };

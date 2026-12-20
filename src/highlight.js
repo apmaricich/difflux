@@ -16,7 +16,7 @@ import { sanitizeForTerminal } from "./format.js";
 
 /**
  * Supported language identifiers returned by detectLanguage.
- * @typedef {"javascript" | "json" | "clojure" | "rust" | "python" | "bash" | "lua"} HighlightLanguage
+ * @typedef {"javascript" | "json" | "clojure" | "rust" | "python" | "bash" | "lua" | "swift"} HighlightLanguage
  */
 
 /** @type {Map<string, HighlightLanguage>} Extension (lowercase) -> language. */
@@ -43,6 +43,7 @@ const LANGUAGE_BY_EXTENSION = new Map([
   ["bashrc", "bash"],
   ["ksh", "bash"],
   ["lua", "lua"],
+  ["swift", "swift"],
 ]);
 
 /** @type {Map<string, string>} Token class -> ANSI color (no reset suffix). */
@@ -106,6 +107,18 @@ const LUA_KEYWORDS = [
   "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "goto",
   "if", "in", "local", "nil", "not", "or", "repeat", "return", "then", "true",
   "until", "while",
+];
+
+const SWIFT_KEYWORDS = [
+  "let", "var", "func", "class", "struct", "enum", "protocol", "extension",
+  "import", "return", "if", "else", "for", "in", "while", "repeat", "guard",
+  "defer", "switch", "case", "default", "break", "continue", "throw", "throws",
+  "rethrows", "try", "catch", "do", "where", "is", "as", "self", "Self", "super",
+  "init", "deinit", "static", "final", "override", "lazy", "weak", "unowned",
+  "mutating", "public", "private", "fileprivate", "internal", "open", "actor",
+  "await", "async", "inout", "typealias", "some", "any", "fallthrough",
+  "convenience", "required", "nil", "true", "false", "willSet", "didSet",
+  "discard", "subscript",
 ];
 
 /**
@@ -267,6 +280,33 @@ const LUA_SCANNER = {
   classify: identifierClassifier(new Set(LUA_KEYWORDS)),
 };
 
+const SWIFT_SCANNER = {
+  identifierRe: /^[A-Za-z_][A-Za-z0-9_]*/,
+  patterns: [
+    // Block comment: `/*` through the closing `*/` or the end of the line.
+    ["comment", /^\/\*[\s\S]*?(?:\*\/|$)/],
+    // Line comment: `//` through the end of the line.
+    ["comment", /^\/\/[\s\S]*/],
+    // Raw triple-quoted string: `#"""..."""#`.
+    ["string", /^#"""[\s\S]*?(?:"""#|$)/],
+    // Triple-quoted string: `"""..."""`.
+    ["string", /^"""[\s\S]*?(?:"""|$)/],
+    // Regular double-quoted string.
+    ["string", /^"(?:[^"\\\n]|\\.)*"/],
+    // Single-quoted string (char literal).
+    ["string", /^'(?:[^'\\\n]|\\.)*'/],
+    // Raw string: `#"..."#`.
+    ["string", /^#"[^\n]*?"#/],
+    // Numbers: hex/octal/binary/decimal/float (optional leading minus).
+    ["number", new RegExp(`^-?${NUMBER_LITERAL}`)],
+    // Attribute: `@` followed by a word, e.g. `@main`, `@escaping`, `@available`.
+    ["keyword", /^@[A-Za-z_][A-Za-z0-9_]*/],
+    // Directive: `#` followed by a word, e.g. `#if`, `#else`, `#endif`.
+    ["keyword", /^#[A-Za-z_][A-Za-z0-9_]*/],
+  ],
+  classify: identifierClassifier(new Set(SWIFT_KEYWORDS)),
+};
+
 /** @type {Map<HighlightLanguage, LanguageScanner>} */
 const SCANNERS = new Map([
   ["javascript", JAVA_SCRIPT_SCANNER],
@@ -276,6 +316,7 @@ const SCANNERS = new Map([
   ["python", PYTHON_SCANNER],
   ["bash", BASH_SCANNER],
   ["lua", LUA_SCANNER],
+  ["swift", SWIFT_SCANNER],
 ]);
 
 /**
@@ -359,7 +400,7 @@ export function detectLanguage(path) {
  * throws — any error or unsupported language returns the sanitized text
  * unchanged.
  * @param {string} text - Raw code line (non-string input sanitizes to "").
- * @param {string} [lang] - One of "javascript" | "json" | "clojure" | "rust" | "python" | "bash" | "lua".
+ * @param {string} [lang] - One of "javascript" | "json" | "clojure" | "rust" | "python" | "bash" | "lua" | "swift".
  * @returns {string} ANSI-wrapped line (plain text when unsupported).
  */
 export function highlightLine(text, lang) {

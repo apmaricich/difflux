@@ -29,6 +29,7 @@ describe("detectLanguage", () => {
       assert.strictEqual(detectLanguage(`file.${ext}`), "bash", `.${ext} should map to bash`);
     }
     assert.strictEqual(detectLanguage("file.lua"), "lua");
+    assert.strictEqual(detectLanguage("file.swift"), "swift");
   });
 
   test("returns null for unknown extensions", () => {
@@ -55,6 +56,7 @@ describe("detectLanguage", () => {
     assert.strictEqual(detectLanguage("X.RS"), "rust");
     assert.strictEqual(detectLanguage("X.JSON"), "json");
     assert.strictEqual(detectLanguage("X.CLJ"), "clojure");
+    assert.strictEqual(detectLanguage("X.SWIFT"), "swift");
   });
 
   test("uses the last dot in the path", () => {
@@ -309,6 +311,58 @@ describe("highlightLine lua", () => {
   });
 
   test("plain text stays uncolored", () => {
+    assert.strictEqual(highlightLine("hello world", lang), "hello world");
+  });
+});
+
+describe("highlightLine swift", () => {
+  const lang = "swift";
+
+  test("keywords render BOLD_BLUE", () => {
+    assert.strictEqual(highlightLine("let x = 1", lang), `${BOLD_BLUE}let${RESET} x = ${MAGENTA}1${RESET}`);
+    assert.strictEqual(highlightLine("func foo() -> Int {}", lang), `${BOLD_BLUE}func${RESET} ${CYAN}foo${RESET}() -> ${BOLD}Int${RESET} {}`);
+    assert.strictEqual(highlightLine("import Foundation", lang), `${BOLD_BLUE}import${RESET} ${BOLD}Foundation${RESET}`);
+  });
+
+  test("strings render YELLOW (regular, char literal, raw, triple-quoted, raw triple-quoted)", () => {
+    assert.strictEqual(highlightLine('"hello"', lang), `${YELLOW}"hello"${RESET}`);
+    assert.strictEqual(highlightLine("'c'", lang), `${YELLOW}'c'${RESET}`);
+    assert.strictEqual(highlightLine('#"hello"#', lang), `${YELLOW}#"hello"#${RESET}`);
+    assert.strictEqual(highlightLine('"""doc"""', lang), `${YELLOW}"""doc"""${RESET}`);
+    assert.strictEqual(highlightLine('#"""raw doc"""#', lang), `${YELLOW}#"""raw doc"""#${RESET}`);
+  });
+
+  test("comments render DIM (line and block)", () => {
+    assert.strictEqual(highlightLine("// a comment", lang), `${DIM}// a comment${RESET}`);
+    assert.strictEqual(highlightLine("/* block */", lang), `${DIM}/* block */${RESET}`);
+  });
+
+  test("numbers render MAGENTA (decimal, float, hex, float with exponent)", () => {
+    assert.strictEqual(highlightLine("42", lang), `${MAGENTA}42${RESET}`);
+    assert.strictEqual(highlightLine("1.5", lang), `${MAGENTA}1.5${RESET}`);
+    assert.strictEqual(highlightLine("0x1F", lang), `${MAGENTA}0x1F${RESET}`);
+    assert.strictEqual(highlightLine("1.5e-3", lang), `${MAGENTA}1.5e-3${RESET}`);
+  });
+
+  test("function calls render CYAN", () => {
+    assert.strictEqual(highlightLine("foo()", lang), `${CYAN}foo${RESET}()`);
+  });
+
+  test("Capitalized identifiers render BOLD (type)", () => {
+    assert.strictEqual(highlightLine("struct Foo {", lang), `${BOLD_BLUE}struct${RESET} ${BOLD}Foo${RESET} {`);
+  });
+
+  test("attributes render BOLD_BLUE (keyword)", () => {
+    assert.strictEqual(highlightLine("@main struct Foo {}", lang), `${BOLD_BLUE}@main${RESET} ${BOLD_BLUE}struct${RESET} ${BOLD}Foo${RESET} {}`);
+    assert.strictEqual(highlightLine("@escaping", lang), `${BOLD_BLUE}@escaping${RESET}`);
+  });
+
+  test("#directives render BOLD_BLUE (keyword)", () => {
+    assert.strictEqual(highlightLine("#if DEBUG", lang), `${BOLD_BLUE}#if${RESET} ${BOLD}DEBUG${RESET}`);
+  });
+
+  test("plain text stays uncolored", () => {
+    assert.strictEqual(highlightLine("x", lang), "x");
     assert.strictEqual(highlightLine("hello world", lang), "hello world");
   });
 });

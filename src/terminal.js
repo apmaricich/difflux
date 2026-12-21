@@ -380,6 +380,19 @@ function truncateLeftWithEllipsis(text, width) {
 }
 
 /**
+ * Bottom-bar mode tag for a mode string. Known modes render their tag
+ * verbatim; anything else falls back to the nav tag (nav is the default
+ * mode and the tag stays present so the bar never loses the mode context).
+ * @param {string} mode - Mode string ("nav" | "select" | "app").
+ * @returns {string} Tag text, e.g. "[NAV]".
+ */
+function modeTagFor(mode) {
+  if (mode === "select") return "[SEL]";
+  if (mode === "app") return "[APP]";
+  return "[NAV]";
+}
+
+/**
  * Render a watch mode frame with scroll anchoring and status bars.
  * @param {string} content - Content to display.
  * @param {{scrollOffset: number, cursor?: number}} state - Scroll state; the optional absolute `cursor` line (may be undefined) is highlighted.
@@ -389,10 +402,11 @@ function truncateLeftWithEllipsis(text, width) {
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
  * @param {object|null} [search] - Optional search state. When provided, visible lines with spans from `search.matches` are highlighted via applyMatchSpans, including on the cursor line (the cursor line keeps its full-width reverse video, with the orange span sitting on top of it). The bottom status bar's left segment renders the `/query` prompt, the pre-computed counter and the line position — shown whenever a search is active (open or closed), with the bold block cursor added only while the prompt is open and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex — instead of the branch/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here.
- * @param {{wrap?: boolean}} [options] - Optional flags; `wrap` renders the content as wrapped rows instead of the pan-based view (default: false). Wrap mode keeps the cursor as a logical line index (highlighting every row that belongs to it), scrolls by physical rows (state.scrollOffset is row-based), clips search spans to each row's visible range, drops the H x/y pan indicator, and forces the horizontal pan to zero.
+ * @param {{wrap?: boolean, mode?: string}} [options] - Optional flags; `wrap` renders the content as wrapped rows instead of the pan-based view (default: false); `mode` is the current mode ("nav" | "select" | "app", default: "nav") and its tag is prepended to the non-search bottom-bar left segment (`[NAV]` / `[SEL]` / `[APP]`). Wrap mode keeps the cursor as a logical line index (highlighting every row that belongs to it), scrolls by physical rows (state.scrollOffset is row-based), clips search spans to each row's visible range, drops the H x/y pan indicator, and forces the horizontal pan to zero.
  */
 export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
   const wrap = Boolean(options && options.wrap);
+  const mode = typeof (options && options.mode) === "string" ? options.mode : "nav";
   const dims = getTerminalDimensions();
   const lines = content.split("\n");
   const totalLines = lines.length;
@@ -505,7 +519,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     const branch = branchName ? sanitizeForTerminal(branchName) : "";
     const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
     const panIndicator = maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
-    leftText = [branch, lineSegment, panIndicator].filter(Boolean).join(" · ");
+    leftText = [modeTagFor(mode), branch, lineSegment, panIndicator].filter(Boolean).join(" · ");
   }
 
   const maxWidth = dims.cols;
@@ -771,10 +785,11 @@ export function renderSidebarRow(line, index, width, highlightedIndex) {
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null}} [options] - `wrap` renders the main pane as wrapped rows (default: false); `sidebarWidth` is the requested sidebar width in columns (default: 30). The sidebar is hidden entirely below 100 columns. `notice` is an optional transient notice (sanitized before display) shown right-aligned in the bottom status bar, replacing the "Watching... (q to quit)" text. `search` is an optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor); when provided, visible main-pane lines with spans from `search.matches` are highlighted via applyMatchSpans — the cursor line keeps its full-width reverse video, with the orange spans on top of it — and the bottom status bar's left segment renders the `/query` prompt (with the bold block cursor while the prompt is open, the pre-computed counter, the line position, and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex) instead of the branch/file/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here. Pass null for both to get the phase-2 behavior byte-for-byte.
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string}} [options] - `wrap` renders the main pane as wrapped rows (default: false); `sidebarWidth` is the requested sidebar width in columns (default: 30); `mode` is the current mode ("nav" | "select" | "app", default: "nav") — its tag (`[NAV]` / `[SEL]` / `[APP]`) is prepended to the non-search bottom-bar left segment. The sidebar is hidden entirely below 100 columns. `notice` is an optional transient notice (sanitized before display) shown right-aligned in the bottom status bar, replacing the "Watching... (q to quit)" text. `search` is an optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor); when provided, visible main-pane lines with spans from `search.matches` are highlighted via applyMatchSpans — the cursor line keeps its full-width reverse video, with the orange spans on top of it — and the bottom status bar's left segment renders the `/query` prompt (with the bold block cursor while the prompt is open, the pre-computed counter, the line position, and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex) instead of the branch/file/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here. Pass null for both to get the phase-2 behavior byte-for-byte.
  */
 export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
+  const mode = typeof (options && options.mode) === "string" ? options.mode : "nav";
   const sidebarRequested = Number.isFinite(Number(options && options.sidebarWidth)) ? Math.floor(Number(options.sidebarWidth)) : DEFAULT_SIDEBAR_WIDTH;
   const notice = options && options.notice !== undefined && options.notice !== null ? options.notice : null;
   const search = options && options.search !== undefined && options.search !== null ? options.search : null;
@@ -927,7 +942,7 @@ export function renderUiFrame(content, sidebar, state, commitMessage, summary = 
       }
     }
     const panIndicator = !wrap && maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
-    leftText = [branch, lineSegment, fileSegment, panIndicator].filter(Boolean).join(" · ");
+    leftText = [modeTagFor(mode), branch, lineSegment, fileSegment, panIndicator].filter(Boolean).join(" · ");
   }
 
   const maxWidth = dims.cols;

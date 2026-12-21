@@ -15,6 +15,7 @@ import { renderWatchFrame, setupRawInput, getTerminalDimensions, maxHorizontalOf
 import { createCommitDialog } from "./dialog.js";
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, nextMatchLine, prevMatchLine, searchScrollOffset } from "./search.js";
+import { applyModeKey } from "./modes.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 import { buildRowModel, cursorRowFor } from "./wordwrap.js";
 
@@ -678,6 +679,29 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   // on every render — and not reset on quit.
   let search = { open: false, query: "", confirmedQuery: null, error: null };
 
+  // Mode state: the session is in nav mode (the full watch key surface) by
+  // default. Select mode is a placeholder for selection-driven UX (task
+  // #182); app mode is a placeholder for app-mode actions (task #183).
+  // Selection is tracked but never rendered yet — selection rendering is
+  // task #182.
+  let mode = "nav";
+  let selection = null;
+
+  // Apply a mode transition. Entering select mode anchors the selection at
+  // the current cursor; entering nav/app mode (or setting nav/app) clears
+  // the selection. Returns the current selection — the selection UI (task
+  // #182) reads it back; the sessions ignore the return for now.
+  function setMode(nextMode, anchorCursor) {
+    if (nextMode === "select") {
+      mode = "select";
+      selection = { anchor: anchorCursor, head: anchorCursor };
+    } else {
+      mode = nextMode;
+      selection = null;
+    }
+    return selection;
+  }
+
   // Transient bottom-bar notice shown after a staging action (`a` / `A`) or
   // an editor launch failure. Cleared by the timer below; never cleared by
   // content refreshes.
@@ -720,7 +744,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return;
     }
     normalizeScroll(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent), { wrap: wordWrap });
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent), { wrap: wordWrap, mode });
     dialog.overlayRender();
   }
 
@@ -820,7 +844,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           // the after-editor refresh picks up the change.
           if (editorRunning) return;
           normalizeScroll(content);
-          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content), { wrap: wordWrap });
+          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content), { wrap: wordWrap, mode });
           dialog.overlayRender();
           prevContent = content;
           prevSummary = summary;
@@ -885,18 +909,20 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // key handlers so scroll keys are never swallowed or misinterpreted.
     if (await dialog.handleKey(key)) return;
 
-    // Search (closed): "/" opens the prompt, Escape variants clear the search
-    // (and render so the highlight drops immediately), and n/p navigate
-    // between matches. Everything else falls through to the normal handlers
+    // Search (closed): "/" opens the prompt (inert in app mode) and Escape
+    // variants clear the search (and render so the highlight drops
+    // immediately). Everything else falls through to the normal handlers
     // unchanged.
-    if (key === "/") {
+    if (mode !== "app" && key === "/") {
       const { searchState } = applySearchKey(search, key);
       search = searchState;
       render();
       return;
     }
 
-    if (key === "\x1b" || key === "\x1b[3~" || key === "\x1b[27;2u") {
+    // Escape variants clear the search — nav mode only. In select/app modes
+    // the mode switch below owns the Escape key.
+    if (mode === "nav" && (key === "\x1b" || key === "\x1b[3~" || key === "\x1b[27;2u")) {
       const { searchState, action: searchAction } = applySearchKey(search, key);
       if (searchAction === "cancel") {
         search = searchState;
@@ -905,6 +931,36 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       }
       // Not a cancel (search not active) — fall through to the normal handlers.
     }
+
+    // q/Q: quit — mode-independent. Same behavior as the nav chain had:
+    // restore the terminal, destroy stdin, close the watcher, clear timers.
+    // Runs after the prompt/dialog routing above and before the mode switch.
+    if (key === "q" || key === "Q") {
+      restoreTerminal();
+      process.stdin.destroy();
+      watcher.close();
+      clearInterval(pollTimer);
+      clearTimeout(refreshTimer);
+      process.exit(0);
+    }
+
+    // Mode switch: v enters/exits select, i enters/exits app, Escape exits
+    // select/app back to nav. Everything else falls through unchanged.
+    const modeResult = applyModeKey(mode, key);
+    if (modeResult.action !== "none") {
+      if (modeResult.action === "enter-select") {
+        setMode("select", scrollState.cursor);
+      } else {
+        setMode(modeResult.mode, null);
+      }
+      render();
+      return;
+    }
+
+    // Per-mode dispatch: select and app modes are inert placeholders right
+    // now (their keys are handled above — q/search-prompt/mode switch — or
+    // are inert). Nav mode runs the full key chain below.
+    if (mode !== "nav") return;
 
     if (key === "n" || key === "p") {
       const lines = prevContent ? prevContent.split("\n") : [];
@@ -992,16 +1048,6 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       }
       await openEditorInWatch(target);
       return;
-    }
-
-    // q to quit
-    if (key === "q" || key === "Q") {
-      restoreTerminal();
-      process.stdin.destroy();
-      watcher.close();
-      clearInterval(pollTimer);
-      clearTimeout(refreshTimer);
-      process.exit(0);
     }
 
     // No content yet (before the first render lands): skip the cursor keys.

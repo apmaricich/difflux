@@ -281,6 +281,8 @@ describe("renderWatchFrame in wrap mode", () => {
   });
 
   test("the H pan indicator is dropped; the line segment uses logical counts", () => {
+    // Wide enough terminal so the mode tag, branch and line segment all fit.
+    process.env.COLUMNS = "80";
     const content = "c".repeat(120);
     const state = { scrollOffset: 0, cursor: 0 };
     const writes = captureWrites(() => {
@@ -292,7 +294,7 @@ describe("renderWatchFrame in wrap mode", () => {
     assert(!plain.includes("H "), "No H x/y pan indicator");
     assert(!plain.includes("line 1/3"), "Row counts are never shown");
     assert(plain.endsWith("Watching... (q to quit)"));
-    assert(plain.length <= 40, "Fits the terminal width");
+    assert(plain.length <= 80, "Fits the terminal width");
   });
 
   test("search matches are clipped to each wrapped row", () => {

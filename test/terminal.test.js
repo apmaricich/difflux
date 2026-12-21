@@ -387,8 +387,8 @@ describe("renderWatchFrame footer", () => {
       renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo");
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
+    assert(plain.includes("[NAV]"), "Should show the nav mode tag");
     assert(plain.includes("line 1/2"), "Should include the cursor line segment");
-    assert(!plain.includes("·"), "Should not show a separator without a branch or another segment");
     assert(plain.endsWith("Watching... (q to quit)"), "Watching text should stay right-aligned");
     assert(plain.length <= 80, "Should fit within 80 columns");
   });

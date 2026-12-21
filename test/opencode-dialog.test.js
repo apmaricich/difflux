@@ -645,9 +645,9 @@ describe("formatSendDialog — message phase", () => {
     const inputRow = dialog.rawLines[2];
     assert(VISIBLE(inputRow).includes("Message: review this change"), `input row: ${VISIBLE(inputRow)}`);
     assert(dialog.cursorRowIndex === 2, "cursor rides the input row");
-    // cursorCol = left + 3 + visible width of the rendered input content (label + message),
+    // cursorCol = left + 3 + visible width of the rendered input content (label + message + block cursor),
     // absolute 1-indexed — mirrors the commit dialog's cursorCol logic.
-    const content = "Message: review this change";
+    const content = "Message: review this change█";
     const expected = dialog.left + 3 + content.length;
     assert(dialog.cursorCol === expected, `cursor col ${dialog.cursorCol} == left+3+content width ${expected}`);
     assert(dialog.cursorCol > dialog.left, "cursor is on the box, right of the border");
@@ -658,8 +658,8 @@ describe("formatSendDialog — message phase", () => {
     const inputRow = dialog.rawLines[2];
     assert.ok(VISIBLE(inputRow).includes("Message:"), `input row keeps the label: ${VISIBLE(inputRow)}`);
     assert(!VISIBLE(inputRow).includes("review"), "no typed message text");
-    // The rendered input content is just the label (no message).
-    const expected = dialog.left + 3 + "Message: ".length;
+    // The rendered input content is the label plus the block cursor (no message).
+    const expected = dialog.left + 3 + ("Message: ".length + 1);
     assert(dialog.cursorCol === expected, `cursor col ${dialog.cursorCol} == left+3+content width ${expected}`);
   });
 
@@ -674,13 +674,31 @@ describe("formatSendDialog — message phase", () => {
     assert(VISIBLE(inputRow).includes("Message: hi"), "the message renders brightly while an error is shown");
   });
 
-  test("sending renders dim input and hint rows with a 'Sending…' hint", () => {
+  test("sending renders a dim 'Sending…' note in the input row and a dim hint row", () => {
     const dialog = formatSendDialog({ phase: "message", picked, message: "hi", sending: true, cols: 80, rows: 24 });
     const inputRow = dialog.rawLines[2];
     const hintRow = dialog.rawLines[dialog.rawLines.length - 2];
-    assert(inputRow.includes("\x1b[2m"), "input row is dim while sending");
+    assert(inputRow.includes("\x1b[2mSending…"), "input row carries a dim Sending… note");
+    assert(VISIBLE(inputRow).includes("Sending…"), `input row note: ${VISIBLE(inputRow)}`);
     assert(VISIBLE(hintRow).includes("Sending…"), `sending hint: ${VISIBLE(hintRow)}`);
     assert(hintRow.includes("\x1b[2m"), "hint row is dim while sending");
+  });
+
+  test("long message tail-scrolls like the commit dialog", () => {
+    const message = `HEADHEADHEAD${"abcdefghijklmnopqrstuvwxyz0123456789".repeat(3)}TAILTAILTAIL`; // 132 chars
+    const dialog = formatSendDialog({ phase: "message", picked, message, cols: 80, rows: 24 });
+    const inputRow = dialog.rawLines[2];
+    const visible = VISIBLE(inputRow);
+    assert(visible.includes("…"), `input row keeps the tail with an ellipsis prefix: ${visible}`);
+    assert(!visible.includes(message.slice(0, 10)), `head should be clipped off: ${visible}`);
+    assert(visible.includes(message.slice(-10)), `tail is kept: ${visible}`);
+    // cursorCol = left + 3 + visible width of the rendered input content —
+    // derive the rendered content from the row by stripping the border glyphs
+    // and padding (BOX_CHROME = border + one padding column each side).
+    const innerWidth = dialog.width - 4;
+    const renderedContent = visible.slice(2, 2 + innerWidth).trimEnd();
+    const expected = dialog.left + 3 + renderedContent.length;
+    assert(dialog.cursorCol === expected, `cursor col ${dialog.cursorCol} == left+3+rendered content width ${expected}`);
   });
 
   test("never throws on missing or weird options", () => {

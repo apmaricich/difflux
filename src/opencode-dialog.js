@@ -879,8 +879,9 @@ function formatSendPickPhase({ sessions, sessionIndex, loading = false, error = 
  * Format the message phase of the send dialog. Mirrors the commit dialog's
  * box (rounded single-line borders, 7 rows, min(64, cols-4), at least 24):
  * bold centered "Send to <title>" title (head-truncated with ellipsis),
- * single-line input row rendering the typed message (plain, clipped at the
- * box width), blank/error slot (red "Error: <msg>"), hint row, and the block
+ * single-line input row rendering the typed message (tail-truncated with
+ * ellipsis, plus a block cursor, or the dim sending note), blank/error slot
+ * (red "Error: <msg>"), hint row, and the block
  * geometry clamped to the terminal. The real cursor is positioned just past
  * the rendered input content (absolute 1-indexed).
  * @param {object} args - Inputs: message, error, sending, picked, cols, rows.
@@ -904,15 +905,19 @@ function formatSendMessagePhase({ message, error, sending = false, picked = null
   const titlePad = Math.max(0, Math.floor((innerWidth - titleRaw.length) / 2)); // eslint-disable-line no-magic-numbers
   const titleContent = `${" ".repeat(titlePad)}${ANSI.BOLD}${titleRaw}${ANSI.RESET}${" ".repeat(Math.max(0, innerWidth - titleRaw.length - titlePad))}`;
 
-  // Input row: label + the typed message, plain (clipped to the width). In the
-  // sending state the row is dim. The real cursor sits at the end of the text.
+  // Input row: label + tail-truncated message + block cursor (or the dim
+  // sending note). The real cursor sits at the end of the rendered content.
   const label = "Message: ";
-  const budget = Math.max(0, innerWidth - label.length);
+  const cursor = "█";
   let inputContent;
   if (isSending) {
-    inputContent = `${ANSI.DIM}${label}${truncateLineToWidth(safeMessage, budget)}${ANSI.RESET}`;
+    const note = `${ANSI.DIM}Sending…${ANSI.RESET}`;
+    const noteVisible = "Sending…".length;
+    const budget = Math.max(0, innerWidth - label.length - 1 - noteVisible);
+    inputContent = `${label}${truncateTailText(safeMessage, budget)} ${note}`;
   } else {
-    inputContent = `${label}${truncateLineToWidth(safeMessage, budget)}`;
+    const budget = Math.max(0, innerWidth - label.length - 1);
+    inputContent = `${label}${truncateTailText(safeMessage, budget)}${ANSI.BOLD}${cursor}${ANSI.RESET}`;
   }
 
   // Error slot: blank when idle, red "Error: <msg>" when error.

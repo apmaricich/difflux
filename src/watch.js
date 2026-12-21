@@ -13,6 +13,7 @@ export { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
 import { renderWatchFrame, setupRawInput, getTerminalDimensions, maxHorizontalOffset, lineVisibleWidth } from "./terminal.js";
 import { createCommitDialog } from "./dialog.js";
+import { createOpencodePicker } from "./opencode-dialog.js";
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, nextMatchLine, prevMatchLine, searchScrollOffset } from "./search.js";
 import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
@@ -682,9 +683,13 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
   // Mode state: the session is in nav mode (the full watch key surface) by
   // default. Select mode renders and extends a selection (task #182); app
-  // mode is a placeholder for app-mode actions (task #183).
+  // mode carries the opencode attach picker and staging (task #183).
   let mode = "nav";
   let selection = null;
+
+  // Attached opencode session (in-memory only — never persisted), seeded once
+  // per session by the picker's setAttached hook. Shown in the bottom bar.
+  let attachedSession = null;
 
   // Apply a mode transition. Entering select mode anchors the selection at
   // the current cursor; entering nav/app mode (or setting nav/app) clears
@@ -754,12 +759,14 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (editorRunning) return;
     if (prevContent === null) {
       dialog.overlayRender();
+      picker.overlayRender();
       return;
     }
     normalizeScroll(prevContent);
     reconcileSelection(prevContent);
-    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent), { wrap: wordWrap, mode, selection: selectionRange(selection) });
+    renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent), { wrap: wordWrap, mode, selection: selectionRange(selection), attachedTitle: attachedSession?.title ?? null });
     dialog.overlayRender();
+    picker.overlayRender();
   }
 
   // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
@@ -771,6 +778,43 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       notice = null;
       render();
     }, 2000); // eslint-disable-line no-magic-numbers
+  }
+
+  // Shared staging helpers (used by nav and app modes).
+
+  // Stage the file under the cursor — diff view: the file whose header is
+  // nearest at-or-above the cursor; tree view: the file line under the cursor.
+  // Shows "No file under cursor" when nothing resolves; on success shows
+  // `Staged ./<path>` + schedules a refresh; failures render `Failed: <msg>`.
+  async function pickAndStageFile() {
+    const lines = prevContent ? prevContent.split("\n") : [];
+    const isTree = command === "tree";
+    const resolved = isTree
+      ? treeFilePathAt(lines, scrollState.cursor, treeIndent)?.path
+      : resolveDiffViewFilePath(lines, scrollState.cursor);
+    if (!resolved) {
+      showNotice("No file under cursor");
+      return;
+    }
+    try {
+      await stagePath(currentDir, resolved);
+      showNotice(`Staged ./${resolved}`);
+      scheduleRefresh();
+    } catch (err) {
+      showNotice(`Failed: ${err.message}`);
+    }
+  }
+
+  // Stage all tracked changes + untracked files. Shows "Staged all changes"
+  // + schedules a refresh; failures render `Failed: <msg>`.
+  async function stageAllTrackedChanges() {
+    try {
+      await stageAll(currentDir);
+      showNotice("Staged all changes");
+      scheduleRefresh();
+    } catch (err) {
+      showNotice(`Failed: ${err.message}`);
+    }
   }
 
   // Select mode: j/k/arrows/Page Up/Page Down/g/G move the cursor and extend
@@ -876,6 +920,21 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // Everything else is inert in select mode (Shift+J/K, m/s, pan keys, ...).
   }
 
+  // App mode: "a" stages the file under the cursor and "A" stages all
+  // tracked changes + untracked files. Everything else is inert — i/v
+  // (mode switch), q (quit), o (the picker) and c (the commit dialog) are
+  // handled outside this handler.
+  async function handleAppModeKey(key) {
+    if (key === "a") {
+      await pickAndStageFile();
+      return;
+    }
+    if (key === "A") {
+      await stageAllTrackedChanges();
+      return;
+    }
+  }
+
   // Open the file under the cursor in the editor. Suspends watch mode: the
   // terminal is restored to cooked mode so the editor can take over the
   // screen, the editor runs in the foreground, then raw mode is re-entered
@@ -962,8 +1021,9 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           if (editorRunning) return;
           normalizeScroll(content);
           reconcileSelection(content);
-          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content), { wrap: wordWrap, mode, selection: selectionRange(selection) });
+          renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content), { wrap: wordWrap, mode, selection: selectionRange(selection), attachedTitle: attachedSession?.title ?? null });
           dialog.overlayRender();
+          picker.overlayRender();
           prevContent = content;
           prevSummary = summary;
           prevCommitMessage = commitMessage;
@@ -987,6 +1047,18 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     currentDir,
     render: () => render(),
     scheduleRefresh: () => scheduleRefresh(),
+  });
+
+  // The opencode session picker owns the "o" key in app mode and re-fetches
+  // on every open. It is disabled (isEnabled false) outside app mode, where
+  // "o" is inert.
+  const picker = createOpencodePicker({
+    currentDir,
+    render: () => render(),
+    isEnabled: () => mode === "app",
+    getAttached: () => attachedSession,
+    setAttached: (session) => { attachedSession = session; },
+    showNotice,
   });
 
   watcher.on("change", scheduleRefresh);
@@ -1027,6 +1099,10 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // key handlers so scroll keys are never swallowed or misinterpreted.
     if (await dialog.handleKey(key)) return;
 
+    // Opencode session picker owns all keys while it is open — route before
+    // the search/quit/mode-switch/per-mode routing so no key is swallowed.
+    if (await picker.handleKey(key)) return;
+
     // Search (closed): "/" opens the prompt (inert in app mode) and Escape
     // variants clear the search (and render so the highlight drops
     // immediately). Everything else falls through to the normal handlers
@@ -1054,6 +1130,8 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // restore the terminal, destroy stdin, close the watcher, clear timers.
     // Runs after the prompt/dialog routing above and before the mode switch.
     if (key === "q" || key === "Q") {
+      // Never leave the terminal with the cursor hidden (idempotent).
+      process.stdout.write("\x1b[?25h");
       restoreTerminal();
       process.stdin.destroy();
       watcher.close();
@@ -1076,10 +1154,14 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     }
 
     // Per-mode dispatch: select mode runs its own key handler (movement +
-    // copy); app mode stays an inert placeholder (task #183); nav mode runs
-    // the full key chain below.
+    // copy); app mode runs the staging handlers; nav mode runs the full
+    // key chain below.
     if (mode === "select") {
       await handleSelectModeKey(key);
+      return;
+    }
+    if (mode === "app") {
+      await handleAppModeKey(key);
       return;
     }
     if (mode !== "nav") return;
@@ -1125,34 +1207,13 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // a: stage the file under the cursor (diff view: last file header at-or-above
     // the cursor; tree view: the file line under the cursor).
     if (key === "a") {
-      const lines = prevContent ? prevContent.split("\n") : [];
-      const isTree = command === "tree";
-      const resolved = isTree
-        ? treeFilePathAt(lines, scrollState.cursor, treeIndent)?.path
-        : resolveDiffViewFilePath(lines, scrollState.cursor);
-      if (!resolved) {
-        showNotice("No file under cursor");
-        return;
-      }
-      try {
-        await stagePath(currentDir, resolved);
-        showNotice(`Staged ./${resolved}`);
-        scheduleRefresh();
-      } catch (err) {
-        showNotice(`Failed: ${err.message}`);
-      }
+      await pickAndStageFile();
       return;
     }
 
     // A: stage all tracked changes + untracked files.
     if (key === "A") {
-      try {
-        await stageAll(currentDir);
-        showNotice("Staged all changes");
-        scheduleRefresh();
-      } catch (err) {
-        showNotice(`Failed: ${err.message}`);
-      }
+      await stageAllTrackedChanges();
       return;
     }
 

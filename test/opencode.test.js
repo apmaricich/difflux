@@ -1,0 +1,272 @@
+import { describe, test } from "node:test";
+import assert from "node:assert";
+import { parseSessions, listSessions } from "../src/opencode.js";
+
+// A realistic payload in the shape captured from `opencode api get /api/session`:
+// { data: [ ... ] } with top-level sessions (no parentID) and child sessions.
+function makePayload(overrides = {}) {
+  const data = overrides.data ?? [
+    // Top-level, current project, newest.
+    {
+      id: "ses_top_new",
+      projectID: "p1",
+      agent: "build",
+      time: { created: 1000, updated: 5000, busy: 1000 },
+      title: "Keyboard shortcut modes design",
+      location: { directory: "/Users/apmaricich/Code/difflux" },
+    },
+    // Child session — must be filtered out of the top-level list by default.
+    {
+      id: "ses_child_1",
+      parentID: "ses_top_new",
+      projectID: "p1",
+      agent: "code",
+      time: { created: 2000, updated: 6000 },
+      title: "Selection mode implementation",
+      location: { directory: "/Users/apmaricich/Code/difflux" },
+    },
+    // Top-level, different project — must be filtered out by the directory.
+    {
+      id: "ses_other_project",
+      projectID: "p2",
+      agent: "build",
+      time: { created: 3000, updated: 7000 },
+      title: "Task 30 implementation plan",
+      location: { directory: "/Users/apmaricich/Code/Pier" },
+    },
+    // Top-level, current project, but no title.
+    {
+      id: "ses_untitled",
+      projectID: "p1",
+      agent: "build",
+      time: { created: 4000, updated: 4000 },
+      title: "",
+      location: { directory: "/Users/apmaricich/Code/difflux" },
+    },
+    // Top-level, current project, missing location — no directory filter match.
+    {
+      id: "ses_no_location",
+      projectID: "p1",
+      agent: "build",
+      time: { created: 5000, updated: 8000 },
+      title: "No location",
+    },
+  ];
+  return JSON.stringify({ data });
+}
+
+const CURRENT_DIR = "/Users/apmaricich/Code/difflux";
+
+function makePayloadWith(sessions) {
+  return JSON.stringify({ data: sessions });
+}
+
+describe("parseSessions", () => {
+  test("maps the real API payload shape: top-level sessions, children dropped", () => {
+    const sessions = parseSessions(makePayload(), new Set(["ses_top_new"]), { directory: CURRENT_DIR });
+    // Child session is dropped (not top-level); the rest are kept.
+    assert.deepStrictEqual(
+      sessions.map((s) => s.id),
+      ["ses_top_new", "ses_untitled"],
+      "only top-level sessions for the current directory survive",
+    );
+    // Missing location: dropped (no way to resolve the directory).
+    assert(!sessions.some((s) => s.id === "ses_no_location"), "sessions without a location are dropped");
+    // The different-project session is dropped.
+    assert(!sessions.some((s) => s.id === "ses_other_project"), "sessions from other projects are dropped");
+  });
+
+  test("directory filter: resolves both sides (trailing slash ignored)", () => {
+    const payload = makePayloadWith([
+      { id: "ses_a", parentID: null, time: { updated: 100 }, title: "A", location: { directory: "/Users/apmaricich/Code/difflux/" } },
+      { id: "ses_b", parentID: null, time: { updated: 100 }, title: "B", location: { directory: "/Users/apmaricich/Code/diffluxU" } },
+      { id: "ses_c", parentID: null, time: { updated: 100 }, title: "C", location: { directory: "/Users/apmaricich/Code/difflux" } },
+    ]);
+    const sessions = parseSessions(payload, new Set(), { directory: "/Users/apmaricich/Code/difflux" });
+    assert.deepStrictEqual(sessions.map((s) => s.id), ["ses_a", "ses_c"], "trailing-slash path resolves to the same directory; partial paths do not");
+  });
+
+  test("directory option is optional: no directory keeps all top-level sessions", () => {
+    const sessions = parseSessions(makePayload(), new Set());
+    assert(sessions.some((s) => s.id === "ses_other_project"), "other-project sessions survive without a filter");
+    assert(sessions.some((s) => s.id === "ses_untitled"), "current-project sessions survive");
+  });
+
+  test("running sessions come first regardless of recency; updated-desc within groups", () => {
+    const payload = makePayloadWith([
+      { id: "ses_old_running", time: { updated: 1000 }, title: "old, running", location: { directory: CURRENT_DIR } },
+      { id: "ses_new_idle", time: { updated: 9999 }, title: "new, idle", location: { directory: CURRENT_DIR } },
+      { id: "ses_mid_idle", time: { updated: 5000 }, title: "mid, idle", location: { directory: CURRENT_DIR } },
+    ]);
+    const sessions = parseSessions(payload, new Set(["ses_old_running"]), { directory: CURRENT_DIR });
+    assert.deepStrictEqual(sessions.map((s) => s.id), ["ses_old_running", "ses_new_idle", "ses_mid_idle"], "running wins over recency; idle sessions sort newest-first");
+    assert.strictEqual(sessions[0].running, true);
+    assert.strictEqual(sessions[1].running, false);
+  });
+
+  test("sort is stable within groups (equal updated keeps input order)", () => {
+    const payload = makePayloadWith([
+      { id: "ses_a", time: { updated: 5000 }, title: "A", location: { directory: CURRENT_DIR } },
+      { id: "ses_b", time: { updated: 5000 }, title: "B", location: { directory: CURRENT_DIR } },
+      { id: "ses_c", time: { updated: 5000 }, title: "C", location: { directory: CURRENT_DIR } },
+    ]);
+    const sessions = parseSessions(payload, new Set(), { directory: CURRENT_DIR });
+    assert.deepStrictEqual(sessions.map((s) => s.id), ["ses_a", "ses_b", "ses_c"], "equal updated keeps input order");
+  });
+
+  test("missing or non-finite updated values sort as 0 (last in the idle group)", () => {
+    const payload = makePayloadWith([
+      { id: "ses_missing_time", title: "missing", location: { directory: CURRENT_DIR } },
+      { id: "ses_zero_time", time: {}, title: "zero", location: { directory: CURRENT_DIR } },
+      { id: "ses_new", time: { updated: 100 }, title: "new", location: { directory: CURRENT_DIR } },
+    ]);
+    const sessions = parseSessions(payload, new Set(), { directory: CURRENT_DIR });
+    assert.deepStrictEqual(sessions.map((s) => s.id), ["ses_new", "ses_missing_time", "ses_zero_time"], "existing updated values first, then the 0-valued");
+  });
+
+  test("missing title falls back to '(untitled)'", () => {
+    const payload = makePayloadWith([
+      { id: "ses_no_title", time: { updated: 100 }, location: { directory: CURRENT_DIR } },
+      { id: "ses_empty_title", time: { updated: 100 }, title: "   ", location: { directory: CURRENT_DIR } },
+      { id: "ses_good", time: { updated: 100 }, title: "Good title", location: { directory: CURRENT_DIR } },
+    ]);
+    const sessions = parseSessions(payload, new Set(), { directory: CURRENT_DIR });
+    assert.strictEqual(sessions.find((s) => s.id === "ses_no_title").title, "(untitled)");
+    assert.strictEqual(sessions.find((s) => s.id === "ses_empty_title").title, "(untitled)", "whitespace-only titles fall back too");
+    assert.strictEqual(sessions.find((s) => s.id === "ses_good").title, "Good title");
+  });
+
+  test("running defaults to false when activeIds is missing or empty", () => {
+    const payload = makePayloadWith([
+      { id: "ses_a", time: { updated: 100 }, title: "A", location: { directory: CURRENT_DIR } },
+    ]);
+    const fromMissing = parseSessions(payload, undefined, { directory: CURRENT_DIR });
+    assert.strictEqual(fromMissing[0].running, false, "missing activeIds -> running: false");
+    const fromEmpty = parseSessions(payload, new Set(), { directory: CURRENT_DIR });
+    assert.strictEqual(fromEmpty[0].running, false, "empty activeIds -> running: false");
+    const fromArray = parseSessions(payload, ["ses_a"], { directory: CURRENT_DIR });
+    assert.strictEqual(fromArray[0].running, true, "array activeIds marks the session running");
+  });
+
+  test("malformed payloads and empty data degrade to []", () => {
+    // Missing data object.
+    assert.deepStrictEqual(parseSessions(JSON.stringify({ something: 1 }), []), []);
+    // data is not an array.
+    assert.deepStrictEqual(parseSessions(JSON.stringify({ data: "nope" }), []), []);
+    // Empty data array.
+    assert.deepStrictEqual(parseSessions(JSON.stringify({ data: [] }), []), []);
+    // Entries missing a usable id are dropped.
+    assert.deepStrictEqual(parseSessions(JSON.stringify({ data: [{ title: "no id" }, { id: "" }] }), []), []);
+    // Non-object entries are dropped.
+    assert.deepStrictEqual(parseSessions(JSON.stringify({ data: ["x", null, 42] }), []), []);
+    // A bare top-level array is also accepted.
+    const bare = parseSessions(JSON.stringify([{ id: "ses_x", time: { updated: 1 }, title: "X", location: { directory: CURRENT_DIR } }]), []);
+    assert.deepStrictEqual(bare.map((s) => s.id), ["ses_x"]);
+  });
+
+  test("invalid JSON throws a clean Error; empty input degrades to []", () => {
+    assert.throws(() => parseSessions("not json at all", []), (err) => {
+      assert.strictEqual(err.name, "Error");
+      assert.match(err.message, /Invalid JSON/);
+      return true;
+    });
+    assert.deepStrictEqual(parseSessions("", []), [], "empty input is []");
+    assert.deepStrictEqual(parseSessions(undefined, []), [], "undefined is []");
+  });
+
+  test("limit trims the sorted list to the last N entries", () => {
+    const payload = makePayloadWith([
+      { id: "ses_1", time: { updated: 1000 }, title: "1", location: { directory: CURRENT_DIR } },
+      { id: "ses_2", time: { updated: 2000 }, title: "2", location: { directory: CURRENT_DIR } },
+      { id: "ses_3", time: { updated: 3000 }, title: "3", location: { directory: CURRENT_DIR } },
+    ]);
+    const sessions = parseSessions(payload, new Set(), { directory: CURRENT_DIR, limit: 2 });
+    assert.deepStrictEqual(sessions.map((s) => s.id), ["ses_3", "ses_2"], "newest first, trimmed to the limit");
+  });
+
+  test("parentID option selects exactly that parent's children", () => {
+    const payload = makePayloadWith([
+      { id: "ses_top", time: { updated: 100 }, title: "top", location: { directory: CURRENT_DIR } },
+      { id: "ses_child", parentID: "ses_top", time: { updated: 200 }, title: "child", location: { directory: CURRENT_DIR } },
+      { id: "ses_child_other_parent", parentID: "ses_other", time: { updated: 300 }, title: "other child", location: { directory: CURRENT_DIR } },
+    ]);
+    const sessions = parseSessions(payload, new Set(), { directory: CURRENT_DIR, parentID: "ses_top" });
+    assert.deepStrictEqual(sessions.map((s) => s.id), ["ses_child"], "only the matching parent's children survive");
+  });
+});
+
+describe("listSessions", () => {
+  function makeExec({ listOutput, activeOutput, listError, activeError, calls } = {}) {
+    return async (args) => {
+      calls.push(args.join(" "));
+      const joined = args.join(" ");
+      if (joined.includes("/api/session/active")) {
+        if (activeError) throw activeError;
+        return activeOutput ?? JSON.stringify({ data: {} });
+      }
+      if (listError) throw listError;
+      return listOutput ?? makePayloadWith([
+        { id: "ses_a", time: { updated: 100 }, title: "A", location: { directory: CURRENT_DIR } },
+      ]);
+    };
+  }
+
+  test("fetches list and active sessions in parallel and merges running flags", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      listOutput: makePayloadWith([
+        { id: "ses_running", time: { updated: 100 }, title: "Running", location: { directory: CURRENT_DIR } },
+        { id: "ses_idle", time: { updated: 200 }, title: "Idle", location: { directory: CURRENT_DIR } },
+      ]),
+      activeOutput: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+    });
+    const sessions = await listSessions({ directory: CURRENT_DIR, execImpl });
+    // Both calls were made, in parallel-ish sequence.
+    assert(calls.some((c) => c.includes("/api/session") && !c.includes("/api/session/active")), "list endpoint called");
+    assert(calls.some((c) => c.includes("/api/session/active")), "active endpoint called");
+    assert.strictEqual(sessions.find((s) => s.id === "ses_running").running, true);
+    assert.strictEqual(sessions.find((s) => s.id === "ses_idle").running, false);
+  });
+
+  test("a failing list call throws a clean Error", async () => {
+    const calls = [];
+    const execImpl = makeExec({ calls, listError: new Error("connection refused") });
+    await assert.rejects(
+      () => listSessions({ directory: CURRENT_DIR, execImpl }),
+      (err) => {
+        assert.strictEqual(err.name, "Error");
+        assert.match(err.message, /Failed to list opencode sessions/);
+        assert.match(err.message, /connection refused/);
+        return true;
+      },
+    );
+  });
+
+  test("a failing active-sessions call degrades to running:false and still resolves", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeError: new Error("active endpoint broken"),
+      listOutput: makePayloadWith([
+        { id: "ses_a", time: { updated: 100 }, title: "A", location: { directory: CURRENT_DIR } },
+      ]),
+    });
+    const sessions = await listSessions({ directory: CURRENT_DIR, execImpl });
+    assert.strictEqual(sessions.length, 1);
+    assert.strictEqual(sessions[0].running, false, "active failure degrades to running:false");
+    assert.ok(calls.some((c) => c.includes("/api/session/active")), "active endpoint was still called");
+  });
+
+  test("an unparseable list payload throws a clean Error", async () => {
+    const calls = [];
+    const execImpl = makeExec({ calls, listOutput: "definitely not json" });
+    await assert.rejects(
+      () => listSessions({ directory: CURRENT_DIR, execImpl }),
+      (err) => {
+        assert.match(err.message, /Failed to list opencode sessions/);
+        return true;
+      },
+    );
+  });
+});

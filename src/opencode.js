@@ -1,0 +1,244 @@
+/**
+ * OpenCode session listing for the app-mode picker (task #183).
+ *
+ * parseSessions is a pure function over the raw stdout of
+ * `opencode api get /api/session`: it filters to top-level sessions for the
+ * current directory, marks the running ones against /api/session/active, and
+ * sorts running sessions first, newest first within groups. listSessions
+ * shells the two endpoints in parallel (with an injectable execImpl for
+ * tests) and is the only fallible entry point — failures throw a clean
+ * Error, and a failing active-sessions call degrades to running:false.
+ *
+ * No terminal I/O, no ANSI, no rendering lives here — the picker owns the
+ * dialog state and renders through the caller's frame.
+ */
+
+import path from "node:path";
+import { execFile } from "node:child_process";
+
+/** Fetch limit used for the CLI call; the CLI does not reliably honor it, so we filter and trim client-side. */
+const FETCH_LIMIT = 50;
+
+/** Default number of sessions returned to the caller. */
+const DEFAULT_LIMIT = 10;
+
+/** Timeout for the opencode CLI invocations (both calls run in parallel). */
+const CLI_TIMEOUT_MS = 10000;
+
+/** Max bytes of opencode stdout we will buffer. */
+const MAX_BUFFER_BYTES = 16 * 1024 * 1024; // eslint-disable-line no-magic-numbers
+
+/**
+ * Default exec implementation: runs the opencode CLI via execFile with a
+ * timeout and a bounded buffer. Rejects with a clean Error when the CLI
+ * fails (non-zero exit, timeout, or spawn error).
+ * @param {string[]} args - Arguments passed to `opencode`.
+ * @returns {Promise<string>} stdout (trimmed only by the parser).
+ */
+function defaultExec(args) {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "opencode",
+      args,
+      { timeout: CLI_TIMEOUT_MS, maxBuffer: MAX_BUFFER_BYTES },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = (stderr && typeof stderr === "string" && stderr.trim()) || err.message;
+          reject(new Error(detail));
+          return;
+        }
+        resolve(stdout);
+      },
+    );
+  });
+}
+
+/**
+ * Normalize the active-sessions payload into a Set of session ids.
+ * Tolerates the documented shape ({ data: { <id>: { type: "running" }, ... } })
+ * plus a bare object of ids, an array of id strings, and an array of objects
+ * carrying an id. Missing/malformed payloads degrade to an empty set.
+ * Never throws.
+ * @param {unknown} jsonText - Raw stdout from `opencode api get /api/session/active`.
+ * @returns {Set<string>} Active session ids.
+ */
+function parseActiveIds(jsonText) {
+  const ids = new Set();
+  try {
+    if (typeof jsonText !== "string" || !jsonText.trim()) return ids;
+    const parsed = JSON.parse(jsonText);
+    const data = parsed && typeof parsed === "object" && "data" in parsed ? parsed.data : parsed;
+    if (!data || typeof data !== "object") return ids;
+    if (Array.isArray(data)) {
+      for (const entry of data) {
+        if (typeof entry === "string" && entry) ids.add(entry);
+        else if (entry && typeof entry === "object" && typeof entry.id === "string" && entry.id) ids.add(entry.id);
+      }
+      return ids;
+    }
+    for (const key of Object.keys(data)) {
+      if (key) ids.add(key);
+    }
+  } catch {
+    return new Set();
+  }
+  return ids;
+}
+
+/**
+ * Map a raw session record into { id, title, updated, running }.
+ * Returns undefined when the record has no usable id (skipped by the caller).
+ * Never throws.
+ * @param {unknown} record - Raw session record.
+ * @param {Set<string>} activeSet - Set of active session ids (may be empty).
+ * @returns {{id: string, title: string, updated: number, running: boolean}|undefined}
+ */
+function toSession(record, activeSet) {
+  if (!record || typeof record !== "object") return undefined;
+  const id = typeof record.id === "string" ? record.id.trim() : "";
+  if (!id) return undefined;
+  const rawTitle = typeof record.title === "string" ? record.title.trim() : "";
+  const title = rawTitle || "(untitled)";
+  const time = record.time && typeof record.time === "object" ? record.time : null;
+  const updated = time && Number.isFinite(Number(time.updated)) ? Number(time.updated) : 0;
+  return { id, title, updated, running: activeSet.has(id) };
+}
+
+/**
+ * Parse raw stdout from `opencode api get /api/session` into a list of
+ * top-level sessions for a directory.
+ *
+ * - Only top-level sessions (no parentID) by default; passing a string
+ *   `parentID` option keeps only sessions whose parentID is exactly that
+ *   value.
+ * - When `directory` is given, sessions whose `location.directory` does not
+ *   resolve to the same absolute path are skipped (missing directory/location
+ *   is treated as a mismatch — never throws).
+ * - `activeIds` (a Set or an array of ids) marks running sessions; missing or
+ *   empty input degrades to running:false.
+ * - Sorts running sessions first, then by `updated` descending (newest first)
+ *   within groups; missing/invalid `updated` values sort as 0.
+ * - Trims the result to `limit` (default 10).
+ *
+ * Throws a clean Error when the payload is not valid JSON.
+ *
+ * @param {string} jsonText - Raw stdout (a JSON object with a `data` array).
+ * @param {Set<string>|string[]} [activeIds] - Active session ids.
+ * @param {{directory?: string, limit?: number, parentID?: string|null}} [options] - Filter options.
+ * @returns {Array<{id: string, title: string, updated: number, running: boolean}>}
+ */
+export function parseSessions(jsonText, activeIds, { directory, limit = DEFAULT_LIMIT, parentID = null } = {}) {
+  if (typeof jsonText !== "string" || !jsonText.trim()) return [];
+  let parsed;
+  try {
+    parsed = JSON.parse(jsonText);
+  } catch (err) {
+    throw new Error(`Invalid JSON from the opencode session list: ${err.message}`, { cause: err });
+  }
+  const data = Array.isArray(parsed) ? parsed : parsed && typeof parsed === "object" && Array.isArray(parsed.data) ? parsed.data : null;
+  if (data === null) return [];
+
+  const activeSet = activeIds instanceof Set
+    ? activeIds
+    : new Set(Array.isArray(activeIds) ? activeIds : []);
+
+  // Default mode keeps top-level sessions only; a string parentID keeps only
+  // that parent's children.
+  const wantTopLevel = parentID === null || parentID === undefined;
+  const parentFilter = wantTopLevel ? null : String(parentID);
+
+  let resolvedDir = null;
+  if (typeof directory === "string" && directory.trim()) {
+    try {
+      resolvedDir = path.resolve(directory);
+    } catch {
+      resolvedDir = null;
+    }
+  }
+
+  const sessions = [];
+  for (const record of data) {
+    if (!record || typeof record !== "object") continue;
+    const parent = typeof record.parentID === "string" && record.parentID ? record.parentID : null;
+    if (wantTopLevel) {
+      if (parent !== null) continue;
+    } else if (parent !== parentFilter) {
+      continue;
+    }
+
+    if (resolvedDir !== null) {
+      const location = record.location && typeof record.location === "object" ? record.location : null;
+      const dir = location && typeof location.directory === "string" ? location.directory : null;
+      if (!dir) continue;
+      let resolved;
+      try {
+        resolved = path.resolve(dir);
+      } catch {
+        continue;
+      }
+      if (resolved !== resolvedDir) continue;
+    }
+
+    const session = toSession(record, activeSet);
+    if (session === undefined) continue;
+    sessions.push(session);
+  }
+
+  sessions.sort((a, b) => {
+    if (a.running !== b.running) return a.running ? -1 : 1;
+    return b.updated - a.updated;
+  });
+
+  const max = Number.isFinite(Number(limit)) && Number(limit) >= 0 ? Math.floor(Number(limit)) : DEFAULT_LIMIT;
+  return sessions.slice(0, max);
+}
+
+/**
+ * Fetch the top-level sessions for a directory via the opencode CLI.
+ *
+ * Fetches `/api/session` (limit 50, desc order, top-level) and
+ * `/api/session/active` in parallel with an injectable execImpl. Client-side
+ * filtering happens in parseSessions: the directory filter is applied after
+ * the fetch (the CLI does not reliably honor directory params), and the list
+ * is trimmed to `limit`.
+ *
+ * - A failing list call throws a clean Error.
+ * - A failing active-sessions call degrades to running:false and never throws.
+ *
+ * @param {{directory?: string, limit?: number, execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
+ * @returns {Promise<Array<{id: string, title: string, updated: number, running: boolean}>>}
+ */
+export async function listSessions({ directory, limit = DEFAULT_LIMIT, execImpl } = {}) {
+  const exec = typeof execImpl === "function" ? execImpl : defaultExec;
+  const listArgs = [
+    "api", "get", "/api/session",
+    "--param", "order=desc",
+    "--param", `limit=${FETCH_LIMIT}`,
+    "--param", "parentID=null",
+  ];
+  const activeArgs = ["api", "get", "/api/session/active"];
+
+  const [listResult, activeResult] = await Promise.allSettled([
+    exec(listArgs),
+    exec(activeArgs),
+  ]);
+
+  if (listResult.status === "rejected") {
+    const detail = listResult.reason && typeof listResult.reason.message === "string" && listResult.reason.message
+      ? listResult.reason.message
+      : "unknown error";
+    throw new Error(`Failed to list opencode sessions: ${detail}`, { cause: listResult.reason });
+  }
+
+  let activeIds = [];
+  if (activeResult.status === "fulfilled") {
+    activeIds = [...parseActiveIds(activeResult.value)];
+  }
+
+  try {
+    return parseSessions(listResult.value, activeIds, { directory, limit });
+  } catch (err) {
+    const detail = err && typeof err.message === "string" && err.message ? err.message : "invalid payload";
+    throw new Error(`Failed to list opencode sessions: ${detail}`, { cause: err });
+  }
+}

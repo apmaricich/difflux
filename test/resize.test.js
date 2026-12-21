@@ -7,7 +7,7 @@ import {
   nextFileHeaderIndex,
   prevFileHeaderIndex,
   findFileHeaderOffsets,
-} from "../src/watch.js";
+} from "../src/session-helpers.js";
 
 describe("terminal resize behavior", () => {
   test("detects smaller terminal after SIGWINCH", () => {

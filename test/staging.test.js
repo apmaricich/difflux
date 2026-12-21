@@ -4,7 +4,7 @@ import {
   parseDiffHeaderPath,
   resolveDiffViewFilePath,
   treeFilePathAt,
-} from "../src/watch.js";
+} from "../src/session-helpers.js";
 
 describe("parseDiffHeaderPath", () => {
   test("parses a plain path", () => {

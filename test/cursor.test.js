@@ -10,7 +10,7 @@ import {
   isBlankLine,
   isSkipLine,
   findNonBlankIndex,
-} from "../src/watch.js";
+} from "../src/session-helpers.js";
 
 const DIMS = { rows: 10, cols: 80 }; // visible rows = 8 (2 status bar rows)
 const CONTENT = Array(100).fill("line").join("\n"); // 100 lines

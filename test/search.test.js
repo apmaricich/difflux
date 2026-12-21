@@ -11,7 +11,7 @@ import {
   searchFlagsFor,
   searchScrollOffset,
 } from "../src/search.js";
-import { resolveSearchNavTarget } from "../src/watch.js";
+import { resolveSearchNavTarget } from "../src/session-helpers.js";
 
 const CLOSED = { open: false, query: "", confirmedQuery: null, error: null };
 

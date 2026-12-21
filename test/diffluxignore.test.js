@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { tmpdir } from "node:os";
 import assert from "node:assert";
-import { readIgnorePatterns, createIgnoreFunction } from "../src/watch.js";
+import { readIgnorePatterns, createIgnoreFunction } from "../src/ignore.js";
 
 function setupTempDir() {
   const dir = mkdtempSync(resolve(tmpdir(), "difflux-ignore-"));

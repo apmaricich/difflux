@@ -20,7 +20,7 @@ import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.
 import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
 import { copyText } from "./clipboard.js";
 import { buildSidebarModel, findFileLineIndex, sidebarOffsetFor } from "./sidebar.js";
-import { normalizeScrollState, findNonBlankIndex, findFileHeaderOffsets, nextFileHeaderIndex, prevFileHeaderIndex, pinHeaderToTop, moveCursor, resolveDiffViewFilePath, resolveEditorTarget, resolveSearchNavTarget, logicalLineForRow } from "./watch.js";
+import { normalizeScrollState, findNonBlankIndex, findFileHeaderOffsets, nextFileHeaderIndex, prevFileHeaderIndex, pinHeaderToTop, moveCursor, resolveDiffViewFilePath, resolveEditorTarget, resolveSearchNavTarget, logicalLineForRow } from "./session-helpers.js";
 import { buildRowModel, cursorRowFor } from "./wordwrap.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 

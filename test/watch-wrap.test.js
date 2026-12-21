@@ -4,7 +4,7 @@ import {
   normalizeScrollState,
   logicalLineForRow,
   pinHeaderToTop,
-} from "../src/watch.js";
+} from "../src/session-helpers.js";
 import { renderWatchFrame } from "../src/terminal.js";
 import { buildRowModel } from "../src/wordwrap.js";
 

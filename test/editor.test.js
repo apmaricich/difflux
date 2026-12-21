@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { resolveEditorCommand } from "../src/editor.js";
-import { resolveEditorTarget } from "../src/watch.js";
+import { resolveEditorTarget } from "../src/session-helpers.js";
 
 describe("resolveEditorCommand", () => {
   test("$EDITOR wins over $VISUAL", () => {

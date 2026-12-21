@@ -542,8 +542,9 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
 }
 
 /* ------------------------------------------------------------------------ */
-/* Send dialog (task #184) — m in nav/select mode, s in select mode. Separate */
-/* from the attach picker: pure formatter + pure key handler + factory,       */
+/* Send dialog (task #184) — m in nav/select mode (text in nav, steer in     */
+/* select). The "s" key is retired. Same pattern as before, separate from    */
+/* the attach picker: pure formatter + pure key handler + factory,            */
 /* mirroring the commit-dialog pattern.                                      */
 /* ------------------------------------------------------------------------ */
 
@@ -568,7 +569,7 @@ function isPrintableKey(key) {
  *
  * Rules:
  * - Closed: all keys ignored (returns { open: false, action: "none" }) — the
- *   factory opens the dialog on "m"/"s", not this function.
+ *   factory opens the dialog on "m", not this function.
  * - Pick phase, loading: only Esc cancels.
  * - Pick phase, error: Esc cancels, Enter retries the fetch (error →
  *   "retry-fetch"), everything else ignored.
@@ -660,14 +661,14 @@ export function applySendKey(state, key) {
 
 /**
  * Build the text sent to the session for a send flow.
- * - "text" (m): the instruction verbatim (the caller passes the already
- *   sanitized, single-line instruction).
- * - "steer" (s): the instruction followed by a fenced code block carrying the
- *   ANSI-stripped selection (no language tag).
+ * - "text" (nav-mode m): the instruction verbatim (the caller passes the
+ *   already sanitized, single-line instruction).
+ * - "steer" (select-mode m): the instruction followed by a fenced code block
+ *   carrying the ANSI-stripped selection (no language tag).
  *
  * Pure and never throws.
  *
- * @param {"text"|"steer"} flow - Flow discriminator ("m" → "text", "s" → "steer").
+ * @param {"text"|"steer"} flow - Flow discriminator (nav-mode m → "text", select-mode m → "steer").
  * @param {string} instruction - Sanitized single-line instruction.
  * @param {string} selectionText - ANSI-stripped selection text (may be empty).
  * @returns {string} The text to send.
@@ -1108,43 +1109,43 @@ function freshSendState() {
  * the injected `render` (which is expected to draw the frame and then call
  * `overlayRender()`), never via a direct full-screen redraw.
  *
- * On "m": the dialog opens directly in the pick phase with an empty
- * selection — the selection text is NOT read or copied, no notice is shown,
- * and the flow is "text" (as-is). On "s": the selection text is read via the
- * injected `getSelectionText` hook, copied to the clipboard via `copyImpl`
- * (a failure or a missing selection shows a bottom-bar notice and keeps the
- * dialog closed), and the dialog opens in the pick phase — flow "steer"
- * (instruction + fenced selection block). The selection text is captured at
- * open and never changes while the dialog is open. The dialog re-fetches
- * sessions on every open and never reads the commit dialog, staging state,
- * or the attach picker.
+ * On "m": the dialog opens directly in the pick phase. In nav mode the
+ * selection text is NOT read or copied, no notice is shown, and the flow is
+ * "text" (as-is). In select mode the selection text is read via the injected
+ * `getSelectionText` hook, copied to the clipboard via `copyImpl` (a failure
+ * or a missing selection shows a bottom-bar notice and keeps the dialog
+ * closed), and the dialog opens in the pick phase — flow "steer" (instruction
+ * + fenced selection block). The selection text is captured at open and never
+ * changes while the dialog is open. The "s" key is retired — it never opens
+ * the dialog. The dialog re-fetches sessions on every open and never reads
+ * the commit dialog, staging state, or the attach picker.
  *
  * Attached-session shortcut: when a session is already attached (the attach
  * picker set one via "o"), the dialog opens straight in the message phase
  * with that session pre-picked — no pick phase, no session list, no session
- * fetch. The "m" branch passes the attached session as `picked`
- * (flow "text", empty selectionText, no copy, no notice); the "s" branch
- * still reads, copies and notices the selection first, then passes the
- * attached session as `picked` (flow "steer", selectionText = the selection).
- * When nothing is attached the current two-phase behavior is unchanged.
+ * fetch. The nav branch passes the attached session as `picked` (flow "text",
+ * empty selectionText, no copy, no notice); the select branch still reads,
+ * copies and notices the selection first, then passes the attached session
+ * as `picked` (flow "steer", selectionText = the selection). When nothing is
+ * attached the current two-phase behavior is unchanged.
  *
  * @param {object} options - Factory options.
  * @param {string} options.currentDir - Working directory (client-side filter).
  * @param {() => void} options.render - The caller's full render (frame + overlay).
  * @param {() => boolean} options.isEnabled - Whether the "m" flow may open (nav + select modes; no selection required).
- * @param {() => boolean} [options.isSteerEnabled] - Whether the "s" flow may open (select mode only). Defaults to isEnabled.
+ * @param {() => boolean} [options.isSelectMode] - Whether the select-mode behavior may open (select mode only). Defaults to false (nav behavior).
  * @param {() => {id: string, title: string}|null} options.getAttached - Current attached session (snapshotted on open).
- * @param {() => {text: string, lineCount: number}|null} options.getSelectionText - Injected hook: { text, lineCount } or null (used by the "s" flow only).
+ * @param {() => {text: string, lineCount: number}|null} options.getSelectionText - Injected hook: { text, lineCount } or null (used by the select-mode "m" flow only).
  * @param {(text: string) => void} options.showNotice - Bottom-bar notice hook.
  * @param {(args: string[]) => Promise<string>} [options.execImpl] - Injectable exec for tests.
- * @param {(text: string) => Promise<{ok: boolean, error?: string}>} [options.copyImpl] - Injectable clipboard hook (defaults to the real copyText; used by the "s" flow only).
+ * @param {(text: string) => Promise<{ok: boolean, error?: string}>} [options.copyImpl] - Injectable clipboard hook (defaults to the real copyText; used by the select-mode "m" flow only).
  * @returns {{handleKey: (key: string) => Promise<boolean>, overlayRender: () => void, state: object}}
  */
-export function createSendDialog({ currentDir, render, isEnabled, isSteerEnabled, getAttached, getSelectionText, showNotice, execImpl, copyImpl } = {}) {
+export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, getAttached, getSelectionText, showNotice, execImpl, copyImpl } = {}) {
   const doRender = typeof render === "function" ? render : () => {};
   const doShowNotice = typeof showNotice === "function" ? showNotice : () => {};
   const doIsEnabled = typeof isEnabled === "function" ? isEnabled : () => true;
-  const doIsSteerEnabled = typeof isSteerEnabled === "function" ? isSteerEnabled : doIsEnabled;
+  const doIsSelectMode = typeof isSelectMode === "function" ? isSelectMode : () => false;
   const doGetSelection = typeof getSelectionText === "function" ? getSelectionText : () => null;
   const doGetAttached = typeof getAttached === "function" ? getAttached : () => null;
   const doCopy = typeof copyImpl === "function" ? copyImpl : copyText;
@@ -1238,50 +1239,50 @@ export function createSendDialog({ currentDir, render, isEnabled, isSteerEnabled
     try {
       const keyStr = typeof key === "string" ? key : "";
 
-      // Closed: only "m"/"s" opens the dialog — each gated separately.
-      // "m" opens directly (no selection, no copy, no notice); "s" reads and
-      // copies the selection first. When a session is already attached the
-      // dialog opens straight in the message phase with that session
-      // pre-picked — no pick phase, no session list, no fetch.
+      // Closed: only "m" opens the dialog (the "s" key is retired). Nav mode
+      // opens directly (no selection, no copy, no notice, flow "text"); select
+      // mode reads and copies the selection first (flow "steer"). When a
+      // session is already attached the dialog opens straight in the message
+      // phase with that session pre-picked — no pick phase, no session list,
+      // no fetch.
       if (!state.open) {
-        if (keyStr === "m") {
-          if (!doIsEnabled()) return false;
-          const attached = getAttachedSnapshot();
-          openDialog({ flow: "text", selectionText: "", picked: attached });
-          return true;
-        }
-        if (keyStr !== "s") return false;
-        if (!doIsSteerEnabled()) return false;
-
-        // Read the selection (non-null/empty only) — the dialog copies it, then opens.
-        let sel = null;
-        try {
-          sel = doGetSelection();
-        } catch {
-          sel = null;
-        }
-        if (!sel || typeof sel !== "object" || typeof sel.text !== "string" || !sel.text.trim()) {
-          doShowNotice("No selection");
-          return true;
-        }
-
-        // Copy the selection to the clipboard — same as the "y" flow.
-        let result = null;
-        try {
-          result = await doCopy(sel.text);
-        } catch (err) {
-          result = { ok: false, error: err && err.message ? err.message : "unknown error" };
-        }
-        if (!result || result.ok !== true) {
-          const message = (result && typeof result.error === "string" && result.error) || "unknown error";
-          doShowNotice(`Copy failed: ${message}`);
-          return true;
-        }
-
-        const count = Number.isFinite(Number(sel.lineCount)) ? Math.floor(Number(sel.lineCount)) : 0;
-        doShowNotice(`Copied ${count} line${count === 1 ? "" : "s"}`);
+        if (keyStr !== "m") return false;
+        if (!doIsEnabled()) return false;
         const attached = getAttachedSnapshot();
-        openDialog({ flow: "steer", selectionText: sel.text, picked: attached });
+
+        if (doIsSelectMode()) {
+          // Read the selection (non-null/empty only) — the dialog copies it, then opens.
+          let sel = null;
+          try {
+            sel = doGetSelection();
+          } catch {
+            sel = null;
+          }
+          if (!sel || typeof sel !== "object" || typeof sel.text !== "string" || !sel.text.trim()) {
+            doShowNotice("No selection");
+            return true;
+          }
+
+          // Copy the selection to the clipboard — same as the "y" flow.
+          let result = null;
+          try {
+            result = await doCopy(sel.text);
+          } catch (err) {
+            result = { ok: false, error: err && err.message ? err.message : "unknown error" };
+          }
+          if (!result || result.ok !== true) {
+            const message = (result && typeof result.error === "string" && result.error) || "unknown error";
+            doShowNotice(`Copy failed: ${message}`);
+            return true;
+          }
+
+          const count = Number.isFinite(Number(sel.lineCount)) ? Math.floor(Number(sel.lineCount)) : 0;
+          doShowNotice(`Copied ${count} line${count === 1 ? "" : "s"}`);
+          openDialog({ flow: "steer", selectionText: sel.text, picked: attached });
+          return true;
+        }
+
+        openDialog({ flow: "text", selectionText: "", picked: attached });
         return true;
       }
 

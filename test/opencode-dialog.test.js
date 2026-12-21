@@ -726,7 +726,7 @@ describe("createSendDialog", () => {
     }
   };
 
-  function makeSend({ isEnabled = () => true, isSteerEnabled = undefined, getAttached = () => null, getSelectionText = () => ({ text: "selected text", lineCount: 2 }), copyImpl = null, sendError = null, listError = null, failListUntil = 0 }) {
+  function makeSend({ isEnabled = () => true, isSelectMode = false, getAttached = () => null, getSelectionText = () => ({ text: "selected text", lineCount: 2 }), copyImpl = null, sendError = null, listError = null, failListUntil = 0 }) {
     const spy = { calls: [], postArgs: [], copyCalls: [], renderCount: 0, notices: [] };
     let listCalls = 0;
     const execImpl = async (args) => {
@@ -748,7 +748,7 @@ describe("createSendDialog", () => {
       currentDir: DIR,
       render: () => { spy.renderCount++; },
       isEnabled,
-      isSteerEnabled,
+      isSelectMode,
       getAttached,
       getSelectionText,
       showNotice: (m) => { spy.notices.push(m); },
@@ -776,9 +776,9 @@ describe("createSendDialog", () => {
     assert.strictEqual(spy.renderCount > 0, true, "render spy called");
   });
 
-  test("s opens on s; copy happens with the selection; running session preselected", async () => {
-    const { sendDialog, spy } = makeSend({});
-    assert.strictEqual(await sendDialog.handleKey("s"), true);
+  test("m in select mode copies the selection; running session preselected", async () => {
+    const { sendDialog, spy } = makeSend({ isSelectMode: () => true });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
     await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
     assert.strictEqual(sendDialog.state.open, true);
     assert.strictEqual(sendDialog.state.phase, "pick");
@@ -791,40 +791,38 @@ describe("createSendDialog", () => {
     assert.strictEqual(spy.renderCount > 0, true, "render spy called");
   });
 
-  test("s flow opens with flow=steer and the fenced block carries the selection", async () => {
-    const { sendDialog, spy } = makeSend({});
-    await sendDialog.handleKey("s");
-    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
-    assert.strictEqual(sendDialog.state.flow, "steer");
-    assert.strictEqual(sendDialog.state.selectionText, "selected text");
-    assert.deepStrictEqual(spy.copyCalls, ["selected text"]);
-  });
-
-  test("m/s are ignored when isEnabled() is false", async () => {
+  test("m is inert when isEnabled() is false", async () => {
     const { sendDialog, spy } = makeSend({ isEnabled: () => false });
     assert.strictEqual(await sendDialog.handleKey("m"), false);
-    assert.strictEqual(await sendDialog.handleKey("s"), false);
     assert.strictEqual(sendDialog.state.open, false);
     assert.strictEqual(spy.copyCalls.length, 0, "no copy without an enabled dialog");
+    assert.deepStrictEqual(spy.notices, [], "no notices");
+    assert.deepStrictEqual(spy.calls, [], "no fetch fired");
   });
 
-  test("s is ignored when isSteerEnabled() is false", async () => {
-    const { sendDialog, spy } = makeSend({ isEnabled: () => true, isSteerEnabled: () => false });
+  test("s is retired — never opens the dialog, no copy, no notice, no fetch", async () => {
+    const { sendDialog, spy } = makeSend({ isEnabled: () => true, isSelectMode: () => true });
     assert.strictEqual(await sendDialog.handleKey("s"), false);
     assert.strictEqual(sendDialog.state.open, false);
-    assert.strictEqual(spy.copyCalls.length, 0, "no copy when the steer gate is closed");
-    // m is gated only by isEnabled — it still opens.
+    assert.deepStrictEqual(spy.copyCalls, [], "no copy for the retired s key");
+    assert.deepStrictEqual(spy.notices, [], "no notices for the retired s key");
+    assert.deepStrictEqual(spy.calls, [], "no fetch fired");
+  });
+
+  test("m opens the text flow when the select-mode gate is closed", async () => {
+    const { sendDialog, spy } = makeSend({ isEnabled: () => true, isSelectMode: () => false });
     assert.strictEqual(await sendDialog.handleKey("m"), true);
     await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
     assert.strictEqual(sendDialog.state.open, true);
     assert.strictEqual(sendDialog.state.flow, "text");
+    assert.strictEqual(sendDialog.state.selectionText, "");
     assert.deepStrictEqual(spy.copyCalls, [], "m never copies");
+    assert.deepStrictEqual(spy.notices, [], "no notices on m");
   });
 
-  test("m and s are both inert when both gates are closed (commit dialog/picker modal)", async () => {
-    const { sendDialog, spy } = makeSend({ isEnabled: () => false, isSteerEnabled: () => false });
+  test("m is inert when both gates are closed (commit dialog/picker modal)", async () => {
+    const { sendDialog, spy } = makeSend({ isEnabled: () => false, isSelectMode: () => false });
     assert.strictEqual(await sendDialog.handleKey("m"), false);
-    assert.strictEqual(await sendDialog.handleKey("s"), false);
     assert.strictEqual(sendDialog.state.open, false);
     assert.deepStrictEqual(spy.copyCalls, [], "no copy");
     assert.deepStrictEqual(spy.notices, [], "no notices");
@@ -832,8 +830,8 @@ describe("createSendDialog", () => {
   });
 
   test("no selection: notice + dialog never opens (no copy, no fetch)", async () => {
-    const { sendDialog, spy } = makeSend({ getSelectionText: () => null });
-    assert.strictEqual(await sendDialog.handleKey("s"), true);
+    const { sendDialog, spy } = makeSend({ isSelectMode: () => true, getSelectionText: () => null });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
     await settle(() => sendDialog.state.error !== null || sendDialog.state.loading === false);
     assert.strictEqual(sendDialog.state.open, false);
     assert(spy.notices.includes("No selection"), `notice: ${spy.notices}`);
@@ -842,8 +840,8 @@ describe("createSendDialog", () => {
   });
 
   test("copy failure: notice + dialog never opens", async () => {
-    const { sendDialog, spy } = makeSend({ copyImpl: async () => ({ ok: false, error: "pbcopy missing" }) });
-    assert.strictEqual(await sendDialog.handleKey("s"), true);
+    const { sendDialog, spy } = makeSend({ isSelectMode: () => true, copyImpl: async () => ({ ok: false, error: "pbcopy missing" }) });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
     assert.strictEqual(sendDialog.state.open, false, "dialog never opens on copy failure");
     assert(spy.notices.includes("Copy failed: pbcopy missing"), `notice: ${spy.notices}`);
     assert.deepStrictEqual(spy.calls, [], "no fetch fired");
@@ -872,8 +870,8 @@ describe("createSendDialog", () => {
   });
 
   test("Enter in the pick phase with an error re-fetches with the same flow/selectionText", async () => {
-    const { sendDialog } = makeSend({ failListUntil: 1 });
-    await sendDialog.handleKey("s");
+    const { sendDialog } = makeSend({ isSelectMode: () => true, failListUntil: 1 });
+    await sendDialog.handleKey("m");
     await settle(() => !sendDialog.state.loading && !!sendDialog.state.error);
     assert(sendDialog.state.error, "error state after the failed initial fetch");
     assert.strictEqual(sendDialog.state.flow, "steer");
@@ -939,8 +937,8 @@ describe("createSendDialog", () => {
   });
 
   test("steer flow sends the instruction + fenced block with the selection", async () => {
-    const { sendDialog, spy } = makeSend({});
-    await sendDialog.handleKey("s");
+    const { sendDialog, spy } = makeSend({ isSelectMode: () => true });
+    await sendDialog.handleKey("m");
     await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
     await sendDialog.handleKey("\r");
     for (const ch of "do it") {
@@ -970,14 +968,15 @@ describe("createSendDialog", () => {
     assert.deepStrictEqual(spy.calls, [], "no session fetch fired");
   });
 
-  test("s + attached session opens straight in the message phase (copy + notice kept, no fetch)", async () => {
-    const { sendDialog, spy } = makeSend({ getAttached: () => ({ id: "ses_attached", title: "Attached session" }) });
-    assert.strictEqual(await sendDialog.handleKey("s"), true);
+  test("m + attached session in select mode opens straight in the message phase (copy + notice kept, no fetch)", async () => {
+    const { sendDialog, spy } = makeSend({ isSelectMode: () => true, getAttached: () => ({ id: "ses_attached", title: "Attached session" }) });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
     assert.strictEqual(sendDialog.state.open, true);
     assert.strictEqual(sendDialog.state.phase, "message", "straight into the message phase");
     assert.strictEqual(sendDialog.state.picked.id, "ses_attached");
     assert.strictEqual(sendDialog.state.flow, "steer");
     assert.strictEqual(sendDialog.state.selectionText, "selected text");
+    assert.deepStrictEqual(sendDialog.state.sessions, [], "no session list was fetched");
     assert.deepStrictEqual(spy.copyCalls, ["selected text"], "selection was copied");
     assert(spy.notices.includes("Copied 2 lines"), `copy notice: ${spy.notices}`);
     assert.deepStrictEqual(spy.calls, [], "no session fetch fired");

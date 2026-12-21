@@ -1064,10 +1064,10 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     showNotice,
   });
 
-  // The send dialog owns the "m" key (nav + select modes — opens without a
-  // selection) and the "s" key (select mode — reads and copies the selection
-  // first, same as the "y" flow). It never opens while the commit dialog or
-  // the picker is open. Inert in app mode, where m/s are inert.
+  // The send dialog owns the "m" key (text flow in nav mode — opens without
+  // a selection; steer flow in select mode — reads and copies the selection
+  // first, same as the "y" flow). The "s" key is retired. It never opens
+  // while the commit dialog or the picker is open. Inert in app mode.
   function selectionTextForSend() {
     const range = selectionRange(selection);
     if (!range || range.end < range.start) return null;
@@ -1080,7 +1080,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     currentDir,
     render: () => render(),
     isEnabled: () => mode !== "app" && !dialog.state?.open && !picker.state?.open,
-    isSteerEnabled: () => mode === "select" && !dialog.state?.open && !picker.state?.open,
+    isSelectMode: () => mode === "select" && !dialog.state?.open && !picker.state?.open,
     getAttached: () => attachedSession,
     getSelectionText: () => selectionTextForSend(),
     showNotice,

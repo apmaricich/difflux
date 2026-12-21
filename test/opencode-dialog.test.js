@@ -831,12 +831,13 @@ describe("createSendDialog", () => {
     assert.deepStrictEqual(spy.calls, [], "no fetch fired");
   });
 
-  test("attached session is preselected (not the first running one)", async () => {
-    const { sendDialog } = makeSend({ getAttached: () => ({ id: "ses_idle", title: "Idle session" }) });
+  test("attached session is pre-picked straight into the message phase (no pick phase, no fetch)", async () => {
+    const { sendDialog, spy } = makeSend({ getAttached: () => ({ id: "ses_idle", title: "Idle session" }) });
     await sendDialog.handleKey("m");
-    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
-    assert.strictEqual(sendDialog.state.sessionIndex, 1, "attached session is preselected");
-    assert.strictEqual(sendDialog.state.sessions[sendDialog.state.sessionIndex].id, "ses_idle");
+    assert.strictEqual(sendDialog.state.phase, "message", "straight into the message phase");
+    assert.strictEqual(sendDialog.state.picked.id, "ses_idle", "attached session is pre-picked");
+    assert.deepStrictEqual(sendDialog.state.sessions, [], "no session list was fetched");
+    assert.deepStrictEqual(spy.calls, [], "no session fetch fired");
   });
 
   test("Enter in the pick phase moves to the message phase and stores the picked session", async () => {
@@ -932,6 +933,52 @@ describe("createSendDialog", () => {
     assert.strictEqual(spy.postArgs.length, 1, "a prompt was sent");
     const parsed = JSON.parse(spy.postArgs[0][4]);
     assert.strictEqual(parsed.text, "do it\n\n```\nselected text\n```", `sent text: ${parsed.text}`);
+  });
+
+  test("m + attached session opens straight in the message phase (no pick, no fetch)", async () => {
+    const { sendDialog, spy } = makeSend({ getAttached: () => ({ id: "ses_attached", title: "Attached session" }) });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
+    assert.strictEqual(sendDialog.state.open, true);
+    assert.strictEqual(sendDialog.state.phase, "message", "straight into the message phase");
+    assert.strictEqual(sendDialog.state.loading, false, "no loading state");
+    assert.strictEqual(sendDialog.state.picked.id, "ses_attached");
+    assert.strictEqual(sendDialog.state.picked.title, "Attached session");
+    assert.strictEqual(sendDialog.state.attached.id, "ses_attached");
+    assert.deepStrictEqual(sendDialog.state.sessions, [], "no session list");
+    assert.strictEqual(sendDialog.state.selectionText, "");
+    assert.strictEqual(sendDialog.state.flow, "text");
+    assert.deepStrictEqual(spy.copyCalls, [], "no copy on m");
+    assert.deepStrictEqual(spy.notices, [], "no notices on m");
+    assert.deepStrictEqual(spy.calls, [], "no session fetch fired");
+  });
+
+  test("s + attached session opens straight in the message phase (copy + notice kept, no fetch)", async () => {
+    const { sendDialog, spy } = makeSend({ getAttached: () => ({ id: "ses_attached", title: "Attached session" }) });
+    assert.strictEqual(await sendDialog.handleKey("s"), true);
+    assert.strictEqual(sendDialog.state.open, true);
+    assert.strictEqual(sendDialog.state.phase, "message", "straight into the message phase");
+    assert.strictEqual(sendDialog.state.picked.id, "ses_attached");
+    assert.strictEqual(sendDialog.state.flow, "steer");
+    assert.strictEqual(sendDialog.state.selectionText, "selected text");
+    assert.deepStrictEqual(spy.copyCalls, ["selected text"], "selection was copied");
+    assert(spy.notices.includes("Copied 2 lines"), `copy notice: ${spy.notices}`);
+    assert.deepStrictEqual(spy.calls, [], "no session fetch fired");
+  });
+
+  test("m + attached session + type + Enter sends to the attached session", async () => {
+    const { sendDialog, spy } = makeSend({ getAttached: () => ({ id: "ses_attached", title: "Attached session" }) });
+    await sendDialog.handleKey("m");
+    assert.strictEqual(sendDialog.state.phase, "message");
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    assert.strictEqual(sendDialog.state.message, "do it");
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "exactly one prompt was sent");
+    assert.strictEqual(spy.postArgs[0][2], "/api/session/ses_attached/prompt", "the prompt targets the attached session");
+    assert(spy.notices.includes("Sent to Attached session"), `notice: ${spy.notices}`);
+    assert.strictEqual(sendDialog.state.open, false, "dialog closes on success");
   });
 });
 

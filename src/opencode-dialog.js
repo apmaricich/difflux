@@ -1114,6 +1114,15 @@ function freshSendState() {
  * sessions on every open and never reads the commit dialog, staging state,
  * or the attach picker.
  *
+ * Attached-session shortcut: when a session is already attached (the attach
+ * picker set one via "o"), the dialog opens straight in the message phase
+ * with that session pre-picked — no pick phase, no session list, no session
+ * fetch. The "m" branch passes the attached session as `picked`
+ * (flow "text", empty selectionText, no copy, no notice); the "s" branch
+ * still reads, copies and notices the selection first, then passes the
+ * attached session as `picked` (flow "steer", selectionText = the selection).
+ * When nothing is attached the current two-phase behavior is unchanged.
+ *
  * @param {object} options - Factory options.
  * @param {string} options.currentDir - Working directory (client-side filter).
  * @param {() => void} options.render - The caller's full render (frame + overlay).
@@ -1178,8 +1187,29 @@ export function createSendDialog({ currentDir, render, isEnabled, isSteerEnabled
     doRender();
   }
 
-  // Open the dialog: loading state + fetch in-flight. Never throws.
-  function openDialog({ flow, selectionText }) {
+  // Open the dialog. When `picked` is provided (an attached session), the
+  // dialog opens straight in the message phase with that session pre-picked —
+  // no pick phase, no session list, no fetch. Otherwise the dialog opens in
+  // the pick phase with a loading state + fetch in-flight. Never throws.
+  function openDialog({ flow, selectionText, picked }) {
+    if (picked) {
+      state = {
+        open: true,
+        phase: "message",
+        loading: false,
+        sessions: [],
+        sessionIndex: 0,
+        error: null,
+        message: "",
+        sending: false,
+        attached: picked,
+        picked,
+        flow,
+        selectionText,
+      };
+      doRender();
+      return;
+    }
     state = {
       open: true,
       phase: "pick",
@@ -1205,11 +1235,14 @@ export function createSendDialog({ currentDir, render, isEnabled, isSteerEnabled
 
       // Closed: only "m"/"s" opens the dialog — each gated separately.
       // "m" opens directly (no selection, no copy, no notice); "s" reads and
-      // copies the selection first.
+      // copies the selection first. When a session is already attached the
+      // dialog opens straight in the message phase with that session
+      // pre-picked — no pick phase, no session list, no fetch.
       if (!state.open) {
         if (keyStr === "m") {
           if (!doIsEnabled()) return false;
-          openDialog({ flow: "text", selectionText: "" });
+          const attached = getAttachedSnapshot();
+          openDialog({ flow: "text", selectionText: "", picked: attached });
           return true;
         }
         if (keyStr !== "s") return false;
@@ -1242,7 +1275,8 @@ export function createSendDialog({ currentDir, render, isEnabled, isSteerEnabled
 
         const count = Number.isFinite(Number(sel.lineCount)) ? Math.floor(Number(sel.lineCount)) : 0;
         doShowNotice(`Copied ${count} line${count === 1 ? "" : "s"}`);
-        openDialog({ flow: "steer", selectionText: sel.text });
+        const attached = getAttachedSnapshot();
+        openDialog({ flow: "steer", selectionText: sel.text, picked: attached });
         return true;
       }
 

@@ -705,6 +705,14 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     return selection;
   }
 
+  // Return to nav mode: in select/app modes, switch back to nav (which
+  // clears the selection) and render; a no-op in nav mode.
+  function returnToNav() {
+    if (mode === "nav") return;
+    setMode("nav", null);
+    render();
+  }
+
   // Transient bottom-bar notice shown after a staging action (`a` / `A`) or
   // an editor launch failure. Cleared by the timer below; never cleared by
   // content refreshes.
@@ -796,14 +804,16 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       : resolveDiffViewFilePath(lines, scrollState.cursor);
     if (!resolved) {
       showNotice("No file under cursor");
-      return;
+      return false;
     }
     try {
       await stagePath(currentDir, resolved);
       showNotice(`Staged ./${resolved}`);
       scheduleRefresh();
+      return true;
     } catch (err) {
       showNotice(`Failed: ${err.message}`);
+      return false;
     }
   }
 
@@ -814,8 +824,10 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       await stageAll(currentDir);
       showNotice("Staged all changes");
       scheduleRefresh();
+      return true;
     } catch (err) {
       showNotice(`Failed: ${err.message}`);
+      return false;
     }
   }
 
@@ -844,6 +856,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       if (result && result.ok === true) {
         const count = range.end - range.start + 1;
         showNotice(`Copied ${count} line${count === 1 ? "" : "s"}`);
+        returnToNav();
       } else {
         const message = (result && typeof result.error === "string" && result.error) || "unknown error";
         showNotice(`Copy failed: ${message}`);
@@ -928,11 +941,13 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   // handled outside this handler.
   async function handleAppModeKey(key) {
     if (key === "a") {
-      await pickAndStageFile();
+      const staged = await pickAndStageFile();
+      if (staged) returnToNav();
       return;
     }
     if (key === "A") {
-      await stageAllTrackedChanges();
+      const staged = await stageAllTrackedChanges();
+      if (staged) returnToNav();
       return;
     }
   }
@@ -1050,6 +1065,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     currentDir,
     render: () => render(),
     scheduleRefresh: () => scheduleRefresh(),
+    onSuccess: () => returnToNav(),
   });
 
   // The opencode session picker owns the "o" key in app mode and re-fetches
@@ -1062,6 +1078,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     getAttached: () => attachedSession,
     setAttached: (session) => { attachedSession = session; },
     showNotice,
+    onSuccess: () => returnToNav(),
   });
 
   // The send dialog owns the "m" key (text flow in nav mode — opens without
@@ -1084,6 +1101,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     getAttached: () => attachedSession,
     getSelectionText: () => selectionTextForSend(),
     showNotice,
+    onSuccess: () => returnToNav(),
   });
 
   watcher.on("change", scheduleRefresh);

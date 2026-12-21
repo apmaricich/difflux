@@ -254,7 +254,7 @@ describe("createOpencodePicker", () => {
     }
   };
 
-  function makePicker({ execImpl, isEnabled = () => true, getAttached = () => null }) {
+  function makePicker({ execImpl, isEnabled = () => true, getAttached = () => null, onSuccess = null }) {
     const spy = { calls: [], renderCount: 0, attachCalls: [], notices: [] };
     const picker = createOpencodePicker({
       currentDir: DIR,
@@ -267,6 +267,7 @@ describe("createOpencodePicker", () => {
         spy.calls.push(args[2]);
         return execImpl(args);
       },
+      ...(onSuccess ? { onSuccess } : {}),
     });
     return { picker, spy };
   }
@@ -333,6 +334,57 @@ describe("createOpencodePicker", () => {
     assert.strictEqual(spy.notices.length, 0, "no attach notice");
   });
 
+  test("onSuccess fires once on a successful attach", async () => {
+    let successCount = 0;
+    const { picker, spy } = makePicker({ execImpl: okExec, onSuccess: () => { successCount++; } });
+    await picker.handleKey("o");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("\r"), true);
+    assert.strictEqual(spy.attachCalls.length, 1, "attached once");
+    assert.strictEqual(successCount, 1, "onSuccess fired once");
+    assert(spy.notices.includes("Attached to Running session"), `notice: ${spy.notices}`);
+  });
+
+  test("onSuccess does not fire on Esc cancel", async () => {
+    let successCount = 0;
+    const { picker } = makePicker({ execImpl: okExec, onSuccess: () => { successCount++; } });
+    await picker.handleKey("o");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("\x1b"), true);
+    assert.strictEqual(picker.state.open, false);
+    assert.strictEqual(successCount, 0, "onSuccess must not fire");
+  });
+
+  test("onSuccess does not fire on move", async () => {
+    let successCount = 0;
+    const { picker } = makePicker({ execImpl: okExec, onSuccess: () => { successCount++; } });
+    await picker.handleKey("o");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("j"), true);
+    assert.strictEqual(picker.state.sessionIndex, 1, "the move was applied");
+    assert.strictEqual(successCount, 0, "onSuccess must not fire");
+  });
+
+  test("onSuccess does not fire on retry after a fetch failure", async () => {
+    let successCount = 0;
+    let listCalls = 0;
+    const exec = async (args) => {
+      if (args[2] === "/api/session/active") return ACTIVE_PAYLOAD;
+      listCalls++;
+      if (listCalls === 1) throw new Error("opencode CLI exploded");
+      return LIST_PAYLOAD;
+    };
+    const { picker } = makePicker({ execImpl: exec, onSuccess: () => { successCount++; } });
+    await picker.handleKey("o");
+    await settle(() => !picker.state.loading && !!picker.state.error);
+    assert.strictEqual(listCalls, 1, "first fetch failed");
+    assert.strictEqual(await picker.handleKey("\r"), true);
+    assert.strictEqual(picker.state.loading, true, "retry flips to loading");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(picker.state.sessions.length, 2, "the second fetch happened");
+    assert.strictEqual(successCount, 0, "onSuccess must not fire");
+  });
+
   test("a failing CLI sets a clean error state; overlayRender never throws", async () => {
     const failingExec = async () => { throw new Error("opencode CLI exploded"); };
     const { picker, spy } = makePicker({ execImpl: failingExec });
@@ -351,7 +403,6 @@ describe("createOpencodePicker", () => {
     }
     assert.strictEqual(spy.attachCalls.length, 0, "no attach on failure");
   });
-
 });
 
 describe("hide/show cursor (overlayRender)", () => {
@@ -726,7 +777,7 @@ describe("createSendDialog", () => {
     }
   };
 
-  function makeSend({ isEnabled = () => true, isSelectMode = false, getAttached = () => null, getSelectionText = () => ({ text: "selected text", lineCount: 2 }), copyImpl = null, sendError = null, listError = null, failListUntil = 0 }) {
+  function makeSend({ isEnabled = () => true, isSelectMode = false, getAttached = () => null, getSelectionText = () => ({ text: "selected text", lineCount: 2 }), copyImpl = null, sendError = null, listError = null, failListUntil = 0, onSuccess = null }) {
     const spy = { calls: [], postArgs: [], copyCalls: [], renderCount: 0, notices: [] };
     let listCalls = 0;
     const execImpl = async (args) => {
@@ -754,6 +805,7 @@ describe("createSendDialog", () => {
       showNotice: (m) => { spy.notices.push(m); },
       execImpl,
       copyImpl: copyImpl ?? (async (text) => { spy.copyCalls.push(text); return { ok: true }; }),
+      ...(onSuccess ? { onSuccess } : {}),
     });
     return { sendDialog, spy, execImpl };
   }
@@ -980,6 +1032,76 @@ describe("createSendDialog", () => {
     assert.deepStrictEqual(spy.copyCalls, ["selected text"], "selection was copied");
     assert(spy.notices.includes("Copied 2 lines"), `copy notice: ${spy.notices}`);
     assert.deepStrictEqual(spy.calls, [], "no session fetch fired");
+  });
+
+  test("onSuccess fires once on a successful send", async () => {
+    let successCount = 0;
+    const { sendDialog, spy } = makeSend({ onSuccess: () => { successCount++; } });
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "exactly one prompt was sent");
+    assert(spy.notices.includes("Sent to Running session"), `notice: ${spy.notices}`);
+    assert.strictEqual(successCount, 1, "onSuccess fired once");
+  });
+
+  test("onSuccess does not fire on send failure", async () => {
+    let successCount = 0;
+    const { sendDialog, spy } = makeSend({ sendError: new Error("connection refused"), onSuccess: () => { successCount++; } });
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending);
+    assert.strictEqual(sendDialog.state.open, true, "dialog stays open on failure");
+    assert.strictEqual(sendDialog.state.phase, "message");
+    assert(spy.notices.every((n) => !n.startsWith("Sent to")), "no success notice on failure");
+    assert.strictEqual(successCount, 0, "onSuccess must not fire");
+  });
+
+  test("onSuccess does not fire on empty-message validation failure", async () => {
+    let successCount = 0;
+    const { sendDialog, spy } = makeSend({ onSuccess: () => { successCount++; } });
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    assert.strictEqual(await sendDialog.handleKey("\r"), true);
+    assert.strictEqual(sendDialog.state.error, "Message cannot be empty");
+    assert.strictEqual(spy.postArgs.length, 0, "no prompt was sent");
+    assert.strictEqual(successCount, 0, "onSuccess must not fire");
+  });
+
+  test("onSuccess does not fire on Esc cancel", async () => {
+    let successCount = 0;
+    const { sendDialog } = makeSend({ onSuccess: () => { successCount++; } });
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    assert.strictEqual(await sendDialog.handleKey("\x1b"), true);
+    assert.strictEqual(sendDialog.state.open, false);
+    assert.strictEqual(successCount, 0, "onSuccess must not fire");
+  });
+
+  test("a throwing onSuccess hook never breaks the dialog", async () => {
+    const { sendDialog, spy } = makeSend({ onSuccess: () => { throw new Error("hook blew up"); } });
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    assert.strictEqual(await sendDialog.handleKey("\r"), true);
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "the prompt still went out");
+    assert.strictEqual(sendDialog.state.open, false, "dialog still closed");
   });
 
   test("m + attached session + type + Enter sends to the attached session", async () => {

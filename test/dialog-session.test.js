@@ -4,7 +4,7 @@ import { createCommitDialog } from "../src/dialog.js";
 
 const CURRENT_DIR = "/tmp/difflux-session-test";
 
-function setup({ staged = true, commitError = null } = {}) {
+function setup({ staged = true, commitError = null, onSuccess = null } = {}) {
   const calls = { hasStagedChanges: 0, commitChanges: [] };
   const renders = [];
   let refreshCount = 0;
@@ -23,6 +23,7 @@ function setup({ staged = true, commitError = null } = {}) {
     render: () => renders.push(1),
     scheduleRefresh: () => { refreshCount += 1; },
     git,
+    ...(onSuccess ? { onSuccess } : {}),
   });
   return {
     dialog,
@@ -129,5 +130,64 @@ describe("createCommitDialog", () => {
     assert.strictEqual(handled, false);
     assert.strictEqual(dialog.state.open, false);
     assert.strictEqual(renders.length, 0);
+  });
+
+  describe("onSuccess hook", () => {
+    test("fires once on a successful commit, after the dialog closes and scheduleRefresh runs", async () => {
+      let successCount = 0;
+      const { dialog, getRefreshCount } = setup({ onSuccess: () => { successCount++; } });
+      await dialog.handleKey("c");
+      await dialog.handleKey("h");
+      await dialog.handleKey("i");
+      const handled = await dialog.handleKey("\r");
+      assert.strictEqual(handled, true);
+      assert.strictEqual(successCount, 1, "onSuccess fired once");
+      assert.strictEqual(dialog.state.open, false, "dialog closed");
+      assert.strictEqual(getRefreshCount(), 1, "scheduleRefresh ran");
+    });
+
+    test("does not fire on empty-message validation failure", async () => {
+      let successCount = 0;
+      const { dialog } = setup({ onSuccess: () => { successCount++; } });
+      await dialog.handleKey("c");
+      const handled = await dialog.handleKey("\r");
+      assert.strictEqual(handled, true);
+      assert.strictEqual(dialog.state.open, true);
+      assert.strictEqual(dialog.state.error, "Commit message cannot be empty");
+      assert.strictEqual(successCount, 0, "onSuccess must not fire");
+    });
+
+    test("does not fire on a commit error", async () => {
+      let successCount = 0;
+      const { dialog } = setup({ commitError: new Error("commit failed"), onSuccess: () => { successCount++; } });
+      await dialog.handleKey("c");
+      await dialog.handleKey("h");
+      const handled = await dialog.handleKey("\r");
+      assert.strictEqual(handled, true);
+      assert.strictEqual(dialog.state.open, true, "dialog stays open on error");
+      assert.strictEqual(dialog.state.error, "commit failed");
+      assert.strictEqual(successCount, 0, "onSuccess must not fire");
+    });
+
+    test("does not fire on Esc cancel", async () => {
+      let successCount = 0;
+      const { dialog } = setup({ onSuccess: () => { successCount++; } });
+      await dialog.handleKey("c");
+      await dialog.handleKey("a");
+      const handled = await dialog.handleKey("\x1b");
+      assert.strictEqual(handled, true);
+      assert.strictEqual(dialog.state.open, false);
+      assert.strictEqual(successCount, 0, "onSuccess must not fire");
+    });
+
+    test("a throwing hook never breaks the dialog", async () => {
+      const { dialog, calls } = setup({ onSuccess: () => { throw new Error("hook blew up"); } });
+      await dialog.handleKey("c");
+      await dialog.handleKey("h");
+      const handled = await dialog.handleKey("\r");
+      assert.strictEqual(handled, true);
+      assert.strictEqual(calls.commitChanges.length, 1, "commit still ran");
+      assert.strictEqual(dialog.state.open, false, "dialog still closed");
+    });
   });
 });

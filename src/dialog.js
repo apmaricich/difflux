@@ -261,12 +261,14 @@ export function renderCommitDialog({ message = "", error = null, committing = fa
  * @param {string} options.currentDir - Working directory the commit runs in.
  * @param {() => void} options.render - The caller's full render (frame + overlay).
  * @param {() => void} options.scheduleRefresh - The caller's refresh scheduler (fire-and-forget).
+ * @param {() => void} [options.onSuccess] - Optional hook fired once the commit succeeds (after the dialog closes and `scheduleRefresh` runs). May be omitted.
  * @param {object} [options.git] - Git operations to use; defaults to the
  *   ./git.js `hasStagedChanges` / `commitChanges` implementations.
  * @returns {{handleKey: (key: string) => Promise<boolean>, refreshStagedHint: () => Promise<void>, overlayRender: () => void, state: {open: boolean, message: string, error: string|null, committing: boolean, staged: boolean|null}}}
  */
-export function createCommitDialog({ currentDir, render, scheduleRefresh, git } = {}) {
+export function createCommitDialog({ currentDir, render, scheduleRefresh, git, onSuccess } = {}) {
   const gitImpl = git ?? { hasStagedChanges, commitChanges };
+  const doOnSuccess = typeof onSuccess === "function" ? onSuccess : () => {};
 
   let state = { open: false, message: "", error: null, committing: false, staged: null };
 
@@ -285,6 +287,11 @@ export function createCommitDialog({ currentDir, render, scheduleRefresh, git } 
       await gitImpl.commitChanges(currentDir, state.message);
       state = { open: false, message: "", error: null, committing: false, staged: null };
       scheduleRefresh();
+      try {
+        doOnSuccess();
+      } catch {
+        // A throwing hook never breaks the dialog.
+      }
     } catch (err) {
       state = { ...state, error: err.message, committing: false };
       render();

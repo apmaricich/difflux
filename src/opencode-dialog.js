@@ -389,12 +389,14 @@ export function renderOpencodeDialog(opts = {}) {
  * @param {(session: {id: string, title: string}|null) => void} options.setAttached - Attach hook called on Enter.
  * @param {(text: string) => void} options.showNotice - Bottom-bar notice hook.
  * @param {(args: string[]) => Promise<string>} [options.execImpl] - Injectable exec for tests.
+ * @param {() => void} [options.onSuccess] - Optional hook fired once an attach succeeds (after the attached session is set and the notice is shown). May be omitted.
  * @returns {{handleKey: (key: string) => Promise<boolean>, overlayRender: () => void, state: {open: boolean, loading: boolean, sessions: Array, sessionIndex: number, error: string|null, attached: {id: string, title: string}|null}}}
  */
-export function createOpencodePicker({ currentDir, render, isEnabled, getAttached, setAttached, showNotice, execImpl } = {}) {
+export function createOpencodePicker({ currentDir, render, isEnabled, getAttached, setAttached, showNotice, execImpl, onSuccess } = {}) {
   const doRender = typeof render === "function" ? render : () => {};
   const doShowNotice = typeof showNotice === "function" ? showNotice : () => {};
   const doSetAttached = typeof setAttached === "function" ? setAttached : () => {};
+  const doOnSuccess = typeof onSuccess === "function" ? onSuccess : () => {};
   const getAttachedSnapshot = () => {
     try {
       if (typeof getAttached !== "function") return null;
@@ -483,6 +485,11 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
         if (session) {
           doSetAttached({ id: session.id, title: typeof session.title === "string" && session.title.trim() ? session.title : "(untitled)" });
           doShowNotice(`Attached to ${typeof session.title === "string" && session.title.trim() ? session.title : "(untitled)"}`);
+          try {
+            doOnSuccess();
+          } catch {
+            // A throwing hook never breaks the dialog.
+          }
         }
         doRender();
         return true;
@@ -1139,9 +1146,10 @@ function freshSendState() {
  * @param {(text: string) => void} options.showNotice - Bottom-bar notice hook.
  * @param {(args: string[]) => Promise<string>} [options.execImpl] - Injectable exec for tests.
  * @param {(text: string) => Promise<{ok: boolean, error?: string}>} [options.copyImpl] - Injectable clipboard hook (defaults to the real copyText; used by the select-mode "m" flow only).
+ * @param {() => void} [options.onSuccess] - Optional hook fired once the prompt is sent (after the "Sent to <title>" notice is shown). May be omitted.
  * @returns {{handleKey: (key: string) => Promise<boolean>, overlayRender: () => void, state: object}}
  */
-export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, getAttached, getSelectionText, showNotice, execImpl, copyImpl } = {}) {
+export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, getAttached, getSelectionText, showNotice, execImpl, copyImpl, onSuccess } = {}) {
   const doRender = typeof render === "function" ? render : () => {};
   const doShowNotice = typeof showNotice === "function" ? showNotice : () => {};
   const doIsEnabled = typeof isEnabled === "function" ? isEnabled : () => true;
@@ -1149,6 +1157,7 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
   const doGetSelection = typeof getSelectionText === "function" ? getSelectionText : () => null;
   const doGetAttached = typeof getAttached === "function" ? getAttached : () => null;
   const doCopy = typeof copyImpl === "function" ? copyImpl : copyText;
+  const doOnSuccess = typeof onSuccess === "function" ? onSuccess : () => {};
 
   let state = freshSendState();
 
@@ -1356,6 +1365,11 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
 
         state = freshSendState();
         doShowNotice(`Sent to ${pickedTitle}`);
+        try {
+          doOnSuccess();
+        } catch {
+          // A throwing hook never breaks the dialog.
+        }
         doRender();
         return true;
       }

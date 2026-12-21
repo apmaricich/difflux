@@ -13,7 +13,7 @@ import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrac
 import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 import { formatDiffBody, formatDiffSummary } from "./format.js";
 import { createCommitDialog } from "./dialog.js";
-import { createOpencodePicker } from "./opencode-dialog.js";
+import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
 import { renderUiFrame, getTerminalDimensions, effectiveSidebarWidth, setupRawInput, lineVisibleWidth } from "./terminal.js";
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
@@ -177,6 +177,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
     if (prevContent === null) {
       dialog.overlayRender();
       picker.overlayRender();
+      sendDialog.overlayRender();
       return;
     }
     normalizeScroll(prevContent);
@@ -196,6 +197,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
     );
     dialog.overlayRender();
     picker.overlayRender();
+    sendDialog.overlayRender();
   }
 
   // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
@@ -487,6 +489,26 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
     showNotice,
   });
 
+  // The send dialog owns the "m"/"s" keys in select mode (task #184). It
+  // copies the selection first (same as the "y" flow), then opens the
+  // two-phase send dialog. Disabled outside select mode, where m/s are inert.
+  function selectionTextForSend() {
+    const range = selectionRange(selection);
+    if (!range || range.end < range.start) return null;
+    const lines = prevContent ? prevContent.split("\n") : [];
+    const text = selectionText(lines, range);
+    if (!text || text.trim() === "") return null;
+    return { text, lineCount: range.end - range.start + 1 };
+  }
+  const sendDialog = createSendDialog({
+    currentDir,
+    render: () => render(),
+    isEnabled: () => mode === "select",
+    getAttached: () => attachedSession,
+    getSelectionText: () => selectionTextForSend(),
+    showNotice,
+  });
+
   watcher.on("change", scheduleRefresh);
   watcher.on("add", scheduleRefresh);
   watcher.on("unlink", scheduleRefresh);
@@ -528,6 +550,11 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
     // Opencode session picker owns all keys while it is open — route before
     // the search/quit/mode-switch/per-mode routing so no key is swallowed.
     if (await picker.handleKey(key)) return;
+
+    // Send dialog owns all keys while it is open (select mode, "m"/"s") —
+    // route after the picker (they are mutually exclusive) and before the
+    // search/quit/mode-switch/per-mode routing.
+    if (await sendDialog.handleKey(key)) return;
 
     // Search (closed): "/" opens the prompt (inert in app mode) and Escape
     // variants clear the search (and render so the highlight drops

@@ -242,3 +242,39 @@ export async function listSessions({ directory, limit = DEFAULT_LIMIT, execImpl 
     throw new Error(`Failed to list opencode sessions: ${detail}`, { cause: err });
   }
 }
+
+/**
+ * Send a prompt to a session via the opencode CLI.
+ *
+ * POSTs `/api/session/<sessionId>/prompt` with a JSON body `{ "text": <text> }`
+ * (the CLI takes the body via `--data`, so the JSON rides as a single argv
+ * element). Never throws for the CLI itself: a CLI failure rejects with a
+ * clean Error carrying the stderr detail. Missing/empty sessionId or blank
+ * text rejects with a clean Error without shelling out.
+ *
+ * @param {string} sessionId - Session id to send to.
+ * @param {string} text - Single-line prompt text (already sanitized by the caller).
+ * @param {{execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
+ * @returns {Promise<void>} Resolves on success; rejects with a clean Error otherwise.
+ */
+export async function sendPrompt(sessionId, text, { execImpl } = {}) {
+  const id = typeof sessionId === "string" ? sessionId.trim() : "";
+  if (!id) {
+    throw new Error("Cannot send prompt: session id is required");
+  }
+  const trimmed = typeof text === "string" ? text.trim() : "";
+  if (!trimmed) {
+    throw new Error("Cannot send prompt: text is required");
+  }
+  const exec = typeof execImpl === "function" ? execImpl : defaultExec;
+  const args = [
+    "api", "post", `/api/session/${id}/prompt`,
+    "--data", JSON.stringify({ text }),
+  ];
+  try {
+    await exec(args);
+  } catch (err) {
+    const detail = err && typeof err.message === "string" && err.message ? err.message : "unknown error";
+    throw new Error(`Failed to send prompt: ${detail}`, { cause: err });
+  }
+}

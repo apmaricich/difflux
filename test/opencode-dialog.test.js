@@ -413,3 +413,598 @@ describe("hide/show cursor (overlayRender)", () => {
     }
   });
 });
+
+/* ----------------------------- send dialog ----------------------------- */
+
+import { applySendKey, buildSendText, formatSendDialog, createSendDialog } from "../src/opencode-dialog.js";
+
+describe("buildSendText", () => {
+  test("text flow: instruction verbatim (single line)", () => {
+    assert.strictEqual(buildSendText("text", "do the thing", "ignored"), "do the thing");
+    assert.strictEqual(buildSendText("text", "a single line", "multi\nline"), "a single line");
+  });
+
+  test("steer flow: instruction + fenced code block with the selection", () => {
+    const text = buildSendText("steer", "do the thing", "sel line 1\nsel line 2");
+    assert.strictEqual(text, "do the thing\n\n```\nsel line 1\nsel line 2\n```");
+  });
+
+  test("steer flow with empty selection produces the fenced block with empty text", () => {
+    assert.strictEqual(buildSendText("steer", "do the thing", ""), "do the thing\n\n```\n\n```");
+  });
+
+  test("non-string input degrades gracefully", () => {
+    assert.strictEqual(buildSendText("text", null, undefined), "");
+    assert.strictEqual(buildSendText("steer", undefined, "sel"), "\n\n```\nsel\n```");
+    assert.strictEqual(buildSendText(undefined, "x", "sel"), "x", "unknown flow falls back to text");
+  });
+});
+
+describe("applySendKey", () => {
+  const pickReady = () => ({ open: true, phase: "pick", loading: false, sessions: makeSessions(), sessionIndex: 0, error: null, message: "", sending: false, attached: null, picked: null, flow: "text", selectionText: "sel" });
+
+  test("closed: returns none (factory opens on m/s)", () => {
+    assert.deepStrictEqual(applySendKey({ open: false, phase: "pick", loading: false, sessions: [], sessionIndex: 0, error: null, message: "", sending: false, attached: null, picked: null, flow: "text", selectionText: "" }, "m"), { open: false, action: "none" });
+    assert.deepStrictEqual(applySendKey(null, "m"), { open: false, action: "none" });
+  });
+
+  test("pick loading: only Esc cancels", () => {
+    const loading = { ...pickReady(), loading: true, sessions: [] };
+    assert.strictEqual(applySendKey(loading, "\x1b").action, "cancel");
+    assert.strictEqual(applySendKey(loading, "j").action, "none");
+    assert.strictEqual(applySendKey(loading, "\r").action, "none");
+    assert.strictEqual(applySendKey(loading, "s").action, "none");
+  });
+
+  test("pick ready: j/k move and clamp; arrows move", () => {
+    const down = applySendKey(pickReady(), "j");
+    assert.strictEqual(down.action, "move");
+    assert.strictEqual(down.sessionIndex, 1);
+    const downAtEnd = applySendKey({ ...pickReady(), sessionIndex: 2 }, "j");
+    assert.strictEqual(downAtEnd.sessionIndex, 2, "j clamps at the last session");
+    const upAtStart = applySendKey(pickReady(), "k");
+    assert.strictEqual(upAtStart.sessionIndex, 0, "k clamps at the first session");
+    assert.strictEqual(applySendKey({ ...pickReady(), sessionIndex: 0 }, "\x1b[B").sessionIndex, 1);
+    assert.strictEqual(applySendKey({ ...pickReady(), sessionIndex: 1 }, "\x1b[A").sessionIndex, 0);
+  });
+
+  test("pick ready: Enter yields confirm-pick; Esc cancels", () => {
+    assert.strictEqual(applySendKey(pickReady(), "\r").action, "confirm-pick");
+    assert.strictEqual(applySendKey(pickReady(), "\n").action, "confirm-pick");
+    const esc = applySendKey(pickReady(), "\x1b");
+    assert.strictEqual(esc.action, "cancel");
+    assert.strictEqual(esc.open, false);
+    assert.deepStrictEqual(esc.sessions, []);
+    assert.strictEqual(esc.attached, null);
+  });
+
+  test("pick ready: Enter with no sessions is inert", () => {
+    const empty = { ...pickReady(), sessions: [] };
+    assert.strictEqual(applySendKey(empty, "\r").action, "none");
+  });
+
+  test("pick error: Esc cancels, Enter retries, others ignored", () => {
+    const err = { ...pickReady(), sessions: [], error: "boom" };
+    assert.strictEqual(applySendKey(err, "\x1b").action, "cancel");
+    assert.strictEqual(applySendKey(err, "\r").action, "retry-fetch");
+    assert.strictEqual(applySendKey(err, "j").action, "none");
+    assert.strictEqual(applySendKey(err, "x").action, "none");
+  });
+
+  test("message phase: typing appends and clears error; backspace deletes; non-printable ignored", () => {
+    const base = { ...pickReady(), phase: "message", message: "hello", error: "stale" };
+    const typed = applySendKey(base, "w");
+    assert.strictEqual(typed.message, "hellow");
+    assert.strictEqual(typed.error, null, "typing clears the error");
+    assert.strictEqual(typed.action, "none");
+    const back = applySendKey({ ...base, error: null, message: "hello" }, "\x7f");
+    assert.strictEqual(back.message, "hell");
+    const escSeq = applySendKey(base, "\x1b[A");
+    assert.strictEqual(escSeq.message, "hello", "escape sequences are ignored");
+    const ctrl = applySendKey(base, "\x1b"); // Esc cancels, not ignored
+    assert.strictEqual(ctrl.action, "cancel");
+  });
+
+  test("message phase: Enter yields submit; Esc cancels; sending ignores everything", () => {
+    const base = { ...pickReady(), phase: "message", message: "m", error: null };
+    assert.strictEqual(applySendKey(base, "\r").action, "submit");
+    assert.strictEqual(applySendKey(base, "\n").action, "submit");
+    const esc = applySendKey(base, "\x1b");
+    assert.strictEqual(esc.action, "cancel");
+    const sending = { ...base, sending: true };
+    assert.strictEqual(applySendKey(sending, "\r").action, "none");
+    assert.strictEqual(applySendKey(sending, "\x1b").action, "none");
+    assert.strictEqual(applySendKey(sending, "j").action, "none");
+  });
+});
+
+describe("formatSendDialog — pick phase", () => {
+  const attach = { id: "ses_attached", title: "Attached session" };
+
+  test("session rows render with ▶ running and ● attached; both -> ▶", () => {
+    const sessions = [
+      { id: "ses_running", title: "Running session", updated: 3000, running: true },
+      { id: "ses_attached", title: "Attached session", updated: 2000, running: false },
+      { id: "ses_both", title: "Both", updated: 1500, running: true },
+      { id: "ses_plain", title: "Plain", updated: 1000, running: false },
+    ];
+    const dialog = formatSendDialog({ phase: "pick", sessions, sessionIndex: 0, attached: attach, cols: 80, rows: 24 });
+    const rows = dialog.rawLines.slice(2, 2 + 4);
+    assert.ok(VISIBLE(rows[0]).includes("▶ Running session"), `running row: ${VISIBLE(rows[0])}`);
+    assert.ok(VISIBLE(rows[1]).includes("● Attached session"), `attached row: ${VISIBLE(rows[1])}`);
+    assert.ok(VISIBLE(rows[2]).includes("▶ Both"), `running+attached shows ▶ (running wins): ${VISIBLE(rows[2])}`);
+    assert(!VISIBLE(rows[3]).includes("▶") && !VISIBLE(rows[3]).includes("●"), `plain row has no marker: ${VISIBLE(rows[3])}`);
+  });
+
+  test("the selected row renders in reverse video starting at the title, borders un-reversed", () => {
+    const dialog = formatSendDialog({ phase: "pick", sessions: makeSessions(), sessionIndex: 1, attached: attach, cols: 80, rows: 24 });
+    const cursorRow = dialog.rawLines.find((line) => line.includes("\x1b[7m"));
+    assert(cursorRow, "a reversed row is present (the selected session)");
+    assert.ok(VISIBLE(cursorRow).includes("Attached session"), `reversed row is the selected session: ${VISIBLE(cursorRow)}`);
+    const firstReverse = cursorRow.indexOf("\x1b[7m");
+    const leftBorderIdx = cursorRow.indexOf("│");
+    assert(leftBorderIdx !== -1 && firstReverse > leftBorderIdx, "the left border glyph is not reversed");
+    const markerIdx = cursorRow.indexOf("●");
+    assert(markerIdx !== -1 && firstReverse > markerIdx, "the marker prefix stays un-reversed");
+    const titleIdx = cursorRow.indexOf("Attached session");
+    const rightBorderIdx = cursorRow.lastIndexOf("│");
+    const closeIdx = cursorRow.lastIndexOf("\x1b[0m", rightBorderIdx);
+    assert(titleIdx > firstReverse && closeIdx > titleIdx, "the title sits inside the reversed span");
+    const spanVisible = cursorRow.slice(firstReverse + "\x1b[7m".length, closeIdx).replace(/\x1b\[[0-9;]*m/g, "");
+    assert(spanVisible.startsWith("Attached session"), "the reversed span starts at the title");
+    assert(!spanVisible.includes("│"), "no border glyph is inside the reversed span");
+    assert.strictEqual(dialog.cursorRowIndex, 0, "pick phase hides the real cursor");
+    assert.strictEqual(dialog.cursorCol, 0, "pick phase hides the real cursor");
+    const otherRows = dialog.rawLines.filter((line) => line !== cursorRow);
+    for (const line of otherRows) {
+      assert(!line.includes("\x1b[7m"), "non-selected rows are not reversed");
+    }
+  });
+
+  test("centering and width: the box stays on screen for an 80x24 terminal", () => {
+    const dialog = formatSendDialog({ phase: "pick", sessions: makeSessions(), sessionIndex: 1, cols: 80, rows: 24 });
+    const width = Math.min(64, Math.max(24, 80 - 4));
+    assert.strictEqual(dialog.width, width);
+    assert.strictEqual(dialog.left, Math.floor((80 - width) / 2));
+    assert.strictEqual(dialog.height, dialog.lines, "lines == height");
+    for (const line of dialog.rawLines) {
+      assert(VISIBLE(line).length <= dialog.width, `line width ${VISIBLE(line).length} exceeds box width ${dialog.width}`);
+    }
+  });
+
+  test("loading renders a dim loading row and never throws", () => {
+    const dialog = formatSendDialog({ phase: "pick", sessions: [], loading: true, sessionIndex: 0, cols: 80, rows: 24 });
+    const row = dialog.rawLines[2];
+    assert(VISIBLE(row).includes("Loading sessions…"), `loading row: ${VISIBLE(row)}`);
+    assert(row.includes("\x1b[2m"), "loading row is dim");
+  });
+
+  test("empty renders a dim empty row", () => {
+    const dialog = formatSendDialog({ phase: "pick", sessions: [], sessionIndex: 0, cols: 80, rows: 24 });
+    const row = dialog.rawLines[2];
+    assert(VISIBLE(row).includes("No sessions found"), `empty row: ${VISIBLE(row)}`);
+    assert(row.includes("\x1b[2m"), "empty row is dim");
+  });
+
+  test("error renders a red error row and the retry hint", () => {
+    const dialog = formatSendDialog({ phase: "pick", sessions: [], sessionIndex: 0, error: "boom", cols: 80, rows: 24 });
+    const errorRow = dialog.rawLines[2];
+    assert(VISIBLE(errorRow).includes("Error: boom"), `error row: ${VISIBLE(errorRow)}`);
+    assert(errorRow.includes("\x1b[31m"), "error row is red");
+    const hintRow = dialog.rawLines[dialog.rawLines.length - 2];
+    assert(VISIBLE(hintRow).includes("Enter to retry"), `retry hint: ${VISIBLE(hintRow)}`);
+    assert(VISIBLE(hintRow).includes("Esc to cancel"), `cancel hint: ${VISIBLE(hintRow)}`);
+  });
+
+  test("title is 'Opencode Sessions' and the ready hint is j/k select · Enter to continue · Esc to cancel", () => {
+    const dialog = formatSendDialog({ phase: "pick", sessions: makeSessions(), sessionIndex: 0, cols: 80, rows: 24 });
+    assert(VISIBLE(dialog.rawLines[1]).includes("Opencode Sessions"), `title row: ${VISIBLE(dialog.rawLines[1])}`);
+    const hintRow = dialog.rawLines[dialog.rawLines.length - 2];
+    assert(VISIBLE(hintRow).includes("j/k select"), `ready hint: ${VISIBLE(hintRow)}`);
+    assert(VISIBLE(hintRow).includes("Enter to continue"), `ready hint: ${VISIBLE(hintRow)}`);
+    assert(VISIBLE(hintRow).includes("Esc to cancel"), `ready hint: ${VISIBLE(hintRow)}`);
+  });
+
+  test("never throws on missing or weird options", () => {
+    const a = formatSendDialog({});
+    assert(a.rawLines.length >= 4, "borders + title + status row + hint render");
+    const b = formatSendDialog(null);
+    assert(Array.isArray(b.rawLines), "null opts do not throw");
+    const c = formatSendDialog({ phase: "pick", sessions: "not an array", sessionIndex: "x" });
+    assert(c.rawLines.length >= 4, "weird input does not throw");
+  });
+});
+
+describe("formatSendDialog — message phase", () => {
+  const picked = { id: "ses_x", title: "Idle session" };
+
+  test("box geometry: never exceeds the terminal", () => {
+    for (const [cols, rows] of [[80, 24], [30, 10], [24, 8]]) {
+      const dialog = formatSendDialog({ phase: "message", picked, message: "hi", cols, rows });
+      for (const line of dialog.rawLines) {
+        assert(VISIBLE(line).length <= dialog.width, `line width ${VISIBLE(line).length} exceeds box width ${dialog.width}`);
+      }
+      assert.ok(dialog.left + dialog.width <= cols, "box stays on screen horizontally");
+      assert.ok(dialog.top + dialog.height <= rows, "box stays on screen vertically");
+    }
+  });
+
+  test("title is bold-centered 'Send to <title>', truncated with ellipsis", () => {
+    const long = formatSendDialog({ phase: "message", picked: { id: "x", title: "a".repeat(120) }, message: "hi", cols: 80, rows: 24 });
+    const titleRow = long.rawLines[1];
+    assert(VISIBLE(titleRow).includes("Send to "), `title has the prefix: ${VISIBLE(titleRow)}`);
+    assert(VISIBLE(titleRow).includes("…"), "long title truncates with ellipsis");
+    assert(VISIBLE(titleRow).length <= long.width, "title fits the box");
+    const short = formatSendDialog({ phase: "message", picked, message: "hi", cols: 80, rows: 24 });
+    assert(VISIBLE(short.rawLines[1]).includes("Send to Idle session"), `short title: ${VISIBLE(short.rawLines[1])}`);
+    assert(short.rawLines[1].includes("\x1b[1m"), "title is bold");
+  });
+
+  test("input row shows the typed message and the cursor lands at the end of it", () => {
+    const dialog = formatSendDialog({ phase: "message", picked, message: "review this change", cols: 80, rows: 24 });
+    const inputRow = dialog.rawLines[2];
+    assert(VISIBLE(inputRow).includes("Message: review this change"), `input row: ${VISIBLE(inputRow)}`);
+    assert(dialog.cursorRowIndex === 2, "cursor rides the input row");
+    // cursorCol = left + 3 + visible width of the rendered input content (label + message),
+    // absolute 1-indexed — mirrors the commit dialog's cursorCol logic.
+    const content = "Message: review this change";
+    const expected = dialog.left + 3 + content.length;
+    assert(dialog.cursorCol === expected, `cursor col ${dialog.cursorCol} == left+3+content width ${expected}`);
+    assert(dialog.cursorCol > dialog.left, "cursor is on the box, right of the border");
+  });
+
+  test("blank message renders a blank input row and the cursor at the label end", () => {
+    const dialog = formatSendDialog({ phase: "message", picked, message: "", cols: 80, rows: 24 });
+    const inputRow = dialog.rawLines[2];
+    assert.ok(VISIBLE(inputRow).includes("Message:"), `input row keeps the label: ${VISIBLE(inputRow)}`);
+    assert(!VISIBLE(inputRow).includes("review"), "no typed message text");
+    // The rendered input content is just the label (no message).
+    const expected = dialog.left + 3 + "Message: ".length;
+    assert(dialog.cursorCol === expected, `cursor col ${dialog.cursorCol} == left+3+content width ${expected}`);
+  });
+
+  test("error renders a red error row and the retry hint; input row stays bright", () => {
+    const dialog = formatSendDialog({ phase: "message", picked, message: "hi", error: "boom", cols: 80, rows: 24 });
+    const errorRow = dialog.rawLines[4];
+    assert(VISIBLE(errorRow).includes("Error: boom"), `error row: ${VISIBLE(errorRow)}`);
+    assert(errorRow.includes("\x1b[31m"), "error row is red");
+    const hintRow = dialog.rawLines[dialog.rawLines.length - 2];
+    assert(VISIBLE(hintRow).includes("Enter to retry"), `retry hint: ${VISIBLE(hintRow)}`);
+    const inputRow = dialog.rawLines[2];
+    assert(VISIBLE(inputRow).includes("Message: hi"), "the message renders brightly while an error is shown");
+  });
+
+  test("sending renders dim input and hint rows with a 'Sending…' hint", () => {
+    const dialog = formatSendDialog({ phase: "message", picked, message: "hi", sending: true, cols: 80, rows: 24 });
+    const inputRow = dialog.rawLines[2];
+    const hintRow = dialog.rawLines[dialog.rawLines.length - 2];
+    assert(inputRow.includes("\x1b[2m"), "input row is dim while sending");
+    assert(VISIBLE(hintRow).includes("Sending…"), `sending hint: ${VISIBLE(hintRow)}`);
+    assert(hintRow.includes("\x1b[2m"), "hint row is dim while sending");
+  });
+
+  test("never throws on missing or weird options", () => {
+    const a = formatSendDialog({ phase: "message" });
+    assert(a.rawLines.length >= 4, "borders + title + input + blank + error + hint render");
+    const b = formatSendDialog({ phase: "message", picked: null, message: 42 });
+    assert(b.rawLines.length >= 4, "weird input does not throw");
+  });
+});
+
+describe("createSendDialog", () => {
+  const DIR = "/tmp/difflux-send-test";
+  const LIST_PAYLOAD = JSON.stringify({
+    data: [
+      { id: "ses_running", title: "Running session", time: { created: 1000, updated: 9000 }, location: { directory: DIR } },
+      { id: "ses_idle", title: "Idle session", time: { created: 1000, updated: 1000 }, location: { directory: DIR } },
+    ],
+  });
+  const ACTIVE_PAYLOAD = JSON.stringify({ data: { ses_running: { type: "running" } } });
+
+  const settle = async (pred) => {
+    for (let i = 0; i < 50; i++) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+  };
+
+  function makeSend({ isEnabled = () => true, getAttached = () => null, getSelectionText = () => ({ text: "selected text", lineCount: 2 }), copyImpl = null, sendError = null, listError = null, failListUntil = 0 }) {
+    const spy = { calls: [], postArgs: [], copyCalls: [], renderCount: 0, notices: [] };
+    let listCalls = 0;
+    const execImpl = async (args) => {
+      const cmd = args[1]; // "get" or "post"
+      const path = args[2] ?? "";
+      spy.calls.push(`${cmd} ${path}`);
+      if (cmd === "post") spy.postArgs.push(args);
+      if (cmd === "post") {
+        if (sendError) throw sendError;
+        return "";
+      }
+      listCalls++;
+      if (listCalls <= failListUntil) throw new Error("list exploded");
+      if (listError) throw listError;
+      if (path === "/api/session/active") return ACTIVE_PAYLOAD;
+      return LIST_PAYLOAD;
+    };
+    const sendDialog = createSendDialog({
+      currentDir: DIR,
+      render: () => { spy.renderCount++; },
+      isEnabled,
+      getAttached,
+      getSelectionText,
+      showNotice: (m) => { spy.notices.push(m); },
+      execImpl,
+      copyImpl: copyImpl ?? (async (text) => { spy.copyCalls.push(text); return { ok: true }; }),
+    });
+    return { sendDialog, spy, execImpl };
+  }
+
+  test("opens on m and s; copy happens with the selection; running session preselected", async () => {
+    const { sendDialog, spy } = makeSend({});
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    assert.strictEqual(sendDialog.state.open, true);
+    assert.strictEqual(sendDialog.state.phase, "pick");
+    assert.strictEqual(sendDialog.state.flow, "text");
+    assert.strictEqual(sendDialog.state.selectionText, "selected text");
+    assert.strictEqual(sendDialog.state.sessions.length, 2);
+    assert.strictEqual(sendDialog.state.sessions[sendDialog.state.sessionIndex].id, "ses_running", "running session is preselected");
+    assert.deepStrictEqual(spy.copyCalls, ["selected text"], "selection was copied");
+    assert(spy.notices.includes("Copied 2 lines"), `copy notice: ${spy.notices}`);
+    assert.strictEqual(spy.renderCount > 0, true, "render spy called");
+  });
+
+  test("s flow opens with flow=steer and the fenced block carries the selection", async () => {
+    const { sendDialog, spy } = makeSend({});
+    await sendDialog.handleKey("s");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    assert.strictEqual(sendDialog.state.flow, "steer");
+    assert.strictEqual(sendDialog.state.selectionText, "selected text");
+    assert.deepStrictEqual(spy.copyCalls, ["selected text"]);
+  });
+
+  test("m/s are ignored when isEnabled() is false", async () => {
+    const { sendDialog, spy } = makeSend({ isEnabled: () => false });
+    assert.strictEqual(await sendDialog.handleKey("m"), false);
+    assert.strictEqual(await sendDialog.handleKey("s"), false);
+    assert.strictEqual(sendDialog.state.open, false);
+    assert.strictEqual(spy.copyCalls.length, 0, "no copy without an enabled dialog");
+  });
+
+  test("no selection: notice + dialog never opens (no copy, no fetch)", async () => {
+    const { sendDialog, spy } = makeSend({ getSelectionText: () => null });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
+    await settle(() => sendDialog.state.error !== null || sendDialog.state.loading === false);
+    assert.strictEqual(sendDialog.state.open, false);
+    assert(spy.notices.includes("No selection"), `notice: ${spy.notices}`);
+    assert.deepStrictEqual(spy.copyCalls, [], "no copy attempted");
+    assert.deepStrictEqual(spy.calls, [], "no fetch fired");
+  });
+
+  test("copy failure: notice + dialog never opens", async () => {
+    const { sendDialog, spy } = makeSend({ copyImpl: async () => ({ ok: false, error: "pbcopy missing" }) });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
+    assert.strictEqual(sendDialog.state.open, false, "dialog never opens on copy failure");
+    assert(spy.notices.includes("Copy failed: pbcopy missing"), `notice: ${spy.notices}`);
+    assert.deepStrictEqual(spy.calls, [], "no fetch fired");
+  });
+
+  test("attached session is preselected (not the first running one)", async () => {
+    const { sendDialog } = makeSend({ getAttached: () => ({ id: "ses_idle", title: "Idle session" }) });
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    assert.strictEqual(sendDialog.state.sessionIndex, 1, "attached session is preselected");
+    assert.strictEqual(sendDialog.state.sessions[sendDialog.state.sessionIndex].id, "ses_idle");
+  });
+
+  test("Enter in the pick phase moves to the message phase and stores the picked session", async () => {
+    const { sendDialog, spy } = makeSend({});
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    assert.strictEqual(await sendDialog.handleKey("\r"), true);
+    assert.strictEqual(sendDialog.state.phase, "message");
+    assert.strictEqual(sendDialog.state.picked.id, "ses_running", "the picked session is stored");
+    assert.strictEqual(sendDialog.state.flow, "text", "flow survives the phase transition");
+    assert.strictEqual(sendDialog.state.selectionText, "selected text", "selectionText survives the phase transition");
+    assert.strictEqual(sendDialog.state.message, "");
+    assert.strictEqual(spy.notices.length, 1, "the only notice so far is the copy notice");
+  });
+
+  test("Enter in the pick phase with an error re-fetches with the same flow/selectionText", async () => {
+    const { sendDialog } = makeSend({ failListUntil: 1 });
+    await sendDialog.handleKey("s");
+    await settle(() => !sendDialog.state.loading && !!sendDialog.state.error);
+    assert(sendDialog.state.error, "error state after the failed initial fetch");
+    assert.strictEqual(sendDialog.state.flow, "steer");
+    assert.strictEqual(await sendDialog.handleKey("\r"), true);
+    assert.strictEqual(sendDialog.state.loading, true, "retry flips to loading");
+    assert.strictEqual(sendDialog.state.error, null);
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    assert.strictEqual(sendDialog.state.sessions.length, 2, "the second fetch happened");
+    assert.strictEqual(sendDialog.state.flow, "steer", "flow kept across retry");
+    assert.strictEqual(sendDialog.state.selectionText, "selected text", "selectionText kept across retry");
+  });
+
+  test("Esc cancels in the pick phase", async () => {
+    const { sendDialog } = makeSend({});
+    await sendDialog.handleKey("m");
+    assert.strictEqual(await sendDialog.handleKey("\x1b"), true);
+    assert.strictEqual(sendDialog.state.open, false);
+    assert.strictEqual(sendDialog.state.flow, "text");
+    await settle(() => !sendDialog.state.loading);
+  });
+
+  test("Esc cancels in the message phase (after Enter)", async () => {
+    const { sendDialog } = makeSend({});
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    assert.strictEqual(sendDialog.state.phase, "message");
+    assert.strictEqual(await sendDialog.handleKey("\x1b"), true);
+    assert.strictEqual(sendDialog.state.open, false);
+  });
+
+  test("Enter with a blank message sets the error and never sends", async () => {
+    const { sendDialog, spy } = makeSend({});
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    assert.strictEqual(await sendDialog.handleKey("\r"), true);
+    assert.strictEqual(sendDialog.state.error, "Message cannot be empty");
+    assert.strictEqual(sendDialog.state.sending, false);
+    assert.strictEqual(spy.calls.filter((c) => c.startsWith("post")).length, 0, "no prompt was sent");
+  });
+
+  test("typing then Enter sends the built text and closes with a notice", async () => {
+    const { sendDialog, spy } = makeSend({});
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    assert.strictEqual(sendDialog.state.message, "do it");
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "exactly one prompt was sent");
+    assert.strictEqual(spy.postArgs[0][2], "/api/session/ses_running/prompt", "the prompt targets the picked session");
+    assert.strictEqual(spy.postArgs[0][3], "--data", "the JSON rides as one argv element");
+    const parsed = JSON.parse(spy.postArgs[0][4]);
+    assert.strictEqual(parsed.text, "do it", `sent text: ${parsed.text}`);
+    assert(spy.notices.includes("Sent to Running session"), `notice: ${spy.notices}`);
+    assert.strictEqual(sendDialog.state.open, false, "dialog closes on success");
+  });
+
+  test("steer flow sends the instruction + fenced block with the selection", async () => {
+    const { sendDialog, spy } = makeSend({});
+    await sendDialog.handleKey("s");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r");
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "a prompt was sent");
+    const parsed = JSON.parse(spy.postArgs[0][4]);
+    assert.strictEqual(parsed.text, "do it\n\n```\nselected text\n```", `sent text: ${parsed.text}`);
+  });
+});
+
+describe("createSendDialog — failure and retry", () => {
+  const DIR = "/tmp/difflux-send-test";
+  const LIST_PAYLOAD = JSON.stringify({
+    data: [
+      { id: "ses_idle", title: "Idle session", time: { created: 1000, updated: 1000 }, location: { directory: DIR } },
+    ],
+  });
+
+  const settle = async (pred) => {
+    for (let i = 0; i < 50; i++) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+  };
+
+  test("send failure sets a red error state; Enter retries; success closes with the notice", async () => {
+    const spy = { copyCalls: [], notices: [], postArgs: [] };
+    let postCount = 0;
+    const sendDialog = createSendDialog({
+      currentDir: DIR,
+      render: () => {},
+      isEnabled: () => true,
+      getAttached: () => null,
+      getSelectionText: () => ({ text: "sel", lineCount: 1 }),
+      showNotice: (m) => { spy.notices.push(m); },
+      execImpl: async (args) => {
+        if (args[1] === "post") {
+          postCount++;
+          spy.postArgs.push(args);
+          if (postCount === 1) throw new Error("connection refused");
+          return "";
+        }
+        // listSessions calls
+        if (args[2] === "/api/session/active") return JSON.stringify({ data: {} });
+        return LIST_PAYLOAD;
+      },
+      copyImpl: async (text) => { spy.copyCalls.push(text); return { ok: true }; },
+    });
+
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r"); // → message phase
+    for (const ch of "do it") await sendDialog.handleKey(ch);
+
+    // First submit fails — the dialog stays open in the message phase.
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending);
+    assert.strictEqual(sendDialog.state.open, true, "dialog stays open on failure");
+    assert.strictEqual(sendDialog.state.phase, "message");
+    assert.strictEqual(sendDialog.state.error, "Failed to send prompt: connection refused");
+    assert(spy.notices.every((n) => !n.startsWith("Sent to")), "no success notice on failure");
+
+    // Enter retries the send — succeeds this time — and closes with the notice.
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(postCount, 2, "the retry actually went out");
+    assert.strictEqual(sendDialog.state.open, false);
+    assert(spy.notices.includes("Sent to Idle session"), `notice: ${spy.notices}`);
+  });
+});
+
+describe("renderSendDialog (overlay wiring)", () => {
+  const DIR = "/tmp/difflux-send-test";
+  const LIST_PAYLOAD = JSON.stringify({
+    data: [{ id: "ses_a", title: "Session A", time: { created: 1000, updated: 9000 }, location: { directory: DIR } }],
+  });
+
+  const settle = async (pred) => {
+    for (let i = 0; i < 50; i++) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+  };
+
+  test("pick phase hides the cursor once and writes no absolute position; message phase shows it", async () => {
+    const writes = [];
+    const orig = process.stdout.write;
+    process.stdout.write = (chunk) => { writes.push(String(chunk)); return true; };
+    const sendDialog = createSendDialog({
+      currentDir: DIR,
+      render: () => sendDialog.overlayRender(),
+      isEnabled: () => true,
+      getAttached: () => null,
+      getSelectionText: () => ({ text: "sel", lineCount: 1 }),
+      showNotice: () => {},
+      execImpl: async (args) => (args[1] === "post" ? "" : (args[2] === "/api/session/active" ? JSON.stringify({ data: {} }) : LIST_PAYLOAD)),
+      copyImpl: async () => ({ ok: true }),
+    });
+    try {
+      const hideCount = () => writes.join("").split("\x1b[?25l").length - 1;
+      const showCount = () => writes.join("").split("\x1b[?25h").length - 1;
+
+      await sendDialog.handleKey("m");
+      await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+      assert(hideCount() >= 1, "the pick phase hides the cursor");
+      // A single fresh render in pick phase: no absolute position after the box.
+      const before = writes.length;
+      sendDialog.overlayRender();
+      const freshPick = writes.slice(before).join("");
+      const hide = hideCount();
+      sendDialog.overlayRender();
+      assert.strictEqual(hideCount(), hide, "repeated renders do not re-hide the cursor");
+      const tail = freshPick.slice(freshPick.lastIndexOf("╰"));
+      assert(!/\x1b\[\d+;\d+H/.test(tail), "no absolute cursor-position write follows the box in pick phase");
+
+      // Move to the message phase — the real cursor is restored and placed.
+      const show = showCount();
+      await sendDialog.handleKey("\r");
+      assert(showCount() > show, "the message phase shows the cursor");
+      const msgWrites = writes.join("");
+      const msgTail = msgWrites.slice(msgWrites.lastIndexOf("╰"));
+      assert(/\x1b\[\d+;\d+H/.test(msgTail), "message phase writes an absolute cursor position");
+    } finally {
+      process.stdout.write = orig;
+    }
+  });
+});

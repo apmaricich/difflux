@@ -13,7 +13,7 @@ export { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
 import { renderWatchFrame, setupRawInput, getTerminalDimensions, maxHorizontalOffset, lineVisibleWidth } from "./terminal.js";
 import { createCommitDialog } from "./dialog.js";
-import { createOpencodePicker } from "./opencode-dialog.js";
+import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, nextMatchLine, prevMatchLine, searchScrollOffset } from "./search.js";
 import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
@@ -760,6 +760,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     if (prevContent === null) {
       dialog.overlayRender();
       picker.overlayRender();
+      sendDialog.overlayRender();
       return;
     }
     normalizeScroll(prevContent);
@@ -767,6 +768,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent), { wrap: wordWrap, mode, selection: selectionRange(selection), attachedTitle: attachedSession?.title ?? null });
     dialog.overlayRender();
     picker.overlayRender();
+    sendDialog.overlayRender();
   }
 
   // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
@@ -1024,6 +1026,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content), { wrap: wordWrap, mode, selection: selectionRange(selection), attachedTitle: attachedSession?.title ?? null });
           dialog.overlayRender();
           picker.overlayRender();
+          sendDialog.overlayRender();
           prevContent = content;
           prevSummary = summary;
           prevCommitMessage = commitMessage;
@@ -1058,6 +1061,26 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     isEnabled: () => mode === "app",
     getAttached: () => attachedSession,
     setAttached: (session) => { attachedSession = session; },
+    showNotice,
+  });
+
+  // The send dialog owns the "m"/"s" keys in select mode (task #184). It
+  // copies the selection first (same as the "y" flow), then opens the
+  // two-phase send dialog. Disabled outside select mode, where m/s are inert.
+  function selectionTextForSend() {
+    const range = selectionRange(selection);
+    if (!range || range.end < range.start) return null;
+    const lines = prevContent ? prevContent.split("\n") : [];
+    const text = selectionText(lines, range);
+    if (!text || text.trim() === "") return null;
+    return { text, lineCount: range.end - range.start + 1 };
+  }
+  const sendDialog = createSendDialog({
+    currentDir,
+    render: () => render(),
+    isEnabled: () => mode === "select",
+    getAttached: () => attachedSession,
+    getSelectionText: () => selectionTextForSend(),
     showNotice,
   });
 
@@ -1102,6 +1125,11 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // Opencode session picker owns all keys while it is open — route before
     // the search/quit/mode-switch/per-mode routing so no key is swallowed.
     if (await picker.handleKey(key)) return;
+
+    // Send dialog owns all keys while it is open (select mode, "m"/"s") —
+    // route after the picker (they are mutually exclusive) and before the
+    // search/quit/mode-switch/per-mode routing.
+    if (await sendDialog.handleKey(key)) return;
 
     // Search (closed): "/" opens the prompt (inert in app mode) and Escape
     // variants clear the search (and render so the highlight drops

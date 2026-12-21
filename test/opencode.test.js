@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert";
-import { parseSessions, listSessions } from "../src/opencode.js";
+import { parseSessions, listSessions, sendPrompt } from "../src/opencode.js";
 
 // A realistic payload in the shape captured from `opencode api get /api/session`:
 // { data: [ ... ] } with top-level sessions (no parentID) and child sessions.
@@ -268,5 +268,55 @@ describe("listSessions", () => {
         return true;
       },
     );
+  });
+});
+
+describe("sendPrompt", () => {
+  test("success path — POSTs the prompt with the JSON body as one argv element", async () => {
+    const calls = [];
+    const execImpl = async (args) => { calls.push(args); return ""; };
+    await sendPrompt("ses_123", "hello world", { execImpl });
+    assert.strictEqual(calls.length, 1);
+    const args = calls[0];
+    assert.deepStrictEqual([...args], ["api", "post", "/api/session/ses_123/prompt", "--data", JSON.stringify({ text: "hello world" })]);
+    assert.deepStrictEqual(JSON.parse(args[4]), { text: "hello world" }, "the JSON rides as one argv element");
+  });
+
+  test("failure path — rejects with a clean 'Failed to send prompt: <detail>' Error", async () => {
+    const calls = [];
+    const execImpl = async (args) => { calls.push(args); throw new Error("connection refused"); };
+    await assert.rejects(
+      () => sendPrompt("ses_123", "hi", { execImpl }),
+      (err) => {
+        assert.strictEqual(err.name, "Error");
+        assert.match(err.message, /Failed to send prompt: connection refused/);
+        return true;
+      },
+    );
+    assert.strictEqual(calls.length, 1, "the CLI was called once");
+  });
+
+  test("a non-Error throw from the CLI still rejects with a clean Error", async () => {
+    const execImpl = async () => Promise.reject("plain string rejection");
+    await assert.rejects(
+      () => sendPrompt("ses_123", "hi", { execImpl }),
+      (err) => {
+        assert.match(err.message, /Failed to send prompt: /);
+        return true;
+      },
+    );
+  });
+
+  test("missing/empty session id or text rejects without calling execImpl", async () => {
+    let called = 0;
+    const execImpl = async () => { called++; return ""; };
+    await assert.rejects(() => sendPrompt("", "hi", { execImpl }), /Cannot send prompt/);
+    await assert.rejects(() => sendPrompt("   ", "hi", { execImpl }), /Cannot send prompt/);
+    await assert.rejects(() => sendPrompt(null, "hi", { execImpl }), /Cannot send prompt/);
+    await assert.rejects(() => sendPrompt(undefined, "hi", { execImpl }), /Cannot send prompt/);
+    await assert.rejects(() => sendPrompt("ses_123", "", { execImpl }), /Cannot send prompt/);
+    await assert.rejects(() => sendPrompt("ses_123", "   ", { execImpl }), /Cannot send prompt/);
+    await assert.rejects(() => sendPrompt("ses_123", null, { execImpl }), /Cannot send prompt/);
+    assert.strictEqual(called, 0, "execImpl is never called for validation failures");
   });
 });

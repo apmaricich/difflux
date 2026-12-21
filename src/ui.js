@@ -16,7 +16,8 @@ import { createCommitDialog } from "./dialog.js";
 import { renderUiFrame, getTerminalDimensions, effectiveSidebarWidth, setupRawInput, lineVisibleWidth } from "./terminal.js";
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
-import { applyModeKey } from "./modes.js";
+import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
+import { copyText } from "./clipboard.js";
 import { buildSidebarModel, findFileLineIndex, sidebarOffsetFor } from "./sidebar.js";
 import { normalizeScrollState, findNonBlankIndex, findFileHeaderOffsets, nextFileHeaderIndex, prevFileHeaderIndex, pinHeaderToTop, moveCursor, resolveDiffViewFilePath, resolveEditorTarget, resolveSearchNavTarget, logicalLineForRow } from "./watch.js";
 import { buildRowModel, cursorRowFor } from "./wordwrap.js";
@@ -74,17 +75,14 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
   let search = { open: false, query: "", confirmedQuery: null, error: null };
 
   // Mode state: the session is in nav mode (the full watch key surface) by
-  // default. Select mode is a placeholder for selection-driven UX (task
-  // #182); app mode is a placeholder for app-mode actions (task #183).
-  // Selection is tracked but never rendered yet — selection rendering is
-  // task #182.
+  // default. Select mode renders and extends a selection (task #182); app
+  // mode is a placeholder for app-mode actions (task #183).
   let mode = "nav";
   let selection = null;
 
   // Apply a mode transition. Entering select mode anchors the selection at
   // the current cursor; entering nav/app mode (or setting nav/app) clears
-  // the selection. Returns the current selection — the selection UI (task
-  // #182) reads it back; the sessions ignore the return for now.
+  // the selection. Returns the current selection.
   function setMode(nextMode, anchorCursor) {
     if (nextMode === "select") {
       mode = "select";
@@ -152,6 +150,21 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
     return searchArgumentFor(lines, scrollState.cursor, search);
   }
 
+  // Clamp the selection to the content lines after a refresh and keep its
+  // head pinned to the cursor (normalizeScroll may move the cursor — e.g. the
+  // followBottom pin or the blank/skip snap — so the head follows it). An
+  // invalid or empty selection is cleared. Anchor stays clamped in range.
+  function reconcileSelection(content) {
+    if (selection === null) return;
+    const lineCount = content.split("\n").length;
+    selection = clampSelection(selection, lineCount);
+    if (selection === null) {
+      selection = null;
+      return;
+    }
+    selection.head = scrollState.cursor;
+  }
+
   // Render the current content, no-op if nothing has been rendered yet.
   function render() {
     // The editor owns the terminal while it is open — nothing may render.
@@ -161,6 +174,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
       return;
     }
     normalizeScroll(prevContent);
+    reconcileSelection(prevContent);
     const lines = prevContent.split("\n");
     const filePath = resolveDiffViewFilePath(lines, scrollState.cursor);
     const highlightedIndex = filePath ? findFileLineIndex(model, filePath) : -1;
@@ -172,7 +186,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
       summary,
       folderName,
       branchName,
-      { wrap: wordWrap, sidebarWidth, search: currentSearchArg(prevContent), notice, mode },
+      { wrap: wordWrap, sidebarWidth, search: currentSearchArg(prevContent), notice, mode, selection: selectionRange(selection) },
     );
     dialog.overlayRender();
   }
@@ -186,6 +200,109 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
       notice = null;
       render();
     }, 2000); // eslint-disable-line no-magic-numbers
+  }
+
+  // Select mode: j/k/arrows/Page Up/Page Down/g/G move the cursor and extend
+  // the selection (the cursor stays pinned to the head), "y" copies the
+  // selection to the clipboard, and every other key is inert (Shift+J/K is
+  // deliberately not implemented here, nor m/s — task #184). Movement mirrors
+  // the nav chain exactly — same destinations, same skip-line rules, same
+  // followBottom logic — with the Shift+J/K header jump and pan keys dropped.
+  async function handleSelectModeKey(key) {
+    const lines = prevContent ? prevContent.split("\n") : [];
+    if (lines.length === 0) return;
+
+    if (key === "y") {
+      const range = selectionRange(selection);
+      if (!range || range.end < range.start) {
+        showNotice("No selection");
+        return;
+      }
+      const text = selectionText(lines, range);
+      if (!text || text.trim() === "") {
+        showNotice("No selection");
+        return;
+      }
+      const result = await copyText(text);
+      if (result && result.ok === true) {
+        const count = range.end - range.start + 1;
+        showNotice(`Copied ${count} line${count === 1 ? "" : "s"}`);
+      } else {
+        const message = (result && typeof result.error === "string" && result.error) || "unknown error";
+        showNotice(`Copy failed: ${message}`);
+      }
+      return;
+    }
+
+    const lastNonBlank = findNonBlankIndex(lines, lines.length - 1, -1);
+
+    // Shared destination-and-render helper: snap the destination off any
+    // blank/skip line, extend the selection to it, mirror the nav
+    // followBottom logic, and render.
+    const moveTo = (rawDest, direction, followBottomOverride) => {
+      const dest = findNonBlankIndex(lines, rawDest, direction);
+      scrollState.cursor = dest;
+      if (selection) selection.head = dest;
+      scrollState.followBottom = followBottomOverride !== undefined ? followBottomOverride : dest === lastNonBlank;
+      render();
+    };
+
+    if (key === "\x1b[5~") {
+      // Page Up: same row-based/plain destination as the nav chain.
+      const dims = getTerminalDimensions();
+      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      if (wordWrap) {
+        const rows = buildRowModel(lines, mainCols());
+        if (rows.length > 0) {
+          const cursorRow = cursorRowFor(rows, scrollState.cursor);
+          const baseRow = cursorRow === -1 ? 0 : cursorRow;
+          const destRow = Math.min(Math.max(0, baseRow - pageRows), rows.length - 1);
+          moveTo(logicalLineForRow(rows, destRow), -1);
+        }
+      } else {
+        moveTo(moveCursor(scrollState.cursor, -pageRows, scrollState.lineCount), -1);
+      }
+      return;
+    }
+
+    if (key === "\x1b[6~") {
+      // Page Down.
+      const dims = getTerminalDimensions();
+      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      if (wordWrap) {
+        const rows = buildRowModel(lines, mainCols());
+        if (rows.length > 0) {
+          const cursorRow = cursorRowFor(rows, scrollState.cursor);
+          const baseRow = cursorRow === -1 ? 0 : cursorRow;
+          const destRow = Math.min(Math.max(0, baseRow + pageRows), rows.length - 1);
+          moveTo(logicalLineForRow(rows, destRow), 1);
+        }
+      } else {
+        moveTo(moveCursor(scrollState.cursor, pageRows, scrollState.lineCount), 1);
+      }
+      return;
+    }
+
+    if (key === "k" || key === "\x1b[A") {
+      moveTo(moveCursor(scrollState.cursor, -1, scrollState.lineCount), -1);
+      return;
+    }
+
+    if (key === "j" || key === "\x1b[B") {
+      moveTo(moveCursor(scrollState.cursor, 1, scrollState.lineCount), 1);
+      return;
+    }
+
+    if (key === "g") {
+      moveTo(0, 1);
+      return;
+    }
+
+    if (key === "G") {
+      moveTo(lines.length - 1, -1, true);
+      return;
+    }
+    // Everything else is inert in select mode (Shift+J/K, m/s, pan keys, ...).
   }
 
   // Reassignable: each editor invocation re-creates this closure via
@@ -387,9 +504,13 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
       return;
     }
 
-    // Per-mode dispatch: select and app modes are inert placeholders right
-    // now (their keys are handled above — q/search-prompt/mode switch — or
-    // are inert). Nav mode runs the full key chain below.
+    // Per-mode dispatch: select mode runs its own key handler (movement +
+    // copy); app mode stays an inert placeholder (task #183); nav mode runs
+    // the full key chain below.
+    if (mode === "select") {
+      await handleSelectModeKey(key);
+      return;
+    }
     if (mode !== "nav") return;
 
     if (key === "n" || key === "p") {

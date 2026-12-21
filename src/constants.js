@@ -36,6 +36,7 @@ export const ANSI = {
   BG_RED_SUBTLE: "\x1b[48;2;79;10;10m",
   FG_BLACK: "\x1b[30m",
   ORANGE_BG: "\x1b[48;5;208m",
+  BG_SELECTION: "\x1b[48;5;236m",
 };
 
 export const TERMINAL = {

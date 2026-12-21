@@ -4,8 +4,9 @@
  * Three modes are defined:
  * - nav (default): the full watch key surface. The bottom bar prepends a
  *   `[NAV]` mode tag.
- * - select: the selection placeholder (v enters it; task #182 fills in what
- *   happens next — nothing moves or renders yet).
+ * - select: v enters it; j/k/arrows/PageUp/PageDown/g/G extend the
+ *   selection, y copies it to the clipboard (task #182). The bottom bar
+ *   prepends a `[SEL]` mode tag.
  * - app: the app-mode placeholder (i enters it; task #183 fills in the
  *   actions — nothing does anything yet).
  *

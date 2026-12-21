@@ -542,9 +542,9 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
 }
 
 /* ------------------------------------------------------------------------ */
-/* Send dialog (task #184) — m/s in select mode. Separate from the attach   */
-/* picker: pure formatter + pure key handler + factory, mirroring the       */
-/* commit-dialog pattern.                                                    */
+/* Send dialog (task #184) — m in nav/select mode, s in select mode. Separate */
+/* from the attach picker: pure formatter + pure key handler + factory,       */
+/* mirroring the commit-dialog pattern.                                      */
 /* ------------------------------------------------------------------------ */
 
 /** Printable-key check (same rule as the commit dialog): no ESC, no control chars. */
@@ -1103,29 +1103,34 @@ function freshSendState() {
  * the injected `render` (which is expected to draw the frame and then call
  * `overlayRender()`), never via a direct full-screen redraw.
  *
- * On "m"/"s" (select mode only): the selection text is read via the injected
- * `getSelectionText` hook, copied to the clipboard via `copyImpl`, and the
- * dialog opens in the pick phase. The selection text is captured at open and
- * never changes while the dialog is open. "m" flows as "text" (as-is),
- * "s" flows as "steer" (instruction + fenced selection block). The dialog
- * re-fetches sessions on every open and never reads the commit dialog, staging
- * state, or the attach picker.
+ * On "m": the dialog opens directly in the pick phase with an empty
+ * selection — the selection text is NOT read or copied, no notice is shown,
+ * and the flow is "text" (as-is). On "s": the selection text is read via the
+ * injected `getSelectionText` hook, copied to the clipboard via `copyImpl`
+ * (a failure or a missing selection shows a bottom-bar notice and keeps the
+ * dialog closed), and the dialog opens in the pick phase — flow "steer"
+ * (instruction + fenced selection block). The selection text is captured at
+ * open and never changes while the dialog is open. The dialog re-fetches
+ * sessions on every open and never reads the commit dialog, staging state,
+ * or the attach picker.
  *
  * @param {object} options - Factory options.
  * @param {string} options.currentDir - Working directory (client-side filter).
  * @param {() => void} options.render - The caller's full render (frame + overlay).
- * @param {() => boolean} options.isEnabled - Whether the send dialog may open (select mode only).
+ * @param {() => boolean} options.isEnabled - Whether the "m" flow may open (nav + select modes; no selection required).
+ * @param {() => boolean} [options.isSteerEnabled] - Whether the "s" flow may open (select mode only). Defaults to isEnabled.
  * @param {() => {id: string, title: string}|null} options.getAttached - Current attached session (snapshotted on open).
- * @param {() => {text: string, lineCount: number}|null} options.getSelectionText - Injected hook: { text, lineCount } or null.
+ * @param {() => {text: string, lineCount: number}|null} options.getSelectionText - Injected hook: { text, lineCount } or null (used by the "s" flow only).
  * @param {(text: string) => void} options.showNotice - Bottom-bar notice hook.
  * @param {(args: string[]) => Promise<string>} [options.execImpl] - Injectable exec for tests.
- * @param {(text: string) => Promise<{ok: boolean, error?: string}>} [options.copyImpl] - Injectable clipboard hook (defaults to the real copyText).
+ * @param {(text: string) => Promise<{ok: boolean, error?: string}>} [options.copyImpl] - Injectable clipboard hook (defaults to the real copyText; used by the "s" flow only).
  * @returns {{handleKey: (key: string) => Promise<boolean>, overlayRender: () => void, state: object}}
  */
-export function createSendDialog({ currentDir, render, isEnabled, getAttached, getSelectionText, showNotice, execImpl, copyImpl } = {}) {
+export function createSendDialog({ currentDir, render, isEnabled, isSteerEnabled, getAttached, getSelectionText, showNotice, execImpl, copyImpl } = {}) {
   const doRender = typeof render === "function" ? render : () => {};
   const doShowNotice = typeof showNotice === "function" ? showNotice : () => {};
   const doIsEnabled = typeof isEnabled === "function" ? isEnabled : () => true;
+  const doIsSteerEnabled = typeof isSteerEnabled === "function" ? isSteerEnabled : doIsEnabled;
   const doGetSelection = typeof getSelectionText === "function" ? getSelectionText : () => null;
   const doGetAttached = typeof getAttached === "function" ? getAttached : () => null;
   const doCopy = typeof copyImpl === "function" ? copyImpl : copyText;
@@ -1198,10 +1203,17 @@ export function createSendDialog({ currentDir, render, isEnabled, getAttached, g
     try {
       const keyStr = typeof key === "string" ? key : "";
 
-      // Closed: only "m"/"s" opens the dialog — and only when enabled (select mode).
+      // Closed: only "m"/"s" opens the dialog — each gated separately.
+      // "m" opens directly (no selection, no copy, no notice); "s" reads and
+      // copies the selection first.
       if (!state.open) {
-        if (keyStr !== "m" && keyStr !== "s") return false;
-        if (!doIsEnabled()) return false;
+        if (keyStr === "m") {
+          if (!doIsEnabled()) return false;
+          openDialog({ flow: "text", selectionText: "" });
+          return true;
+        }
+        if (keyStr !== "s") return false;
+        if (!doIsSteerEnabled()) return false;
 
         // Read the selection (non-null/empty only) — the dialog copies it, then opens.
         let sel = null;
@@ -1230,7 +1242,7 @@ export function createSendDialog({ currentDir, render, isEnabled, getAttached, g
 
         const count = Number.isFinite(Number(sel.lineCount)) ? Math.floor(Number(sel.lineCount)) : 0;
         doShowNotice(`Copied ${count} line${count === 1 ? "" : "s"}`);
-        openDialog({ flow: keyStr === "m" ? "text" : "steer", selectionText: sel.text });
+        openDialog({ flow: "steer", selectionText: sel.text });
         return true;
       }
 

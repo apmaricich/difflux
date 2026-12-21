@@ -1064,9 +1064,10 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     showNotice,
   });
 
-  // The send dialog owns the "m"/"s" keys in select mode (task #184). It
-  // copies the selection first (same as the "y" flow), then opens the
-  // two-phase send dialog. Disabled outside select mode, where m/s are inert.
+  // The send dialog owns the "m" key (nav + select modes — opens without a
+  // selection) and the "s" key (select mode — reads and copies the selection
+  // first, same as the "y" flow). It never opens while the commit dialog or
+  // the picker is open. Inert in app mode, where m/s are inert.
   function selectionTextForSend() {
     const range = selectionRange(selection);
     if (!range || range.end < range.start) return null;
@@ -1078,7 +1079,8 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   const sendDialog = createSendDialog({
     currentDir,
     render: () => render(),
-    isEnabled: () => mode === "select",
+    isEnabled: () => mode !== "app" && !dialog.state?.open && !picker.state?.open,
+    isSteerEnabled: () => mode === "select" && !dialog.state?.open && !picker.state?.open,
     getAttached: () => attachedSession,
     getSelectionText: () => selectionTextForSend(),
     showNotice,
@@ -1118,6 +1120,12 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return;
     }
 
+    // Send dialog owns all keys while it is open — route before the commit
+    // dialog and the picker so a key typed while it is open is never
+    // swallowed by them (the commit dialog would otherwise open on "c" and
+    // eat the key the user meant for the send dialog).
+    if (await sendDialog.handleKey(key)) return;
+
     // Commit dialog owns all keys while open — route before the normal
     // key handlers so scroll keys are never swallowed or misinterpreted.
     if (await dialog.handleKey(key)) return;
@@ -1125,11 +1133,6 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // Opencode session picker owns all keys while it is open — route before
     // the search/quit/mode-switch/per-mode routing so no key is swallowed.
     if (await picker.handleKey(key)) return;
-
-    // Send dialog owns all keys while it is open (select mode, "m"/"s") —
-    // route after the picker (they are mutually exclusive) and before the
-    // search/quit/mode-switch/per-mode routing.
-    if (await sendDialog.handleKey(key)) return;
 
     // Search (closed): "/" opens the prompt (inert in app mode) and Escape
     // variants clear the search (and render so the highlight drops

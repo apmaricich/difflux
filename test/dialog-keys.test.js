@@ -1,6 +1,6 @@
 import { describe, test } from "node:test";
 import assert from "node:assert";
-import { applyDialogKey } from "../src/watch.js";
+import { applyDialogKey } from "../src/dialog.js";
 
 const CLOSED = { open: false, message: "", error: null, committing: false, staged: null };
 

@@ -9,14 +9,15 @@
 
 import path from "path";
 import chokidar from "chokidar";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, listStagedFiles, hasStagedChanges, commitChanges, stagePath, stageAll, getLatestCommitMessage, getCurrentBranch } from "./git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, listStagedFiles, stagePath, stageAll, getLatestCommitMessage, getCurrentBranch } from "./git.js";
 import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
-import { formatDiffBody, formatDiffSummary, sanitizeForTerminal } from "./format.js";
-import { renderUiFrame, renderCommitDialog, getTerminalDimensions, effectiveSidebarWidth, setupRawInput, lineVisibleWidth } from "./terminal.js";
+import { formatDiffBody, formatDiffSummary } from "./format.js";
+import { createCommitDialog } from "./dialog.js";
+import { renderUiFrame, getTerminalDimensions, effectiveSidebarWidth, setupRawInput, lineVisibleWidth } from "./terminal.js";
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
 import { buildSidebarModel, findFileLineIndex, sidebarOffsetFor } from "./sidebar.js";
-import { normalizeScrollState, findNonBlankIndex, findFileHeaderOffsets, nextFileHeaderIndex, prevFileHeaderIndex, pinHeaderToTop, moveCursor, resolveDiffViewFilePath, resolveEditorTarget, resolveSearchNavTarget, applyDialogKey, logicalLineForRow } from "./watch.js";
+import { normalizeScrollState, findNonBlankIndex, findFileHeaderOffsets, nextFileHeaderIndex, prevFileHeaderIndex, pinHeaderToTop, moveCursor, resolveDiffViewFilePath, resolveEditorTarget, resolveSearchNavTarget, logicalLineForRow } from "./watch.js";
 import { buildRowModel, cursorRowFor } from "./wordwrap.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
 
@@ -64,10 +65,6 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
   let branchName = "";
   let summary = "";
   let model = []; // sidebar model lines for the current content
-
-  // Commit dialog state: the prompt is open while typing, then closes on
-  // cancel/success. It is intentionally not reset on content refresh.
-  let dialog = { open: false, message: "", error: null, committing: false, staged: null };
 
   // Search state: the prompt is open while typing, then confirmed (highlight
   // kept, stale draft discarded) or cleared by Escape. It is intentionally
@@ -125,13 +122,6 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
     scrollState.sidebarOffset = sidebarOffsetFor(model, highlightedIndex, visibleRows, scrollState.sidebarOffset ?? 0);
   }
 
-  // Draw the commit dialog on top of the composite frame, if it is open.
-  function renderDialog() {
-    if (!dialog.open) return;
-    const dims = getTerminalDimensions();
-    renderCommitDialog({ message: dialog.message, error: dialog.error, committing: dialog.committing, staged: dialog.staged, cols: dims.cols, rows: dims.rows });
-  }
-
   // Build the search argument for the current content, or null when the search is not active.
   function currentSearchArg(content) {
     const lines = content ? content.split("\n") : [];
@@ -143,7 +133,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
     // The editor owns the terminal while it is open — nothing may render.
     if (editorRunning) return;
     if (prevContent === null) {
-      renderDialog();
+      dialog.overlayRender();
       return;
     }
     normalizeScroll(prevContent);
@@ -160,7 +150,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
       branchName,
       { wrap: wordWrap, sidebarWidth, search: currentSearchArg(prevContent), notice },
     );
-    renderDialog();
+    dialog.overlayRender();
   }
 
   // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
@@ -211,45 +201,6 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
     }
     scheduleRefresh();
     render();
-  }
-
-  // Advisory staged-state check for the dialog hint. Fired when the dialog
-  // opens and again on each refresh cycle while it is open. Loads nothing away:
-  // the git status call only reads the index. Failures (e.g. the repo is gone)
-  // degrade the hint to the neutral text rather than crashing the watcher.
-  async function refreshStagedHint() {
-    if (!dialog.open || dialog.committing) return;
-    let staged;
-    try {
-      staged = await hasStagedChanges(currentDir);
-    } catch {
-      staged = null;
-    }
-    if (!dialog.open || dialog.committing) return;
-    if (staged === dialog.staged) return;
-    dialog = { ...dialog, staged };
-    render();
-  }
-
-  // Commit the staged changes with the typed message. Renders the dialog
-  // once when submitting and once when the result lands; never throws.
-  async function handleCommitSubmit() {
-    const trimmed = sanitizeForTerminal(dialog.message).replace(/[\r\n]+/g, " ").trim();
-    if (!trimmed) {
-      dialog = { ...dialog, error: "Commit message cannot be empty" };
-      render();
-      return;
-    }
-    dialog = { ...dialog, committing: true, error: null };
-    render();
-    try {
-      await commitChanges(currentDir, dialog.message);
-      dialog = { open: false, message: "", error: null, committing: false, staged: null };
-      scheduleRefresh();
-    } catch (err) {
-      dialog = { ...dialog, error: err.message, committing: false };
-      render();
-    }
   }
 
   function scheduleRefresh() {
@@ -308,9 +259,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
         }
 
         // Keep the dialog's staged hint fresh while the dialog is open.
-        if (dialog.open && !dialog.committing) {
-          refreshStagedHint();
-        }
+        dialog.refreshStagedHint();
       } catch {
         // Ignore transient errors during watch
       } finally {
@@ -318,6 +267,15 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
       }
     }, 0);
   }
+
+  // The commit dialog owns its state and rendering; the caller's full
+  // render (frame + overlay) is passed in — the factory never calls
+  // renderCommitDialog directly for full-screen redraws.
+  const dialog = createCommitDialog({
+    currentDir,
+    render: () => render(),
+    scheduleRefresh: () => scheduleRefresh(),
+  });
 
   watcher.on("change", scheduleRefresh);
   watcher.on("add", scheduleRefresh);
@@ -355,25 +313,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
 
     // Commit dialog owns all keys while open — route before the normal
     // key handlers so scroll keys are never swallowed or misinterpreted.
-    const { dialogState: newDialog, action } = applyDialogKey(dialog, key);
-    dialog = newDialog;
-    if (action === "cancel") {
-      render();
-      return;
-    }
-    if (action === "open") {
-      render();
-      refreshStagedHint();
-      return;
-    }
-    if (action === "submit") {
-      await handleCommitSubmit();
-      return;
-    }
-    if (dialog.open) {
-      render();
-      return;
-    }
+    if (await dialog.handleKey(key)) return;
 
     // Search (closed): "/" opens the prompt, Escape variants clear the search
     // (and render so the highlight drops immediately), and n/p navigate

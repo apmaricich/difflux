@@ -5,13 +5,14 @@
 
 import path from "path";
 import chokidar from "chokidar";
-import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, commitChanges, hasStagedChanges, stagePath, stageAll, listStagedFiles } from "./git.js";
+import { runGit, buildDiffArgs, buildNumstatArgs, parseNumstatOutput, getLatestCommitMessage, getCurrentBranch, listUntrackedFiles, listFileStatus, buildUntrackedDiffBlocks, stagePath, stageAll, listStagedFiles } from "./git.js";
 import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 
 // Re-export so existing consumers importing these from watch.js keep working.
 export { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary, sanitizeForTerminal } from "./format.js";
-import { renderWatchFrame, renderCommitDialog, setupRawInput, getTerminalDimensions, maxHorizontalOffset, lineVisibleWidth } from "./terminal.js";
+import { renderWatchFrame, setupRawInput, getTerminalDimensions, maxHorizontalOffset, lineVisibleWidth } from "./terminal.js";
+import { createCommitDialog } from "./dialog.js";
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, nextMatchLine, prevMatchLine, searchScrollOffset } from "./search.js";
 import { STATUS_BAR_ROWS } from "./constants.js";
@@ -627,73 +628,6 @@ export function normalizeScrollState(state, content, dims = getTerminalDimension
 }
 
 /**
- * Check whether a key string consists only of printable characters.
- * Escape sequences (starting with ESC) are not printable; control characters
- * (code < 0x20 or 0x7f) are not printable either.
- * @param {string} key - Raw key string.
- * @returns {boolean}
- */
-const CONTROL_CHAR_LIMIT = 0x20; // control characters are code < 0x20
-const DELETE_CHAR_CODE = 0x7f;
-
-function isPrintableKey(key) {
-  if (!key || key.startsWith("\x1b")) return false;
-  for (const ch of key) {
-    const code = ch.codePointAt(0);
-    if (code < CONTROL_CHAR_LIMIT || code === DELETE_CHAR_CODE) return false;
-  }
-  return true;
-}
-
-/**
- * Pure commit-dialog key handler. Maps a raw key (the result of
- * `data.toString()`) against the dialog state and returns the next state plus
- * a semantic action. No I/O, timers, or git calls happen here.
- * @param {{open: boolean, message: string, error: string|null, committing: boolean, staged: boolean|null}} dialogState - Current dialog state.
- * @param {string} key - Raw key string.
- * @returns {{dialogState: {open: boolean, message: string, error: string|null, committing: boolean, staged: boolean|null}, action: "none"|"open"|"cancel"|"submit"}}
- */
-export function applyDialogKey(dialogState, key) {
-  const state = dialogState ?? { open: false, message: "", error: null, committing: false, staged: null };
-
-  // Dialog closed: only "c"/"C" opens it; everything else is ignored.
-  if (!state.open) {
-    if (key === "c" || key === "C") {
-      return { dialogState: { open: true, message: "", error: null, committing: false, staged: null }, action: "open" };
-    }
-    return { dialogState: { ...state }, action: "none" };
-  }
-
-  // While committing, ignore every key.
-  if (state.committing) {
-    return { dialogState: { ...state }, action: "none" };
-  }
-
-  // Enter: submit request (caller validates the message).
-  if (key === "\r" || key === "\n") {
-    return { dialogState: { ...state }, action: "submit" };
-  }
-
-  // Esc and its common alternate forms: cancel, clearing the message.
-  if (key === "\x1b" || key === "\x1b[3~" || key === "\x1b[27;2u") {
-    return { dialogState: { open: false, message: "", error: null, committing: false, staged: null }, action: "cancel" };
-  }
-
-  // Backspace: drop the last character (no-op when empty).
-  if (key === "\x7f" || key === "\b") {
-    return { dialogState: { ...state, message: state.message.slice(0, -1) }, action: "none" };
-  }
-
-  // Anything else printable is typed into the message (even "q" — the dialog
-  // owns all keys while open). Escape sequences and control chars are ignored.
-  if (isPrintableKey(key)) {
-    return { dialogState: { ...state, message: state.message + key }, action: "none" };
-  }
-
-  return { dialogState: { ...state }, action: "none" };
-}
-
-/**
  * Create and manage a watch mode session.
  * @param {string} currentDir - Working directory.
  * @param {string} relativeTarget - Target path to watch.
@@ -738,8 +672,6 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
   let branchName = "";
   let summary = "";
 
-  let dialog = { open: false, message: "", error: null, committing: false, staged: null };
-
   // Search state: the prompt is open while typing, then confirmed (highlight
   // kept, stale draft discarded) or cleared by Escape. It is intentionally
   // not reset on content refresh — matches recompute from the current content
@@ -773,13 +705,6 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     normalizeScrollState(scrollState, content, getTerminalDimensions(), { typewriterCursor, wrap: wordWrap });
   }
 
-  // Draw the commit dialog on top of the watch frame, if it is open.
-  function renderDialog() {
-    if (!dialog.open) return;
-    const dims = getTerminalDimensions();
-    renderCommitDialog({ message: dialog.message, error: dialog.error, committing: dialog.committing, staged: dialog.staged, cols: dims.cols, rows: dims.rows });
-  }
-
   // Build the search argument for the current content, or null when the search is not active.
   function currentSearchArg(content) {
     const lines = content ? content.split("\n") : [];
@@ -791,12 +716,12 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     // The editor owns the terminal while it is open — nothing may render.
     if (editorRunning) return;
     if (prevContent === null) {
-      renderDialog();
+      dialog.overlayRender();
       return;
     }
     normalizeScroll(prevContent);
     renderWatchFrame(prevContent, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(prevContent), { wrap: wordWrap });
-    renderDialog();
+    dialog.overlayRender();
   }
 
   // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
@@ -842,45 +767,6 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
     }
     scheduleRefresh();
     render();
-  }
-
-  // Advisory staged-state check for the dialog hint. Fired when the dialog
-  // opens and again on each refresh cycle while it is open. Loads nothing away:
-  // the git status call only reads the index. Failures (e.g. the repo is gone)
-  // degrade the hint to the neutral text rather than crashing the watcher.
-  async function refreshStagedHint() {
-    if (!dialog.open || dialog.committing) return;
-    let staged;
-    try {
-      staged = await hasStagedChanges(currentDir);
-    } catch {
-      staged = null;
-    }
-    if (!dialog.open || dialog.committing) return;
-    if (staged === dialog.staged) return;
-    dialog = { ...dialog, staged };
-    render();
-  }
-
-  // Commit the staged changes with the typed message. Renders the dialog
-  // once when submitting and once when the result lands; never throws.
-  async function handleCommitSubmit() {
-    const trimmed = sanitizeForTerminal(dialog.message).replace(/[\r\n]+/g, " ").trim();
-    if (!trimmed) {
-      dialog = { ...dialog, error: "Commit message cannot be empty" };
-      render();
-      return;
-    }
-    dialog = { ...dialog, committing: true, error: null };
-    render();
-    try {
-      await commitChanges(currentDir, dialog.message);
-      dialog = { open: false, message: "", error: null, committing: false, staged: null };
-      scheduleRefresh();
-    } catch (err) {
-      dialog = { ...dialog, error: err.message, committing: false };
-      render();
-    }
   }
 
   function scheduleRefresh() {
@@ -935,7 +821,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
           if (editorRunning) return;
           normalizeScroll(content);
           renderWatchFrame(content, scrollState, commitMessage, summary, folderName, branchName, notice, currentSearchArg(content), { wrap: wordWrap });
-          renderDialog();
+          dialog.overlayRender();
           prevContent = content;
           prevSummary = summary;
           prevCommitMessage = commitMessage;
@@ -943,9 +829,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
         }
 
         // Keep the dialog's staged hint fresh while the dialog is open.
-        if (dialog.open && !dialog.committing) {
-          refreshStagedHint();
-        }
+        dialog.refreshStagedHint();
       } catch {
         // Ignore transient errors during watch
       } finally {
@@ -953,6 +837,15 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       }
     }, 0);
   }
+
+  // The commit dialog owns its state and rendering; the caller's full
+  // render (frame + overlay) is passed in — the factory never calls
+  // renderCommitDialog directly for full-screen redraws.
+  const dialog = createCommitDialog({
+    currentDir,
+    render: () => render(),
+    scheduleRefresh: () => scheduleRefresh(),
+  });
 
   watcher.on("change", scheduleRefresh);
   watcher.on("add", scheduleRefresh);
@@ -990,25 +883,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
 
     // Commit dialog owns all keys while open — route before the normal
     // key handlers so scroll keys are never swallowed or misinterpreted.
-    const { dialogState: newDialog, action } = applyDialogKey(dialog, key);
-    dialog = newDialog;
-    if (action === "cancel") {
-      render();
-      return;
-    }
-    if (action === "open") {
-      render();
-      refreshStagedHint();
-      return;
-    }
-    if (action === "submit") {
-      await handleCommitSubmit();
-      return;
-    }
-    if (dialog.open) {
-      render();
-      return;
-    }
+    if (await dialog.handleKey(key)) return;
 
     // Search (closed): "/" opens the prompt, Escape variants clear the search
     // (and render so the highlight drops immediately), and n/p navigate

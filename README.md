@@ -273,7 +273,7 @@ difflux/
 ├── plugin-tree/              # OpenCode TUI plugin (src/index.ts, src/tui.tsx, src/ansi.ts)
 ├── docs/screenshots/         # vhs recordings: ui-demo.gif + 3 per-beat GIFs + 4 PNGs,
                               # + run-demo.sh, *.tape, demo-driver.mjs, seed-demo.sh
-├── src/                      # cli, config, constants, format, git, sidebar, terminal, ui, watch
+├── src/                      # cli, config, constants, dialog, format, git, sidebar, terminal, ui, watch
 └── test/                     # node:test suites (CLI, staging, search, ui, sidebar, …)
 ```
 

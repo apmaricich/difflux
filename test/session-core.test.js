@@ -13,6 +13,7 @@
  * explicit flush. Dialogs are deliberately never opened (the commit dialog
  * shells out to git; the picker fetches sessions) — the staging (`a` / `A`
  * in nav mode) and editor (`e`) key paths are excluded for the same reason.
+ * The help dialog is the one dialog opened in tests: it has no I/O and is read-only.
  */
 
 import { describe, test, afterEach } from "node:test";
@@ -346,5 +347,124 @@ describe("session core smoke", () => {
     assert.ok(state.scrollState.lineCount > 0, "lineCount reflects the content");
     assert.strictEqual(state.scrollState.lineCount, INITIAL_LINES.length);
     assert.strictEqual(state.attachedTitle, null, "no session is attached");
+  });
+});
+
+describe("help dialog", () => {
+  /**
+   * Capture overlay writes: the help dialog renders its box through
+   * process.stdout.write (absolute-positioned, never the injected fake stdout).
+   * Every test restores the original immediately via restore().
+   */
+  function captureOverlay() {
+    const chunks = [];
+    const orig = process.stdout.write;
+    process.stdout.write = (chunk) => { chunks.push(String(chunk)); return true; };
+    return {
+      chunks,
+      restore: () => { process.stdout.write = orig; },
+    };
+  }
+
+  test("? opens the dialog — box title and the mode section are rendered", async () => {
+    const { fakes, frames } = await makeSession();
+    await flush();
+    const framesBefore = frames.length;
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "?");
+      const overlay = cap.chunks.join("");
+      assert.ok(overlay.includes("Keyboard shortcuts"), "the box title rendered");
+      assert.ok(overlay.includes("NAV MODE"), "the nav mode section rendered");
+      assert.ok(frames.length > framesBefore, "a frame was rendered for the open dialog");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("Esc closes the dialog — the close render writes no box", async () => {
+    const { fakes } = await makeSession();
+    await flush();
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "?");
+      assert.ok(cap.chunks.join("").includes("Keyboard shortcuts"), "the dialog opened");
+      const chunkCount = cap.chunks.length;
+      await sendKey(fakes, "\x1b");
+      const tail = cap.chunks.slice(chunkCount).join("");
+      assert.ok(!tail.includes("Keyboard shortcuts"), "no box rendered on close");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("a second ? closes the dialog — the box appears once, then disappears", async () => {
+    const { fakes } = await makeSession();
+    await flush();
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "?");
+      assert.ok(cap.chunks.join("").includes("Keyboard shortcuts"), "the dialog opened");
+      const chunkCount = cap.chunks.length;
+      await sendKey(fakes, "?");
+      const tail = cap.chunks.slice(chunkCount).join("");
+      assert.ok(!tail.includes("Keyboard shortcuts"), "a second ? closes the dialog");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("the dialog lists the active mode's section", async () => {
+    const { fakes: selectFakes } = await makeSession();
+    await flush();
+    const capSelect = captureOverlay();
+    try {
+      await sendKey(selectFakes, "v");
+      await sendKey(selectFakes, "?");
+      assert.ok(capSelect.chunks.join("").includes("SELECT MODE"), "the select mode section rendered");
+    } finally {
+      capSelect.restore();
+    }
+
+    const { fakes: appFakes } = await makeSession();
+    await flush();
+    const capApp = captureOverlay();
+    try {
+      await sendKey(appFakes, "i");
+      await sendKey(appFakes, "?");
+      assert.ok(capApp.chunks.join("").includes("APP MODE"), "the app mode section rendered");
+    } finally {
+      capApp.restore();
+    }
+  });
+
+  test("the dialog owns the keyboard — q while open does not quit", async () => {
+    const { fakes } = await makeSession();
+    await flush();
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "?");
+      const chunkCount = cap.chunks.length;
+      await sendKey(fakes, "q");
+      assert.strictEqual(fakes.exitCode, null, "q did not quit while the dialog was open");
+      const tail = cap.chunks.slice(chunkCount).join("");
+      assert.ok(tail.includes("Keyboard shortcuts"), "the q render re-rendered the box");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("after Esc closes the dialog, q quits", async () => {
+    const { fakes } = await makeSession();
+    await flush();
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "?");
+      await sendKey(fakes, "\x1b");
+      await sendKey(fakes, "q");
+      assert.strictEqual(fakes.exitCode, 0, "q quit after the dialog closed");
+    } finally {
+      cap.restore();
+    }
   });
 });

@@ -16,6 +16,7 @@ import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
 import { setupRawInput, getTerminalDimensions, lineVisibleWidth, formatTopStatusBar } from "./terminal.js";
 import { createCommitDialog } from "./dialog.js";
 import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
+import { createHelpDialog } from "./help-dialog.js";
 import { openEditor } from "./editor.js";
 import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
 import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
@@ -214,6 +215,7 @@ export async function createSession(options = {}) {
       dialog.overlayRender();
       picker.overlayRender();
       sendDialog.overlayRender();
+      helpDialog.overlayRender();
       return;
     }
     normalizeScroll(prevContent);
@@ -235,6 +237,7 @@ export async function createSession(options = {}) {
     dialog.overlayRender();
     picker.overlayRender();
     sendDialog.overlayRender();
+    helpDialog.overlayRender();
   }
 
   // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
@@ -530,6 +533,13 @@ export async function createSession(options = {}) {
     onSuccess: () => returnToNav(),
   });
 
+  // The help dialog owns the "?" key and the whole keyboard while it is
+  // open. It is read-only (no input, no cursor, no I/O).
+  const helpDialog = createHelpDialog({
+    render: () => render(),
+    getMode: () => mode,
+  });
+
   watcher.on("change", scheduleRefresh);
   watcher.on("add", scheduleRefresh);
   watcher.on("unlink", scheduleRefresh);
@@ -546,7 +556,7 @@ export async function createSession(options = {}) {
   const flashTimer = setInterval(() => {
     dotOn = !dotOn;
     if (editorRunning) return;
-    if (dialog.state?.open || picker.state?.open || sendDialog.state?.open) return;
+    if (dialog.state?.open || picker.state?.open || sendDialog.state?.open || helpDialog.state?.open) return;
     if (prevContent === null) return;
     const dims = getTerminalDimensions();
     stdout.write(`\x1b[1;1H${formatTopStatusBar(commitMessage, summary, dims.cols, folderName, dotOn)}`);
@@ -594,6 +604,11 @@ export async function createSession(options = {}) {
     // Opencode session picker owns all keys while it is open — route before
     // the search/quit/mode-switch/per-mode routing so no key is swallowed.
     if (await picker.handleKey(key)) return;
+
+    // Help dialog owns all keys while it is open — and opens on "?". It is
+    // routed after the send/commit/picker blocks so a "?" typed while one of
+    // those owns the keyboard goes to them instead.
+    if (await helpDialog.handleKey(key)) return;
 
     // Search (closed): "/" opens the prompt (inert in app mode) and Escape
     // variants clear the search (and render so the highlight drops

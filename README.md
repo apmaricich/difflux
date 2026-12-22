@@ -273,7 +273,6 @@ Display help: `difflux --help`.
 ## Known limitations
 
 - Multi-line input — the send/commit dialogs are single-line; text is sanitized to one line and there is no multi-line editor.
-- Watch/ui duplication — the stdin routing, selection handling, key handlers and factory wiring are duplicated between `src/watch.js` and `src/ui.js`; no dedup yet.
 - No session search filter — the picker/send-dialog session list has no search/filter; it shows running-first ordering, a 10-session display cap (fetched from a 50-session CLI cap), and a client-side directory filter only.
 
 ## OpenCode plugin
@@ -341,9 +340,11 @@ difflux/
 ├── plugin-tree/              # OpenCode TUI plugin (src/index.ts, src/tui.tsx, src/ansi.ts)
 ├── docs/screenshots/         # vhs recordings: ui-demo.gif + 3 per-beat GIFs + 4 PNGs,
                               # + run-demo.sh, *.tape, demo-driver.mjs, seed-demo.sh
-├── src/                      # cli, clipboard, config, constants, dialog, editor, format, git, highlight, ignore, modes, opencode, opencode-dialog, search, sidebar, terminal, ui, watch, wordwrap
-└── test/                     # node:test suites (CLI, staging, search, ui, sidebar, modes, clipboard, selection, opencode, opencode-dialog, app-mode, …)
+├── src/                      # cli, clipboard, config, constants, dialog, editor, format, git, highlight, ignore, modes, opencode, opencode-dialog, search, session-core, session-helpers, sidebar, terminal, ui, watch, wordwrap
+└── test/                     # node:test suites (CLI, staging, search, ui, sidebar, modes, clipboard, selection, opencode, opencode-dialog, app-mode, session-core, …)
 ```
+
+Both interactive views (`watch`/`ui`) are thin wiring over a shared session core (`src/session-core.js` — `createSession()` owns the watcher, polling loop, throttle, key routing, dialogs and lifecycle); `src/watch.js` and `src/ui.js` inject a per-view adapter (`isTree`/`mainCols`/`buildContent`/`renderFrame`/optional `afterNormalize`), with pure scroll/cursor/target-resolution helpers in `src/session-helpers.js`.
 
 ## Contributing
 

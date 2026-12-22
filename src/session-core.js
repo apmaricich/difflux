@@ -1,0 +1,919 @@
+/**
+ * Shared interactive-session core — the chokidar watcher, polling loop,
+ * half-interval throttle, session state, all key handlers, the dialog/picker/
+ * send-dialog factory wirings, the stdin routing chain, SIGINT/SIGWINCH
+ * handlers, and the raw-input/close lifecycle. Every interactive behavior is
+ * identical between the watch session (src/watch.js) and the two-pane ui
+ * session (src/ui.js); the only per-view differences are injected through the
+ * `view` adapter (diff/tree rendering, sidebar plumbing, column budget).
+ * The `io` option is a test seam — its defaults are today's process globals.
+ */
+
+import path from "path";
+import chokidar from "chokidar";
+import { stagePath, stageAll } from "./git.js";
+import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
+import { setupRawInput, getTerminalDimensions, lineVisibleWidth } from "./terminal.js";
+import { createCommitDialog } from "./dialog.js";
+import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
+import { openEditor } from "./editor.js";
+import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
+import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
+import { copyText } from "./clipboard.js";
+import { STATUS_BAR_ROWS } from "./constants.js";
+import { buildRowModel, cursorRowFor } from "./wordwrap.js";
+import {
+  DEFAULT_TREE_INDENT,
+  moveCursor,
+  findNonBlankIndex,
+  resolveSearchNavTarget,
+  findFileHeaderOffsets,
+  nextFileHeaderIndex,
+  prevFileHeaderIndex,
+  pinHeaderToTop,
+  logicalLineForRow,
+  resolveDiffViewFilePath,
+  treeFilePathAt,
+  resolveEditorTarget,
+  normalizeScrollState,
+} from "./session-helpers.js";
+
+/**
+ * Create and manage a shared interactive watch/ui session.
+ * @param {object} options - Session configuration.
+ * @param {object} options.view - Per-view adapter (see the shape below).
+ * @param {boolean} options.view.isTree - Whether the view is a tree view.
+ * @param {() => number} options.view.mainCols - Main-pane column budget.
+ * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs.
+ * @param {(ctx: {ignoreFn: Function}) => Promise<{content: string, summary: string, commitMessage: string, branchName: string, sidebarText?: string|null, model?: Array}>} options.view.buildContent - The refresh body; returns the next content + commit/branch/sidebar.
+ * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle }.
+ * @param {string} options.currentDir - Working directory.
+ * @param {string} options.relativeTarget - Target path to watch.
+ * @param {number} options.intervalMs - Polling interval (ms).
+ * @param {number} [options.hScrollStep=1] - Horizontal pan step (columns).
+ * @param {number} [options.treeIndent=DEFAULT_TREE_INDENT] - Tree connector/indent width (characters).
+ * @param {boolean} [options.typewriterCursor=false] - Anchor the cursor near the middle of the visible window.
+ * @param {boolean} [options.wordWrap=false] - Wrap lines to the main-pane width instead of panning.
+ * @param {object} [options.io] - Test-seam overrides: { stdin?, stdout?, setupRawInput?, watch?, exit?, getNow? }.
+ * @returns {Promise<{close: () => void, getScrollState: () => object}>} Session handle.
+ */
+export async function createSession(options = {}) {
+  const {
+    currentDir,
+    relativeTarget,
+    intervalMs,
+    hScrollStep = 1,
+    treeIndent = DEFAULT_TREE_INDENT,
+    typewriterCursor = false,
+    wordWrap = false,
+    view,
+    io = {},
+  } = options;
+  const {
+    stdin = process.stdin,
+    stdout = process.stdout,
+    setupRawInput: rawInput = setupRawInput,
+    watch: watchFn = chokidar.watch,
+    exit = (code) => process.exit(code),
+    getNow = () => Date.now(),
+  } = io;
+
+  const folderName = path.basename(currentDir) || ".";
+
+  // The ignore function is built once at session start and passed through on
+  // every refresh (the watch diff branch previously rebuilt it per refresh).
+  const customPatterns = readIgnorePatterns(currentDir);
+  const ignoreFn = createIgnoreFunction(currentDir, customPatterns);
+
+  const isMacOS = process.platform === "darwin";
+  const watchOptions = {
+    cwd: currentDir,
+    ignoreInitial: true,
+    ignored: ignoreFn,
+  };
+
+  // Use native OS watchers for better performance
+  if (isMacOS) {
+    watchOptions.backend = "native";
+  }
+
+  const watcher = watchFn(relativeTarget || ".", watchOptions);
+
+  let refreshTimer = null;
+  let lastPoll = getNow();
+  let content = null;
+  let prevContent = null;
+  let prevSummary = "";
+  let prevCommitMessage = "";
+  let prevBranchName = "";
+  let prevSidebarText = null;
+  let refreshTriggered = false;
+  let commitMessage = "";
+  let branchName = "";
+  let summary = "";
+
+  // Search state: the prompt is open while typing, then confirmed (highlight
+  // kept, stale draft discarded) or cleared by Escape. It is intentionally
+  // not reset on content refresh — matches recompute from the current content
+  // on every render — and not reset on quit.
+  let search = { open: false, query: "", confirmedQuery: null, error: null };
+
+  // Mode state: the session is in nav mode (the full watch key surface) by
+  // default. Select mode renders and extends a selection (task #182); app
+  // mode carries the opencode attach picker and staging (task #183).
+  let mode = "nav";
+  let selection = null;
+
+  // Attached opencode session (in-memory only — never persisted), seeded once
+  // per session by the picker's setAttached hook. Shown in the bottom bar.
+  let attachedSession = null;
+
+  // Apply a mode transition. Entering select mode anchors the selection at
+  // the current cursor; entering nav/app mode (or setting nav/app) clears
+  // the selection. Returns the current selection.
+  function setMode(nextMode, anchorCursor) {
+    if (nextMode === "select") {
+      mode = "select";
+      selection = { anchor: anchorCursor, head: anchorCursor };
+    } else {
+      mode = nextMode;
+      selection = null;
+    }
+    return selection;
+  }
+
+  // Return to nav mode: in select/app modes, switch back to nav (which
+  // clears the selection) and render; a no-op in nav mode.
+  function returnToNav() {
+    if (mode === "nav") return;
+    setMode("nav", null);
+    render();
+  }
+
+  // Transient bottom-bar notice shown after a staging action (`a` / `A`) or
+  // an editor launch failure. Cleared by the timer below; never cleared by
+  // content refreshes.
+  let notice = null;
+  let noticeTimer = null;
+
+  // While the editor is open the difflux process yields the terminal: render
+  // paths and SIGINT are no-ops, and stdin is paused by restoreTerminal. The
+  // flag is set synchronously when the editor is launched and cleared in the
+  // finally block of the launch helper.
+  let editorRunning = false;
+
+  const scrollState = {
+    scrollOffset: 0,
+    maxScrollOffset: 0,
+    hScrollOffset: 0,
+    maxHOffset: 0,
+    cursor: 0,
+    followBottom: false,
+    lineCount: 0,
+    sidebarOffset: 0,
+  };
+
+  // Thin wrapper preserving the local name/shape used below.
+  function normalizeScroll(content) {
+    const dims = getTerminalDimensions();
+    normalizeScrollState(scrollState, content, { rows: dims.rows, cols: view.mainCols() }, { typewriterCursor, wrap: wordWrap });
+    view.afterNormalize?.(content, dims, scrollState);
+  }
+
+  // Build the search argument for the current content, or null when the search is not active.
+  function currentSearchArg(content) {
+    const lines = content ? content.split("\n") : [];
+    return searchArgumentFor(lines, scrollState.cursor, search);
+  }
+
+  // Clamp the selection to the content lines after a refresh and keep its
+  // head pinned to the cursor (normalizeScroll may move the cursor — e.g. the
+  // followBottom pin or the blank/skip snap — so the head follows it). An
+  // invalid or empty selection is cleared. Anchor stays clamped in range.
+  function reconcileSelection(content) {
+    if (selection === null) return;
+    const lineCount = content.split("\n").length;
+    selection = clampSelection(selection, lineCount);
+    if (selection === null) {
+      selection = null;
+      return;
+    }
+    selection.head = scrollState.cursor;
+  }
+
+  // Render the current content, no-op if nothing has been rendered yet.
+  function render() {
+    // The editor owns the terminal while it is open — nothing may render.
+    if (editorRunning) return;
+    if (prevContent === null) {
+      dialog.overlayRender();
+      picker.overlayRender();
+      sendDialog.overlayRender();
+      return;
+    }
+    normalizeScroll(prevContent);
+    reconcileSelection(prevContent);
+    view.renderFrame({
+      content: prevContent,
+      scrollState,
+      commitMessage,
+      summary,
+      folderName,
+      branchName,
+      notice,
+      searchArg: currentSearchArg(prevContent),
+      mode,
+      selection: selectionRange(selection),
+      attachedTitle: attachedSession?.title ?? null,
+    });
+    dialog.overlayRender();
+    picker.overlayRender();
+    sendDialog.overlayRender();
+  }
+
+  // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
+  function showNotice(text) {
+    clearTimeout(noticeTimer);
+    notice = text;
+    render();
+    noticeTimer = setTimeout(() => {
+      notice = null;
+      render();
+    }, 2000); // eslint-disable-line no-magic-numbers
+  }
+
+  // Shared staging helpers (used by nav and app modes).
+
+  // Stage the file under the cursor — diff view: the file whose header is
+  // nearest at-or-above the cursor; tree view: the file line under the cursor.
+  // Shows "No file under cursor" when nothing resolves; on success shows
+  // `Staged ./<path>` + schedules a refresh; failures render `Failed: <msg>`.
+  async function pickAndStageFile() {
+    const lines = prevContent ? prevContent.split("\n") : [];
+    const resolved = view.isTree
+      ? treeFilePathAt(lines, scrollState.cursor, treeIndent)?.path
+      : resolveDiffViewFilePath(lines, scrollState.cursor);
+    if (!resolved) {
+      showNotice("No file under cursor");
+      return false;
+    }
+    try {
+      await stagePath(currentDir, resolved);
+      showNotice(`Staged ./${resolved}`);
+      scheduleRefresh();
+      return true;
+    } catch (err) {
+      showNotice(`Failed: ${err.message}`);
+      return false;
+    }
+  }
+
+  // Stage all tracked changes + untracked files. Shows "Staged all changes"
+  // + schedules a refresh; failures render `Failed: <msg>`.
+  async function stageAllTrackedChanges() {
+    try {
+      await stageAll(currentDir);
+      showNotice("Staged all changes");
+      scheduleRefresh();
+      return true;
+    } catch (err) {
+      showNotice(`Failed: ${err.message}`);
+      return false;
+    }
+  }
+
+  // Select mode: j/k/arrows/Page Up/Page Down/g/G move the cursor and extend
+  // the selection (the cursor stays pinned to the head), "y" copies the
+  // selection to the clipboard, and every other key is inert (Shift+J/K is
+  // deliberately not implemented here, nor m/s — task #184). Movement mirrors
+  // the nav chain exactly — same destinations, same skip-line rules, same
+  // followBottom logic — with the Shift+J/K header jump and pan keys dropped.
+  async function handleSelectModeKey(key) {
+    const lines = prevContent ? prevContent.split("\n") : [];
+    if (lines.length === 0) return;
+
+    if (key === "y") {
+      const range = selectionRange(selection);
+      if (!range || range.end < range.start) {
+        showNotice("No selection");
+        return;
+      }
+      const text = selectionText(lines, range);
+      if (!text || text.trim() === "") {
+        showNotice("No selection");
+        return;
+      }
+      const result = await copyText(text);
+      if (result && result.ok === true) {
+        const count = range.end - range.start + 1;
+        showNotice(`Copied ${count} line${count === 1 ? "" : "s"}`);
+        returnToNav();
+      } else {
+        const message = (result && typeof result.error === "string" && result.error) || "unknown error";
+        showNotice(`Copy failed: ${message}`);
+      }
+      return;
+    }
+
+    const lastNonBlank = findNonBlankIndex(lines, lines.length - 1, -1);
+
+    // Shared destination-and-render helper: snap the destination off any
+    // blank/skip line, extend the selection to it, mirror the nav
+    // followBottom logic, and render.
+    const moveTo = (rawDest, direction, followBottomOverride) => {
+      const dest = findNonBlankIndex(lines, rawDest, direction);
+      scrollState.cursor = dest;
+      if (selection) selection.head = dest;
+      scrollState.followBottom = followBottomOverride !== undefined ? followBottomOverride : dest === lastNonBlank;
+      render();
+    };
+
+    if (key === "\x1b[5~") {
+      // Page Up: same row-based/plain destination as the nav chain.
+      const dims = getTerminalDimensions();
+      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      if (wordWrap) {
+        const rows = buildRowModel(lines, view.mainCols());
+        if (rows.length > 0) {
+          const cursorRow = cursorRowFor(rows, scrollState.cursor);
+          const baseRow = cursorRow === -1 ? 0 : cursorRow;
+          const destRow = Math.min(Math.max(0, baseRow - pageRows), rows.length - 1);
+          moveTo(logicalLineForRow(rows, destRow), -1);
+        }
+      } else {
+        moveTo(moveCursor(scrollState.cursor, -pageRows, scrollState.lineCount), -1);
+      }
+      return;
+    }
+
+    if (key === "\x1b[6~") {
+      // Page Down.
+      const dims = getTerminalDimensions();
+      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      if (wordWrap) {
+        const rows = buildRowModel(lines, view.mainCols());
+        if (rows.length > 0) {
+          const cursorRow = cursorRowFor(rows, scrollState.cursor);
+          const baseRow = cursorRow === -1 ? 0 : cursorRow;
+          const destRow = Math.min(Math.max(0, baseRow + pageRows), rows.length - 1);
+          moveTo(logicalLineForRow(rows, destRow), 1);
+        }
+      } else {
+        moveTo(moveCursor(scrollState.cursor, pageRows, scrollState.lineCount), 1);
+      }
+      return;
+    }
+
+    if (key === "k" || key === "\x1b[A") {
+      moveTo(moveCursor(scrollState.cursor, -1, scrollState.lineCount), -1);
+      return;
+    }
+
+    if (key === "j" || key === "\x1b[B") {
+      moveTo(moveCursor(scrollState.cursor, 1, scrollState.lineCount), 1);
+      return;
+    }
+
+    if (key === "g") {
+      moveTo(0, 1);
+      return;
+    }
+
+    if (key === "G") {
+      moveTo(lines.length - 1, -1, true);
+      return;
+    }
+    // Everything else is inert in select mode (Shift+J/K, m/s, pan keys, ...).
+  }
+
+  // App mode: "a" stages the file under the cursor and "A" stages all
+  // tracked changes + untracked files. Everything else is inert — i/v
+  // (mode switch), q (quit), o (the picker) and c (the commit dialog) are
+  // handled outside this handler.
+  async function handleAppModeKey(key) {
+    if (key === "a") {
+      const staged = await pickAndStageFile();
+      if (staged) returnToNav();
+      return;
+    }
+    if (key === "A") {
+      const staged = await stageAllTrackedChanges();
+      if (staged) returnToNav();
+      return;
+    }
+  }
+
+  // Reassignable: each editor invocation re-creates this closure via the
+  // raw-input seam after the editor exits, so every quit / SIGINT path
+  // always calls the current cleanup.
+  let restoreTerminal;
+
+  // Open the file under the cursor in the editor. Suspends watch mode: the
+  // terminal is restored to cooked mode so the editor can take over the
+  // screen, the editor runs in the foreground, then raw mode is re-entered
+  // and the view refreshes. Never throws: editor launch failures become a
+  // transient notice, and the function always settles.
+  async function openEditorInWatch(target) {
+    let editorError = null;
+    try {
+      try {
+        // Hand the terminal back so the editor gets a cooked tty.
+        restoreTerminal();
+      } catch (err) {
+        editorError = (err && err.message) || "spawn failed";
+      }
+      if (editorError === null) {
+        try {
+          await openEditor(currentDir, target);
+        } catch (err) {
+          editorError = (err && err.message) || "spawn failed";
+        }
+      }
+    } finally {
+      // Re-enter raw mode and clear the guard regardless of the outcome.
+      restoreTerminal = rawInput();
+      editorRunning = false;
+    }
+    // On success there is no notice — silent resume with a refresh + redraw.
+    if (editorError !== null) {
+      showNotice(`Failed to launch editor: ${editorError}`);
+    }
+    scheduleRefresh();
+    render();
+  }
+
+  function scheduleRefresh() {
+    if (refreshTriggered) return;
+    refreshTriggered = true;
+
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(async () => {
+      try {
+        const now = getNow();
+        // Throttle: wait until at least half the interval has elapsed
+        // eslint-disable-next-line no-magic-numbers
+        if (now - lastPoll < intervalMs / 2) {
+          // Throttle: wait until interval has elapsed
+          await new Promise((r) =>
+            setTimeout(r, intervalMs - (now - lastPoll)),
+          );
+        }
+        lastPoll = getNow();
+
+        // One stagedSet shared by the diff body and the sidebar model — the
+        // adapter does all fetching.
+        const result = await view.buildContent({ ignoreFn });
+        commitMessage = result.commitMessage;
+        branchName = result.branchName;
+        summary = result.summary;
+        content = result.content;
+        const sidebarText = result.sidebarText ?? null;
+
+        // Detect changes
+        if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage || branchName !== prevBranchName || sidebarText !== prevSidebarText) {
+          // The editor owns the terminal while it is open — skip the redraw;
+          // the after-editor refresh picks up the change.
+          if (editorRunning) return;
+          prevContent = content;
+          prevSummary = summary;
+          prevCommitMessage = commitMessage;
+          prevBranchName = branchName;
+          prevSidebarText = sidebarText;
+          render();
+        }
+
+        // Keep the dialog's staged hint fresh while the dialog is open.
+        dialog.refreshStagedHint();
+      } catch {
+        // Ignore transient errors during watch
+      } finally {
+        refreshTriggered = false;
+      }
+    }, 0);
+  }
+
+  // The commit dialog owns its state and rendering; the caller's full
+  // render (frame + overlay) is passed in — the factory never calls
+  // renderCommitDialog directly for full-screen redraws.
+  const dialog = createCommitDialog({
+    currentDir,
+    render: () => render(),
+    scheduleRefresh: () => scheduleRefresh(),
+    onSuccess: () => returnToNav(),
+  });
+
+  // The opencode session picker owns the "o" key in app mode and re-fetches
+  // on every open. It is disabled (isEnabled false) outside app mode, where
+  // "o" is inert.
+  const picker = createOpencodePicker({
+    currentDir,
+    render: () => render(),
+    isEnabled: () => mode === "app",
+    getAttached: () => attachedSession,
+    setAttached: (session) => { attachedSession = session; },
+    showNotice,
+    onSuccess: () => returnToNav(),
+  });
+
+  // The send dialog owns the "m" key (text flow in nav mode — opens without
+  // a selection; steer flow in select mode — reads and copies the selection
+  // first, same as the "y" flow). The "s" key is retired. It never opens
+  // while the commit dialog or the picker is open. Inert in app mode.
+  function selectionTextForSend() {
+    const range = selectionRange(selection);
+    if (!range || range.end < range.start) return null;
+    const lines = prevContent ? prevContent.split("\n") : [];
+    const text = selectionText(lines, range);
+    if (!text || text.trim() === "") return null;
+    return { text, lineCount: range.end - range.start + 1 };
+  }
+  const sendDialog = createSendDialog({
+    currentDir,
+    render: () => render(),
+    isEnabled: () => mode !== "app" && !dialog.state?.open && !picker.state?.open,
+    isSelectMode: () => mode === "select" && !dialog.state?.open && !picker.state?.open,
+    getAttached: () => attachedSession,
+    getSelectionText: () => selectionTextForSend(),
+    showNotice,
+    onSuccess: () => returnToNav(),
+  });
+
+  watcher.on("change", scheduleRefresh);
+  watcher.on("add", scheduleRefresh);
+  watcher.on("unlink", scheduleRefresh);
+
+  // Initial render
+  scheduleRefresh();
+
+  // Polling loop for index-only changes
+  const pollTimer = setInterval(scheduleRefresh, intervalMs);
+
+  // Keyboard handling. Reassignable: each editor invocation re-creates this
+  // closure via setupRawInput() after the editor exits, so every quit /
+  // SIGINT path always calls the current cleanup.
+  restoreTerminal = rawInput();
+
+  const stdinHandler = async (data) => {
+    // While the editor is open nothing is processed — the editor owns the
+    // terminal, and a queued event must never reach the quit/commit/staging
+    // handlers even if the pause misses it.
+    if (editorRunning) return;
+    const key = data.toString();
+
+    // Search: while the prompt is open it owns every key — route before the
+    // commit-dialog and normal key handlers so typing never opens the
+    // dialog, stages, opens the editor, quits, or moves the cursor. Closed,
+    // "/" opens the prompt, Escape variants clear the search, and n/p
+    // navigate between matches.
+    if (search.open) {
+      const { searchState } = applySearchKey(search, key);
+      search = searchState;
+      render();
+      return;
+    }
+
+    // Send dialog owns all keys while it is open — route before the commit
+    // dialog and the picker so a key typed while it is open is never
+    // swallowed by them (the commit dialog would otherwise open on "c" and
+    // eat the key the user meant for the send dialog).
+    if (await sendDialog.handleKey(key)) return;
+
+    // Commit dialog owns all keys while open — route before the normal
+    // key handlers so scroll keys are never swallowed or misinterpreted.
+    if (await dialog.handleKey(key)) return;
+
+    // Opencode session picker owns all keys while it is open — route before
+    // the search/quit/mode-switch/per-mode routing so no key is swallowed.
+    if (await picker.handleKey(key)) return;
+
+    // Search (closed): "/" opens the prompt (inert in app mode) and Escape
+    // variants clear the search (and render so the highlight drops
+    // immediately). Everything else falls through to the normal handlers
+    // unchanged.
+    if (mode !== "app" && key === "/") {
+      const { searchState } = applySearchKey(search, key);
+      search = searchState;
+      render();
+      return;
+    }
+
+    // Escape variants clear the search — nav mode only. In select/app modes
+    // the mode switch below owns the Escape key.
+    if (mode === "nav" && (key === "\x1b" || key === "\x1b[3~" || key === "\x1b[27;2u")) {
+      const { searchState, action: searchAction } = applySearchKey(search, key);
+      if (searchAction === "cancel") {
+        search = searchState;
+        render();
+        return;
+      }
+      // Not a cancel (search not active) — fall through to the normal handlers.
+    }
+
+    // q/Q: quit — mode-independent. Same behavior as the nav chain had:
+    // restore the terminal, destroy stdin, close the watcher, clear timers.
+    // Runs after the prompt/dialog routing above and before the mode switch.
+    if (key === "q" || key === "Q") {
+      // Never leave the terminal with the cursor hidden (idempotent).
+      stdout.write("\x1b[?25h");
+      restoreTerminal();
+      stdin.destroy();
+      watcher.close();
+      clearInterval(pollTimer);
+      clearTimeout(refreshTimer);
+      exit(0);
+      return;
+    }
+
+    // Mode switch: v enters/exits select, i enters/exits app, Escape exits
+    // select/app back to nav. Everything else falls through unchanged.
+    const modeResult = applyModeKey(mode, key);
+    if (modeResult.action !== "none") {
+      if (modeResult.action === "enter-select") {
+        setMode("select", scrollState.cursor);
+      } else {
+        setMode(modeResult.mode, null);
+      }
+      render();
+      return;
+    }
+
+    // Per-mode dispatch: select mode runs its own key handler (movement +
+    // copy); app mode runs the staging handlers; nav mode runs the full
+    // key chain below.
+    if (mode === "select") {
+      await handleSelectModeKey(key);
+      return;
+    }
+    if (mode === "app") {
+      await handleAppModeKey(key);
+      return;
+    }
+    if (mode !== "nav") return;
+
+    if (key === "n" || key === "p") {
+      const lines = prevContent ? prevContent.split("\n") : [];
+      if (lines.length === 0) return;
+
+      // No confirmed search: the key is inert — fall through silently (no
+      // other n/p handler exists).
+      if ((search.confirmedQuery ?? "") === "") return;
+
+      const active = searchArgumentFor(lines, scrollState.cursor, search);
+      if (active === null) return;
+      if (active.matches.length > 0) {
+        const nav = resolveSearchNavTarget(lines, active.matches, scrollState.cursor, key === "n" ? "next" : "prev");
+        if (nav) {
+          const target = nav.target;
+          const targetMatch = active.matches.find((m) => m.lineIndex === target);
+          const targetSpan = targetMatch && Array.isArray(targetMatch.spans) ? targetMatch.spans[0] : null;
+          scrollState.cursor = nav.cursor;
+          scrollState.followBottom = scrollState.cursor === findNonBlankIndex(lines, lines.length - 1, -1);
+          // Pan horizontally so the full matched term on the destination line
+          // is visible (preferably centered); keep H=0 when the term fits there.
+          // In wrap mode the wrapped match is visible without panning, so the
+          // horizontal-pan block is skipped entirely. The pan centers the
+          // ORIGINAL matched line's term, not the snapped cursor line's.
+          if (!wordWrap && targetSpan) {
+            const mainWidth = view.mainCols();
+            const line = lines[target] ?? "";
+            const maxOffset = Math.max(0, lineVisibleWidth(line) - mainWidth);
+            scrollState.hScrollOffset = searchScrollOffset(targetSpan, mainWidth, maxOffset);
+          }
+        }
+        render();
+        return;
+      }
+      // Search is active but there is nothing to navigate: re-render and stop.
+      render();
+      return;
+    }
+
+    // a: stage the file under the cursor (diff view: last file header at-or-above
+    // the cursor; tree view: the file line under the cursor).
+    if (key === "a") {
+      await pickAndStageFile();
+      return;
+    }
+
+    // A: stage all tracked changes + untracked files.
+    if (key === "A") {
+      await stageAllTrackedChanges();
+      return;
+    }
+
+    // e: open the file under the cursor in the editor. editorRunning is set
+    // synchronously (before any await) so this branch can never re-enter.
+    if (key === "e") {
+      if (editorRunning) return;
+      editorRunning = true;
+      const lines = prevContent ? prevContent.split("\n") : [];
+      const target = resolveEditorTarget(lines, scrollState.cursor, { isTree: view.isTree, indent: treeIndent });
+      if (!target) {
+        editorRunning = false;
+        showNotice("No file under cursor");
+        return;
+      }
+      await openEditorInWatch(target);
+      return;
+    }
+
+    // No content yet (before the first render lands): skip the cursor keys.
+    const lines = prevContent ? prevContent.split("\n") : [];
+    if (lines.length === 0) return;
+
+    // Shared last navigable line for the cursor keys below.
+    const lastNonBlank = findNonBlankIndex(lines, lines.length - 1, -1);
+
+    // Page Up: move the cursor one full page up, skipping blank/skip lines
+    if (key === "\x1b[5~") {
+      const dims = getTerminalDimensions();
+      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      if (wordWrap) {
+        // Row-based page: a page is `pageRows` physical rows, and the cursor
+        // lands on the logical line owning the destination row.
+        const rows = buildRowModel(lines, view.mainCols());
+        if (rows.length > 0) {
+          const cursorRow = cursorRowFor(rows, scrollState.cursor);
+          const baseRow = cursorRow === -1 ? 0 : cursorRow;
+          const destRow = Math.min(Math.max(0, baseRow - pageRows), rows.length - 1);
+          const dest = logicalLineForRow(rows, destRow);
+          scrollState.cursor = findNonBlankIndex(lines, dest, -1);
+          scrollState.followBottom = scrollState.cursor === lastNonBlank;
+          render();
+        }
+      } else {
+        const dest = moveCursor(scrollState.cursor, -pageRows, scrollState.lineCount);
+        scrollState.cursor = findNonBlankIndex(lines, dest, -1);
+        scrollState.followBottom = scrollState.cursor === lastNonBlank;
+        render();
+      }
+    }
+
+    // Page Down: move the cursor one full page down, skipping blank/skip lines
+    if (key === "\x1b[6~") {
+      const dims = getTerminalDimensions();
+      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      if (wordWrap) {
+        // Row-based page (see Page Up).
+        const rows = buildRowModel(lines, view.mainCols());
+        if (rows.length > 0) {
+          const cursorRow = cursorRowFor(rows, scrollState.cursor);
+          const baseRow = cursorRow === -1 ? 0 : cursorRow;
+          const destRow = Math.min(Math.max(0, baseRow + pageRows), rows.length - 1);
+          const dest = logicalLineForRow(rows, destRow);
+          scrollState.cursor = findNonBlankIndex(lines, dest, 1);
+          scrollState.followBottom = scrollState.cursor === lastNonBlank;
+          render();
+        }
+      } else {
+        const dest = moveCursor(scrollState.cursor, pageRows, scrollState.lineCount);
+        scrollState.cursor = findNonBlankIndex(lines, dest, 1);
+        scrollState.followBottom = scrollState.cursor === lastNonBlank;
+        render();
+      }
+    }
+
+    // Up arrow / k: move the cursor one line up, skipping blank/skip lines
+    if (key === "k" || key === "\x1b[A") {
+      const dest = moveCursor(scrollState.cursor, -1, scrollState.lineCount);
+      scrollState.cursor = findNonBlankIndex(lines, dest, -1);
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
+      render();
+    }
+
+    // Down arrow / j: move the cursor one line down, skipping blank/skip lines
+    if (key === "j" || key === "\x1b[B") {
+      const dest = moveCursor(scrollState.cursor, 1, scrollState.lineCount);
+      scrollState.cursor = findNonBlankIndex(lines, dest, 1);
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
+      render();
+    }
+
+    // Shift+J: move the cursor to the next file header (diff view)
+    if (key === "J" || key === "\x1b[74;2u") {
+      const headers = findFileHeaderOffsets(lines);
+      const next = nextFileHeaderIndex(headers, scrollState.cursor);
+      if (next !== undefined) {
+        if (wordWrap) {
+          const rows = buildRowModel(lines, view.mainCols());
+          pinHeaderToTop(scrollState, next, lastNonBlank, rows);
+        } else {
+          pinHeaderToTop(scrollState, next, lastNonBlank);
+        }
+        render();
+      }
+    }
+
+    // Shift+K: move the cursor to the previous file header (diff view)
+    if (key === "K" || key === "\x1b[75;2u") {
+      const headers = findFileHeaderOffsets(lines);
+      const prev = prevFileHeaderIndex(headers, scrollState.cursor);
+      const dest = prev ?? 0;
+      if (wordWrap) {
+        const rows = buildRowModel(lines, view.mainCols());
+        pinHeaderToTop(scrollState, dest, lastNonBlank, rows);
+      } else {
+        pinHeaderToTop(scrollState, dest, lastNonBlank);
+      }
+      render();
+    }
+
+    // g: jump the cursor to the first navigable line
+    if (key === "g") {
+      scrollState.cursor = findNonBlankIndex(lines, 0, 1);
+      scrollState.followBottom = scrollState.cursor === lastNonBlank;
+      render();
+    }
+
+    // G: jump the cursor to the last navigable line
+    if (key === "G") {
+      scrollState.cursor = findNonBlankIndex(lines, lines.length - 1, -1);
+      scrollState.followBottom = true;
+      render();
+    }
+
+    // Left arrow / h: show earlier columns (pan toward the far left)
+    // In wrap mode the pan is inert — the rows are already wrapped to the width.
+    if (!wordWrap && (key === "\x1b[D" || key === "h")) {
+      scrollState.hScrollOffset = Math.max(0, scrollState.hScrollOffset - hScrollStep);
+      render();
+    }
+
+    // Right arrow / l: show later columns (pan toward the far right)
+    if (!wordWrap && (key === "\x1b[C" || key === "l")) {
+      scrollState.hScrollOffset = Math.min(
+        scrollState.hScrollOffset + hScrollStep,
+        scrollState.maxHOffset,
+      );
+      render();
+    }
+
+    // Shift+H: jump to the far left of the content (horizontal offset 0)
+    if (!wordWrap && (key === "H" || key === "\x1b[72;2u")) {
+      scrollState.hScrollOffset = 0;
+      render();
+    }
+
+    // Shift+L: jump to the far right of the content (max horizontal offset)
+    if (!wordWrap && (key === "L" || key === "\x1b[76;2u")) {
+      scrollState.hScrollOffset = scrollState.maxHOffset;
+      render();
+    }
+  };
+
+  stdin.on("data", stdinHandler);
+
+  // SIGINT: restore the terminal, close the watcher, clear timers, exit.
+  // Named refs so close() can remove them.
+  function handleSigint() {
+    // The editor owns the signal while it is open (e.g. Ctrl+C aborts the
+    // edit) — difflux must not kill itself out from under the editor.
+    if (editorRunning) return;
+    restoreTerminal();
+    watcher.close();
+    clearInterval(pollTimer);
+    clearTimeout(refreshTimer);
+    exit(0);
+  }
+  process.on("SIGINT", handleSigint);
+
+  // Terminal resize: re-render at new dimensions
+  function handleSigwinch() {
+    render();
+  }
+  process.on("SIGWINCH", handleSigwinch);
+
+  // close() — tear down the session (test seam; the q/Q quit path and the
+  // SIGINT handler remain the production quit paths). Idempotent on the
+  // restoreTerminal() call.
+  function close() {
+    stdin.removeListener("data", stdinHandler);
+    process.removeListener("SIGINT", handleSigint);
+    process.removeListener("SIGWINCH", handleSigwinch);
+    clearInterval(pollTimer);
+    clearTimeout(refreshTimer);
+    clearTimeout(noticeTimer);
+    watcher.close();
+    restoreTerminal();
+  }
+
+  function getScrollState() {
+    return {
+      mode,
+      selection: selectionRange(selection),
+      search: { ...search },
+      notice,
+      scrollState: {
+        cursor: scrollState.cursor,
+        scrollOffset: scrollState.scrollOffset,
+        hScrollOffset: scrollState.hScrollOffset,
+        maxHOffset: scrollState.maxHOffset,
+        followBottom: scrollState.followBottom,
+        lineCount: scrollState.lineCount,
+      },
+      attachedTitle: attachedSession?.title ?? null,
+    };
+  }
+
+  return { close, getScrollState };
+}

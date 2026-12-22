@@ -29,7 +29,7 @@
     "start": "node index.js",
     "lint": "eslint .",
     "lint:fix": "eslint . --fix",
-    "test": "node --test test/difflux.test.js test/terminal.test.js test/cursor.test.js test/resize.test.js test/git.test.js test/diffluxignore.test.js test/format.test.js test/config.test.js test/highlight.test.js test/dialog.test.js test/dialog-keys.test.js test/dialog-session.test.js test/untracked.test.js test/staging.test.js test/editor.test.js test/search.test.js test/wordwrap.test.js test/watch-wrap.test.js test/sidebar.test.js test/ui.test.js test/ui-frame.test.js test/modes.test.js test/clipboard.test.js test/selection.test.js test/opencode.test.js test/opencode-dialog.test.js test/app-mode.test.js",
+    "test": "node --test test/difflux.test.js test/terminal.test.js test/cursor.test.js test/resize.test.js test/git.test.js test/diffluxignore.test.js test/format.test.js test/config.test.js test/highlight.test.js test/dialog.test.js test/dialog-keys.test.js test/dialog-session.test.js test/untracked.test.js test/staging.test.js test/editor.test.js test/search.test.js test/wordwrap.test.js test/watch-wrap.test.js test/sidebar.test.js test/ui.test.js test/ui-frame.test.js test/modes.test.js test/clipboard.test.js test/selection.test.js test/opencode.test.js test/opencode-dialog.test.js test/app-mode.test.js test/session-core.test.js",
     "build:plugin": "npm --prefix plugin-tree run build",
     "prepack": "npm run build:plugin",
     "prepublishOnly": "npm run lint && npm test"

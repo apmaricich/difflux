@@ -1,0 +1,293 @@
+/**
+ * Adapter-injectable smoke tests for the shared session core.
+ *
+ * createSession() (src/session-core.js) owns the interactive session —
+ * watcher, polling, half-interval throttle, session state, key routing,
+ * dialog wiring and lifecycle. These tests drive it through the `view` +
+ * `io` test seams with a fake view adapter and fake process bindings.
+ *
+ * No real git, no real chokidar, no real stdin/stdout, no real process.exit
+ * and no real timers: intervalMs is large (the poll never fires during a
+ * test) and the getNow counter jumps by more than intervalMs / 2 per call,
+ * so the throttle wait is always skipped and every refresh lands via an
+ * explicit flush. Dialogs are deliberately never opened (the commit dialog
+ * shells out to git; the picker fetches sessions) — the staging (`a` / `A`)
+ * and editor (`e`) key paths are excluded for the same reason.
+ */
+
+import { describe, test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSession } from "../src/session-core.js";
+
+const INTERVAL_MS = 60_000; // poll never fires during a test
+// Bigger than intervalMs / 2 so (now - lastPoll) never falls below the
+// throttle threshold and the throttle wait is always skipped.
+const GET_NOW_STEP = 60_000;
+
+const INITIAL_LINES = [
+  "● ./src/a.js (+1, -1)",
+  "line one",
+  "line two",
+  "line three",
+  "line four",
+  "● ./src/b.js (+2, -0)",
+];
+const INITIAL_CONTENT = INITIAL_LINES.join("\n");
+
+// Every open session and every temp dir is tracked at module level and torn
+// down in afterEach so a failing test never leaks a watcher, interval, stdin
+// handler or temp dir.
+const openSessions = [];
+const tmpDirs = [];
+
+afterEach(() => {
+  while (openSessions.length > 0) {
+    const session = openSessions.pop();
+    try {
+      session.close();
+    } catch {
+      // Teardown must never throw.
+    }
+  }
+  while (tmpDirs.length > 0) {
+    const dir = tmpDirs.pop();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function flush() {
+  return new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+async function sendKey(fakes, key) {
+  fakes.stdin.emit("data", Buffer.from(key));
+  await flush();
+}
+
+async function makeSession() {
+  const tmpDir = mkdtempSync(join(tmpdir(), "difflux-session-test-"));
+  tmpDirs.push(tmpDir);
+
+  const frames = [];
+
+  // Mutable canned state — the adapter reads it on every buildContent call,
+  // so a test can mutate it and triggerRefresh() to see the fresh content.
+  const canned = {
+    content: INITIAL_CONTENT,
+    summary: "+6 -0",
+    commitMessage: "feat: test",
+    branchName: "main",
+  };
+
+  const fakes = {
+    restores: 0,
+    stdinDestroyed: false,
+    stdoutWrites: 0,
+    exitCode: null,
+    watcherClosed: false,
+    stdin: new EventEmitter(),
+    watcher: null,
+  };
+  fakes.stdin.destroy = () => { fakes.stdinDestroyed = true; };
+  const watcher = new EventEmitter();
+  watcher.close = () => { fakes.watcherClosed = true; };
+  fakes.watcher = watcher;
+
+  let nowCounter = 0;
+  const getNow = () => {
+    nowCounter += GET_NOW_STEP;
+    return nowCounter;
+  };
+
+  const view = {
+    isTree: false,
+    mainCols: () => 80,
+    buildContent: async () => ({
+      content: canned.content,
+      summary: canned.summary,
+      commitMessage: canned.commitMessage,
+      branchName: canned.branchName,
+    }),
+    renderFrame: (frame) => { frames.push(frame); },
+  };
+
+  const io = {
+    stdin: fakes.stdin,
+    stdout: {
+      write: () => { fakes.stdoutWrites++; },
+    },
+    // The core re-creates this per editor launch; only the initial call
+    // (session start) is exercised here — it returns the restore spy.
+    setupRawInput: () => () => { fakes.restores++; },
+    watch: () => watcher,
+    exit: (code) => { fakes.exitCode = code; },
+    getNow,
+  };
+
+  const session = await createSession({
+    currentDir: tmpDir,
+    relativeTarget: ".",
+    intervalMs: INTERVAL_MS,
+    view,
+    io,
+  });
+  openSessions.push(session);
+
+  return {
+    session,
+    fakes,
+    frames,
+    canned,
+    view,
+    triggerRefresh: () => watcher.emit("change"),
+    flush: () => flush(),
+  };
+}
+
+describe("session core smoke", () => {
+  test("initial refresh renders the canned content through the adapter", async () => {
+    const { frames } = await makeSession();
+    await flush();
+    assert.ok(frames.length >= 1, "at least one frame was rendered");
+    const lastFrame = frames[frames.length - 1];
+    assert.strictEqual(lastFrame.content, INITIAL_CONTENT);
+    assert.strictEqual(lastFrame.commitMessage, "feat: test");
+    assert.strictEqual(lastFrame.summary, "+6 -0");
+    assert.strictEqual(lastFrame.branchName, "main");
+    assert.ok(typeof lastFrame.folderName === "string" && lastFrame.folderName.length > 0, "folderName is present");
+  });
+
+  test("cursor advances on j and recedes on k", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    await sendKey(fakes, "j");
+    assert.strictEqual(session.getScrollState().scrollState.cursor, 1);
+
+    await sendKey(fakes, "j");
+    assert.strictEqual(session.getScrollState().scrollState.cursor, 2);
+
+    await sendKey(fakes, "k");
+    assert.strictEqual(session.getScrollState().scrollState.cursor, 1);
+  });
+
+  test("G jumps to the last navigable line, g jumps back to the first", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    await sendKey(fakes, "G");
+    assert.strictEqual(session.getScrollState().scrollState.cursor, INITIAL_LINES.length - 1);
+
+    await sendKey(fakes, "g");
+    assert.strictEqual(session.getScrollState().scrollState.cursor, 0);
+  });
+
+  test("v toggles into and out of select mode", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    await sendKey(fakes, "v");
+    let state = session.getScrollState();
+    assert.strictEqual(state.mode, "select");
+    // Selection anchors/heads at the cursor (0) — getScrollState exposes the
+    // normalized range instead: { start: 0, end: 0 }.
+    assert.deepStrictEqual(state.selection, { start: 0, end: 0 });
+
+    await sendKey(fakes, "v");
+    state = session.getScrollState();
+    assert.strictEqual(state.mode, "nav");
+    assert.strictEqual(state.selection, null);
+  });
+
+  test("i toggles into and out of app mode", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    await sendKey(fakes, "i");
+    assert.strictEqual(session.getScrollState().mode, "app");
+
+    await sendKey(fakes, "i");
+    assert.strictEqual(session.getScrollState().mode, "nav");
+  });
+
+  test("Esc exits select mode back to nav", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    await sendKey(fakes, "v");
+    assert.strictEqual(session.getScrollState().mode, "select");
+
+    await sendKey(fakes, "\x1b");
+    assert.strictEqual(session.getScrollState().mode, "nav");
+  });
+
+  test("search opens with / and Enter confirms the query", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    await sendKey(fakes, "/");
+    assert.strictEqual(session.getScrollState().search.open, true);
+
+    for (const key of ["t", "e", "s", "t"]) {
+      await sendKey(fakes, key);
+    }
+    assert.strictEqual(session.getScrollState().search.query, "test");
+
+    await sendKey(fakes, "\r");
+    let state = session.getScrollState();
+    assert.strictEqual(state.search.open, false);
+    assert.strictEqual(state.search.confirmedQuery, "test");
+
+    await sendKey(fakes, "\x1b");
+    state = session.getScrollState();
+    assert.strictEqual(state.search.open, false);
+    assert.strictEqual(state.search.confirmedQuery, null);
+  });
+
+  test("q quits: restores terminal, destroys stdin, closes the watcher, calls exit(0)", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    await sendKey(fakes, "q");
+
+    assert.strictEqual(fakes.exitCode, 0, "exit(0) was called");
+    assert.ok(fakes.restores >= 1, "restoreTerminal was called");
+    assert.strictEqual(fakes.stdinDestroyed, true, "stdin was destroyed");
+    assert.strictEqual(fakes.watcherClosed, true, "watcher was closed");
+    assert.ok(fakes.stdoutWrites >= 1, "cursor-show write was emitted");
+
+    // close() is idempotent — safe to run again after the quit path.
+    session.close();
+  });
+
+  test("a watcher change triggers a fresh refresh with new content", async () => {
+    const newContent = "● ./src/a.js (+1, -1)\nrewritten\nrewritten two";
+    const { frames, canned, triggerRefresh } = await makeSession();
+    await flush();
+
+    canned.content = newContent;
+    triggerRefresh();
+    await flush();
+
+    const lastFrame = frames[frames.length - 1];
+    assert.strictEqual(lastFrame.content, newContent, "the last frame carries the rewritten content");
+  });
+
+  test("getScrollState exposes a snapshot matching session state", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    await sendKey(fakes, "j");
+    await sendKey(fakes, "j");
+
+    const state = session.getScrollState();
+    assert.strictEqual(state.mode, "nav");
+    assert.ok(state.scrollState.lineCount > 0, "lineCount reflects the content");
+    assert.strictEqual(state.scrollState.lineCount, INITIAL_LINES.length);
+    assert.strictEqual(state.attachedTitle, null, "no session is attached");
+  });
+});

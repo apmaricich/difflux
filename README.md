@@ -21,7 +21,7 @@ Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/diff
 - View changed files as a sorted directory tree with addition/deletion counts (untracked files labeled `(New)`).
 - Watch for live changes via filesystem notifications + polling — or the two-pane `ui` view with a live sidebar.
 - Navigate and search the diff (cursor line, regex search, panning), stage files, open the selection in your editor, and commit from the same view.
-- OpenCode steering — three interaction modes (nav/select/app) in both views, selection mode with clipboard copy (`y`), app mode with an attach picker (`o`) and a send dialog (`m`) that pipes the typed instruction and/or a fenced selection block to a chosen OpenCode session.
+- OpenCode steering — three interaction modes (nav/select/app) in both views, selection mode with clipboard copy (`y`), app mode with an attach picker (`a`) and a send dialog (`m`) that pipes the typed instruction and/or a fenced selection block to a chosen OpenCode session.
 - Exclude files with `.diffluxignore` (gitignore-style patterns).
 - Sanitize terminal control characters from repository content before display.
 - A persistent top bar (green flashing dot + bold bright `difflux` wordmark + folder + latest commit message, diff summary right-aligned) and bottom bar (bold bright mode tag, dim branch/line N/M/pan segments, right-aligned watching/notice) in watch mode — both bars sit on the dark site palette (#161a24).
@@ -81,7 +81,7 @@ Difflux runs in one of three interaction modes in both watch and two-pane views.
 
 - **nav** — the default review mode: the full key surface (cursor, panning, search, staging, commit dialog, editor hand-off, send dialog).
 - **select** — entered with `v`: movement keys extend a selection (anchored at the first selected line, the head follows the cursor); `y` copies the selection, `m` opens the steer send flow. Exit with `v` or `Esc`.
-- **app** — entered with `i`: staging (`a` / `A`), the attach picker (`o`) and the commit dialog (`c`); everything else is inert. Exit with `i` or `Esc`.
+- **app** — entered with `i`: the attach picker (`a`) and the commit dialog (`c`); everything else is inert. Exit with `i` or `Esc`.
 
 Shared keys:
 
@@ -124,12 +124,11 @@ Select mode — movement, copy, steer send:
 
 The selection renders as a slate fill plus a bottom-bar `start–end (N lines)` segment; the cursor stays on the head.
 
-App mode — staging, attach picker, commit dialog:
+App mode — attach picker, commit dialog:
 
 | Key | Action |
 | --- | --- |
-| `a` / `A` | Stage the file under the cursor / stage everything |
-| `o` | Open the attach picker — `j` / `k` move, Enter attaches (in-memory only), Esc cancels |
+| `a` | Open the attach picker — `j` / `k` move, Enter attaches (in-memory only), Esc cancels |
 | `c` | Open the commit dialog |
 | `v` | Enter select mode |
 | `i` | Exit to nav |
@@ -143,7 +142,7 @@ While any dialog or the picker is open, it owns the keyboard. The send dialog ne
 
 Difflux can hand a prompt to an OpenCode session — no HTTP plumbing and no config writes: everything goes through the `opencode api` CLI.
 
-1. **Attach (app mode)** — press `i` to enter app mode, then `o` to open the picker. Sessions are listed running-first (`▶` running / `●` attached), newest first within groups, with a 10-session display cap (fetched from a 50-session API cap) and a client-side directory filter (the current directory). `j` / `k` move, Enter attaches (the attached session is set in memory, never persisted), Esc cancels; Enter retries after an error. The attached session shows as `attached: <title>` next to the branch in the bottom bar.
+1. **Attach (app mode)** — press `i` to enter app mode, then `a` to open the picker. Sessions are listed running-first (`▶` running / `●` attached), newest first within groups, with a 10-session display cap (fetched from a 50-session API cap) and a client-side directory filter (the current directory). `j` / `k` move, Enter attaches (the attached session is set in memory, never persisted), Esc cancels; Enter retries after an error. The attached session shows as `attached: <title>` next to the branch in the bottom bar.
 2. **Send (nav/select mode)** — back in nav or select mode, press `m`. In select mode the dialog reads and copies the selected lines first (`Copied N line(s)` notice, or `Copy failed: …` / `No selection`), and sends the instruction followed by a blank line, then a fenced code block (triple backticks, no language tag) carrying the selection. In nav mode no selection is read or copied and the typed instruction is sent as-is. If a session is attached, the dialog opens straight in the message phase with that session pre-picked (no session picker); otherwise it is two-phase — pick → message.
 3. **Message phase** — a commit-dialog-style box: a bold centered `Send to <title>` title, a single-line input row that tail-scrolls as you type (`…` + last characters, bold `█` block cursor when idle, dim `Sending…` note while sending), an error row and hint row. Enter sends — `Sent to <title>` notice on success, or an inline error with retry inside the dialog on failure; Esc cancels.
 4. **Transport** — the text goes through the `opencode api` CLI (`POST /api/session/<id>/prompt` with the JSON body `{ "text": <text> }`), so no HTTP plumbing lives in difflux. The picker and the send dialog drive only the already-attached session and the chosen session — no background polling, no writes to config files. `s` is retired (inert everywhere); `m` owns the send flow in nav and select modes.

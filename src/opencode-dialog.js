@@ -45,7 +45,7 @@ const BOX_FIXED_ROWS = 5;
  *
  * Rules:
  * - Closed: all keys ignored (returns { open: false, action: "none" }) — the
- *   factory opens the dialog on "o", not this function.
+ *   factory opens the dialog on "a", not this function.
  * - Loading: all keys ignored except Esc (cancel).
  * - Error: Esc (cancel), Enter (retry), everything else ignored.
  * - Ready: j/k/arrow-up/down (move sessionIndex, clamped), Enter (attach),
@@ -453,9 +453,9 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
     try {
       const keyStr = typeof key === "string" ? key : "";
 
-      // Closed: only "o" opens the dialog — and only when enabled (app mode).
+      // Closed: only "a" opens the dialog — and only when enabled (app mode).
       if (!state.open) {
-        if (keyStr !== "o") return false;
+        if (keyStr !== "a") return false;
         if (typeof isEnabled !== "function" || !isEnabled()) return false;
         openDialog();
         return true;
@@ -1129,7 +1129,7 @@ function freshSendState() {
  * the commit dialog, staging state, or the attach picker.
  *
  * Attached-session shortcut: when a session is already attached (the attach
- * picker set one via "o"), the dialog opens straight in the message phase
+ * picker set one via "a"), the dialog opens straight in the message phase
  * with that session pre-picked — no pick phase, no session list, no session
  * fetch. The nav branch passes the attached session as `picked` (flow "text",
  * empty selectionText, no copy, no notice); the select branch still reads,

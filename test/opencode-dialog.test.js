@@ -178,10 +178,10 @@ describe("formatOpencodeDialog", () => {
 describe("applyOpencodeKey", () => {
   const ready = () => ({ open: true, loading: false, sessions: makeSessions(), sessionIndex: 0, error: null, attached: null });
 
-  test("closed: every key is ignored (factory opens on 'o')", () => {
-    const result = applyOpencodeKey({ open: false, loading: false, sessions: [], sessionIndex: 0, error: null, attached: null }, "o");
+  test("closed: every key is ignored (factory opens on 'a')", () => {
+    const result = applyOpencodeKey({ open: false, loading: false, sessions: [], sessionIndex: 0, error: null, attached: null }, "a");
     assert.deepStrictEqual(result, { open: false, action: "none" });
-    const result2 = applyOpencodeKey(null, "o");
+    const result2 = applyOpencodeKey(null, "a");
     assert.deepStrictEqual(result2, { open: false, action: "none" });
   });
 
@@ -224,7 +224,7 @@ describe("applyOpencodeKey", () => {
     assert.strictEqual(applyOpencodeKey(loading, "\x1b").action, "cancel");
     assert.strictEqual(applyOpencodeKey(loading, "j").action, "none");
     assert.strictEqual(applyOpencodeKey(loading, "\r").action, "none");
-    assert.strictEqual(applyOpencodeKey(loading, "o").action, "none");
+    assert.strictEqual(applyOpencodeKey(loading, "a").action, "none");
   });
 
   test("ready: Enter with no sessions is inert", () => {
@@ -281,7 +281,7 @@ describe("createOpencodePicker", () => {
       return LIST_PAYLOAD;
     };
     const { picker } = makePicker({ execImpl: exec });
-    await picker.handleKey("o");
+    await picker.handleKey("a");
     await settle(() => !picker.state.loading && !!picker.state.error);
     assert.strictEqual(listCalls, 1, "first fetch failed");
     assert.strictEqual(await picker.handleKey("\r"), true);
@@ -293,9 +293,9 @@ describe("createOpencodePicker", () => {
     assert.strictEqual(picker.state.error, null);
   });
 
-  test("opens on 'o' when enabled; captures loading, sessions and running-first selection", async () => {
+  test("opens on 'a' when enabled; captures loading, sessions and running-first selection", async () => {
     const { picker, spy } = makePicker({ execImpl: okExec });
-    assert.strictEqual(await picker.handleKey("o"), true);
+    assert.strictEqual(await picker.handleKey("a"), true);
     assert.strictEqual(picker.state.loading, true, "opens in loading state");
     await settle(() => !picker.state.loading && !picker.state.error);
     assert.strictEqual(picker.state.open, true);
@@ -305,9 +305,9 @@ describe("createOpencodePicker", () => {
     assert(spy.renderCount > 0, "render spy was called");
   });
 
-  test("'o' is ignored and the dialog stays closed when isEnabled() is false", async () => {
+  test("'a' is ignored and the dialog stays closed when isEnabled() is false", async () => {
     const { picker, spy } = makePicker({ execImpl: okExec, isEnabled: () => false });
-    assert.strictEqual(await picker.handleKey("o"), false, "key is not owned");
+    assert.strictEqual(await picker.handleKey("a"), false, "key is not owned");
     assert.strictEqual(picker.state.open, false);
     assert.strictEqual(picker.state.loading, false);
     assert.deepStrictEqual(spy.calls, [], "no fetch was fired");
@@ -315,7 +315,7 @@ describe("createOpencodePicker", () => {
 
   test("Enter on a ready session attaches it and shows a notice", async () => {
     const { picker, spy } = makePicker({ execImpl: okExec });
-    await picker.handleKey("o");
+    await picker.handleKey("a");
     await settle(() => !picker.state.loading && !picker.state.error);
     assert.strictEqual(await picker.handleKey("\r"), true);
     assert.strictEqual(picker.state.open, false, "dialog closes on attach");
@@ -326,7 +326,7 @@ describe("createOpencodePicker", () => {
 
   test("Esc closes the dialog without attaching", async () => {
     const { picker, spy } = makePicker({ execImpl: okExec });
-    await picker.handleKey("o");
+    await picker.handleKey("a");
     await settle(() => !picker.state.loading && !picker.state.error);
     assert.strictEqual(await picker.handleKey("\x1b"), true);
     assert.strictEqual(picker.state.open, false);
@@ -337,7 +337,7 @@ describe("createOpencodePicker", () => {
   test("onSuccess fires once on a successful attach", async () => {
     let successCount = 0;
     const { picker, spy } = makePicker({ execImpl: okExec, onSuccess: () => { successCount++; } });
-    await picker.handleKey("o");
+    await picker.handleKey("a");
     await settle(() => !picker.state.loading && !picker.state.error);
     assert.strictEqual(await picker.handleKey("\r"), true);
     assert.strictEqual(spy.attachCalls.length, 1, "attached once");
@@ -348,7 +348,7 @@ describe("createOpencodePicker", () => {
   test("onSuccess does not fire on Esc cancel", async () => {
     let successCount = 0;
     const { picker } = makePicker({ execImpl: okExec, onSuccess: () => { successCount++; } });
-    await picker.handleKey("o");
+    await picker.handleKey("a");
     await settle(() => !picker.state.loading && !picker.state.error);
     assert.strictEqual(await picker.handleKey("\x1b"), true);
     assert.strictEqual(picker.state.open, false);
@@ -358,7 +358,7 @@ describe("createOpencodePicker", () => {
   test("onSuccess does not fire on move", async () => {
     let successCount = 0;
     const { picker } = makePicker({ execImpl: okExec, onSuccess: () => { successCount++; } });
-    await picker.handleKey("o");
+    await picker.handleKey("a");
     await settle(() => !picker.state.loading && !picker.state.error);
     assert.strictEqual(await picker.handleKey("j"), true);
     assert.strictEqual(picker.state.sessionIndex, 1, "the move was applied");
@@ -375,7 +375,7 @@ describe("createOpencodePicker", () => {
       return LIST_PAYLOAD;
     };
     const { picker } = makePicker({ execImpl: exec, onSuccess: () => { successCount++; } });
-    await picker.handleKey("o");
+    await picker.handleKey("a");
     await settle(() => !picker.state.loading && !!picker.state.error);
     assert.strictEqual(listCalls, 1, "first fetch failed");
     assert.strictEqual(await picker.handleKey("\r"), true);
@@ -388,7 +388,7 @@ describe("createOpencodePicker", () => {
   test("a failing CLI sets a clean error state; overlayRender never throws", async () => {
     const failingExec = async () => { throw new Error("opencode CLI exploded"); };
     const { picker, spy } = makePicker({ execImpl: failingExec });
-    assert.strictEqual(await picker.handleKey("o"), true);
+    assert.strictEqual(await picker.handleKey("a"), true);
     await settle(() => !picker.state.loading && !!picker.state.error);
     assert.strictEqual(picker.state.open, true, "dialog stays open in the error state");
     assert.strictEqual(picker.state.loading, false);
@@ -439,7 +439,7 @@ describe("hide/show cursor (overlayRender)", () => {
     const showCount = () => writes.join("").split("\x1b[?25h").length - 1;
     try {
       // Open, let the fetch settle, then overlay-render the dialog.
-      await picker.handleKey("o");
+      await picker.handleKey("a");
       await settle(() => picker.state.open && !picker.state.loading && !picker.state.error);
       picker.overlayRender();
       const combined = writes.join("");

@@ -121,7 +121,7 @@ export async function createSession(options = {}) {
 
   // Mode state: the session is in nav mode (the full watch key surface) by
   // default. Select mode renders and extends a selection (task #182); app
-  // mode carries the opencode attach picker and staging (task #183).
+  // mode carries the opencode attach picker (task #183).
   let mode = "nav";
   let selection = null;
 
@@ -248,7 +248,7 @@ export async function createSession(options = {}) {
     }, 2000); // eslint-disable-line no-magic-numbers
   }
 
-  // Shared staging helpers (used by nav and app modes).
+  // Staging helpers (nav mode).
 
   // Stage the file under the cursor — diff view: the file whose header is
   // nearest at-or-above the cursor; tree view: the file line under the cursor.
@@ -392,23 +392,6 @@ export async function createSession(options = {}) {
     // Everything else is inert in select mode (Shift+J/K, m/s, pan keys, ...).
   }
 
-  // App mode: "a" stages the file under the cursor and "A" stages all
-  // tracked changes + untracked files. Everything else is inert — i/v
-  // (mode switch), q (quit), o (the picker) and c (the commit dialog) are
-  // handled outside this handler.
-  async function handleAppModeKey(key) {
-    if (key === "a") {
-      const staged = await pickAndStageFile();
-      if (staged) returnToNav();
-      return;
-    }
-    if (key === "A") {
-      const staged = await stageAllTrackedChanges();
-      if (staged) returnToNav();
-      return;
-    }
-  }
-
   // Reassignable: each editor invocation re-creates this closure via the
   // raw-input seam after the editor exits, so every quit / SIGINT path
   // always calls the current cleanup.
@@ -511,9 +494,9 @@ export async function createSession(options = {}) {
     onSuccess: () => returnToNav(),
   });
 
-  // The opencode session picker owns the "o" key in app mode and re-fetches
+  // The opencode session picker owns the "a" key in app mode and re-fetches
   // on every open. It is disabled (isEnabled false) outside app mode, where
-  // "o" is inert.
+  // "a" is inert.
   const picker = createOpencodePicker({
     currentDir,
     render: () => render(),
@@ -665,14 +648,10 @@ export async function createSession(options = {}) {
     }
 
     // Per-mode dispatch: select mode runs its own key handler (movement +
-    // copy); app mode runs the staging handlers; nav mode runs the full
-    // key chain below.
+    // copy); app mode is inert (a is the picker, c is the commit dialog —
+    // handled outside this dispatch); nav mode runs the full key chain below.
     if (mode === "select") {
       await handleSelectModeKey(key);
-      return;
-    }
-    if (mode === "app") {
-      await handleAppModeKey(key);
       return;
     }
     if (mode !== "nav") return;

@@ -11,8 +11,8 @@
  * test) and the getNow counter jumps by more than intervalMs / 2 per call,
  * so the throttle wait is always skipped and every refresh lands via an
  * explicit flush. Dialogs are deliberately never opened (the commit dialog
- * shells out to git; the picker fetches sessions) — the staging (`a` / `A`)
- * and editor (`e`) key paths are excluded for the same reason.
+ * shells out to git; the picker fetches sessions) — the staging (`a` / `A`
+ * in nav mode) and editor (`e`) key paths are excluded for the same reason.
  */
 
 import { describe, test, afterEach } from "node:test";

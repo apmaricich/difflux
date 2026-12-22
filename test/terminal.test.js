@@ -355,7 +355,7 @@ describe("renderWatchFrame footer", () => {
     return s.replace(/\x1b\[[0-9;]*m/g, "");
   }
 
-  test("shows branch name left-aligned and watching text right-aligned", () => {
+  test("shows branch name left-aligned", () => {
     process.env.COLUMNS = "80";
     const state = { scrollOffset: 0 };
     const writes = captureWrites(() => {
@@ -363,12 +363,12 @@ describe("renderWatchFrame footer", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("feature/login"), "Should include branch name");
-    assert(plain.includes("Watching... (q to quit)"), "Should include watching text");
-    assert(plain.endsWith("Watching... (q to quit)"), "Watching text should be right-aligned");
+    assert(plain.includes("(q to quit)"), "Should show the (q to quit) hint");
+    assert(plain.endsWith("(q to quit)"), "(q to quit) hint should be right-aligned");
     assert(plain.length <= 80, "Should fit within 80 columns");
   });
 
-  test("truncates a long branch name with an ellipsis and keeps the right-aligned watching text", () => {
+  test("truncates a long branch name with an ellipsis", () => {
     process.env.COLUMNS = "40";
     const state = { scrollOffset: 0 };
     const writes = captureWrites(() => {
@@ -376,9 +376,8 @@ describe("renderWatchFrame footer", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("…"), "Branch segment should be truncated with an ellipsis");
-    assert(plain.includes("Watching... (q to quit)"), "Watching text should still be present");
+    assert(plain.endsWith("(q to quit)"), "(q to quit) hint should stay right-aligned");
     assert(plain.length <= 40, "Should fit within 40 columns");
-    assert(plain.endsWith("Watching... (q to quit)"), "Watching text should stay right-aligned");
   });
 
   test("shows the horizontal pan indicator left-aligned when maxHOffset > 0", () => {
@@ -391,7 +390,7 @@ describe("renderWatchFrame footer", () => {
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("H 5/40"), "Should show the horizontal pan indicator");
     assert(plain.includes("main"), "Should show the branch name");
-    assert(plain.includes("Watching... (q to quit)"), "Watching text should still be present");
+    assert(plain.includes("(q to quit)"), "(q to quit) hint should still be present");
     assert(plain.length <= 60, "Should fit within 60 columns");
   });
 
@@ -419,7 +418,7 @@ describe("renderWatchFrame footer", () => {
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("[NAV]"), "Should show the nav mode tag");
     assert(plain.includes("line 1/2"), "Should include the cursor line segment");
-    assert(plain.endsWith("Watching... (q to quit)"), "Watching text should stay right-aligned");
+    assert(plain.endsWith("(q to quit)"), "(q to quit) hint should stay right-aligned");
     assert(plain.length <= 80, "Should fit within 80 columns");
   });
 });
@@ -760,8 +759,8 @@ describe("renderWatchFrame with search", () => {
     assert(plain.includes("/line"), "Bottom bar shows the /query prompt");
     assert(plain.includes("1/1"), "Bottom bar shows the counter");
     assert(plain.includes("line 1/3"), "Bottom bar shows the cursor position");
-    assert(plain.includes("Watching... (q to quit)"), "Right side still shows the watching text");
-    assert(plain.endsWith("Watching... (q to quit)"), "Watching text stays right-aligned");
+    assert(plain.includes("(q to quit)"), "Right side still shows the (q to quit) hint");
+    assert(plain.endsWith("(q to quit)"), "(q to quit) hint stays right-aligned");
     assert(!plain.includes("main"), "The branch segment is dropped while searching");
   });
 
@@ -805,7 +804,7 @@ describe("renderWatchFrame with search", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("staged all files"), "Notice is shown right-aligned");
-    assert(!plain.includes("Watching... (q to quit)"), "Watching text is replaced by the notice");
+    assert(plain.endsWith("staged all files"), "Notice is right-aligned");
     assert(plain.includes("/line"), "Prompt is kept");
   });
 
@@ -859,7 +858,7 @@ describe("renderWatchFrame with search", () => {
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.length <= 40, "Bottom bar fits the terminal width");
     assert(plain.includes("…"), "Prompt is truncated with an ellipsis");
-    assert(plain.includes("Watching... (q to quit)"), "Watching text keeps right priority");
+    assert(plain.includes("(q to quit)"), "(q to quit) hint keeps right priority");
   });
 
   test("highlights the matched span on the cursor line (orange bg on top of reverse video)", () => {

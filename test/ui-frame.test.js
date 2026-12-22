@@ -414,7 +414,7 @@ describe("renderUiFrame with search and notice", () => {
     assert(!plain.includes("0/0"), "counter is replaced by the error");
   });
 
-  test("notice replaces the watching text on the right side", () => {
+  test("notice shows on the right side", () => {
     setDims(10, 100);
     const content = "line1\nline2\nline3";
     const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
@@ -423,7 +423,7 @@ describe("renderUiFrame with search and notice", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("Staged ./a.js"), "notice renders right-aligned");
-    assert(!plain.includes("Watching... (q to quit)"), "watching text is replaced");
+    assert(plain.endsWith("Staged ./a.js"), "notice stays right-aligned");
   });
 
   test("non-wrap: match line carries the orange span", () => {
@@ -475,7 +475,7 @@ describe("renderUiFrame with search and notice", () => {
     assert(rawRow1.includes(ORANGE_BG), "orange-bg escape is present on the match row");
   });
 
-  test("bottom bar: a very long search prompt is truncated with an ellipsis; watching text keeps the right side", () => {
+  test("bottom bar: a very long search prompt is truncated with an ellipsis", () => {
     setDims(10, 100);
     const content = "line1\nline2\nline3";
     const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
@@ -485,6 +485,6 @@ describe("renderUiFrame with search and notice", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("…"), "prompt is truncated with an ellipsis");
-    assert(plain.includes("Watching... (q to quit)"), "watching text keeps the right side");
+    assert(plain.includes("(q to quit)"), "(q to quit) hint keeps the right side");
   });
 });

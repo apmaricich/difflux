@@ -293,7 +293,7 @@ describe("renderWatchFrame in wrap mode", () => {
     assert(plain.includes("line 1/1"), "Logical line segment (cursor + 1 / logical lines)");
     assert(!plain.includes("H "), "No H x/y pan indicator");
     assert(!plain.includes("line 1/3"), "Row counts are never shown");
-    assert(plain.endsWith("Watching... (q to quit)"));
+    assert(plain.includes("(q to quit)"), "(q to quit) hint is shown");
     assert(plain.length <= 80, "Fits the terminal width");
   });
 

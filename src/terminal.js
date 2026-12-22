@@ -510,7 +510,7 @@ function normalizeSidebarPayload(raw) {
  *   shown as an `attached: <title>` segment in the non-search left segment, after
  *   the line segment and before the selection range segment (omitted when null or blank).
  * - `notice`: an optional transient notice shown right-aligned in the bottom status
- *   bar, replacing the "Watching... (q to quit)" text (sanitized before display).
+ *   bar in place of the "(q to quit)" hint (sanitized before display).
  * - `search`: an optional search argument ({ query, open, error, matches, counter },
  *   as built by searchArgumentFor); when provided, visible main-pane lines with spans
  *   from `search.matches` are highlighted via applyMatchSpans — the cursor line keeps
@@ -680,14 +680,14 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
   const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName, dot);
 
   // Bottom status bar: branch name, cursor line position and the horizontal
-  // pan indicator (left), with the watching/quit text right-aligned. The
-  // watching text keeps right priority — the left segment is truncated with
-  // an ellipsis first, keeping the same right-priority truncation style as
+  // pan indicator (left), with the "(q to quit)" hint right-aligned. The
+  // hint keeps right priority — the left segment is truncated with an
+  // ellipsis first, keeping the same right-priority truncation style as
   // formatTopStatusBar. An optional transient notice (e.g. a staging result)
-  // replaces the watching text; it is sanitized like the other right-aligned
-  // text before display.
+  // replaces the hint; it is sanitized like the other right-aligned text
+  // before display.
   const rightText = notice === null || notice === undefined
-    ? "Watching... (q to quit)"
+    ? "(q to quit)"
     : sanitizeForTerminal(notice).replace(/[\r\n]+/g, " ").trim();
 
   // When a search is active, the left segment renders the `/query` prompt
@@ -827,7 +827,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
+ * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar in place of the "(q to quit)" hint. Sanitized before display.
  * @param {object|null} [search] - Optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor).
  * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, dot).
  */

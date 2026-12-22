@@ -25,6 +25,9 @@ const DEFAULT_LIMIT = 10;
 /** Timeout for the opencode CLI invocations (both calls run in parallel). */
 const CLI_TIMEOUT_MS = 10000;
 
+/** Scale factor for converting a measured/limit ratio into a 0..100 percentage. */
+const PERCENT = 100;
+
 /** Max bytes of opencode stdout we will buffer. */
 const MAX_BUFFER_BYTES = 16 * 1024 * 1024; // eslint-disable-line no-magic-numbers
 
@@ -83,6 +86,55 @@ function parseActiveIds(jsonText) {
     return new Set();
   }
   return ids;
+}
+
+/**
+ * Parse raw stdout from `opencode api get /api/session/<id>/permission` or
+ * `/api/session/<id>/form` into a pending boolean: true when the payload carries
+ * a non-empty data array (a pending permission or form request).
+ *
+ * Tolerates the documented shape ({ data: [...] }) and a bare array. Missing,
+ * malformed or non-array payloads degrade to false. Never throws.
+ * @param {unknown} jsonText - Raw stdout.
+ * @returns {boolean} True when the payload carries a non-empty data array.
+ */
+export function parsePermissionRequests(jsonText) {
+  try {
+    if (typeof jsonText !== "string" || !jsonText.trim()) return false;
+    const parsed = JSON.parse(jsonText);
+    const data = parsed && typeof parsed === "object" && "data" in parsed ? parsed.data : parsed;
+    if (!Array.isArray(data)) return false;
+    return data.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Parse raw stdout from `opencode api get /api/experimental/session/<id>/context/usage`
+ * into a clamped context-usage percentage. Only window.measured and window.limit are
+ * used: pct = round(measured / limit * 100), clamped to 0..100.
+ *
+ * Missing data, malformed JSON, non-finite or non-object window values, or
+ * window.limit <= 0 degrade to null. Never throws.
+ * @param {unknown} jsonText - Raw stdout.
+ * @returns {number|null} Integer 0..100, or null when the payload is unusable.
+ */
+export function parseContextUsage(jsonText) {
+  try {
+    if (typeof jsonText !== "string" || !jsonText.trim()) return null;
+    const parsed = JSON.parse(jsonText);
+    const data = parsed && typeof parsed === "object" && "data" in parsed ? parsed.data : parsed;
+    const window = data && typeof data === "object" && "window" in data ? data.window : null;
+    if (!window || typeof window !== "object") return null;
+    const measured = Number(window.measured);
+    const limit = Number(window.limit);
+    if (!Number.isFinite(measured) || !Number.isFinite(limit) || limit <= 0) return null;
+    const pct = Math.round((measured / limit) * PERCENT);
+    return Math.min(PERCENT, Math.max(0, pct));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -335,6 +387,65 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
     // Flatten every failure mode into a rejection — never throw synchronously.
     throw err instanceof Error ? err : new Error(String(err));
   }
+}
+
+/**
+ * Fetch a composed status snapshot for a session: a coarse liveness verdict
+ * (active / pending / inactive) plus the context-window usage percentage.
+ *
+ * - Fetches /api/session/active first. If the id is present, the session is
+ *   "active" and the permission/form fetches are skipped entirely.
+ * - Otherwise fetches /api/session/<id>/permission and /api/session/<id>/form
+ *   in parallel (Promise.allSettled); either non-empty data array → "pending",
+ *   otherwise "inactive".
+ * - Always fetches /api/experimental/session/<id>/context/usage → parseContextUsage
+ *   (contextPct is null on any failure).
+ *
+ * Ancillary call failures degrade gracefully — a failing active call degrades
+ * to not-running, a failing permission/form call degrades to not-pending, a
+ * failing context/usage call degrades to contextPct null — and never throw.
+ * The only rejection is a blank/missing session id.
+ *
+ * @param {string} id - Session id (trimmed before use).
+ * @param {{execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
+ * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null}>}
+ */
+export async function getSessionStatus(id, { execImpl } = {}) {
+  const trimmed = typeof id === "string" ? id.trim() : "";
+  if (!trimmed) {
+    throw new Error("Cannot get session status: session id is required");
+  }
+  const exec = typeof execImpl === "function" ? execImpl : defaultExec;
+
+  let isActive;
+  try {
+    const activeOut = await exec(["api", "get", "/api/session/active"]);
+    isActive = parseActiveIds(activeOut).has(trimmed);
+  } catch {
+    isActive = false;
+  }
+
+  let status;
+  if (isActive) {
+    status = "active";
+  } else {
+    const permArgs = ["api", "get", `/api/session/${trimmed}/permission`];
+    const formArgs = ["api", "get", `/api/session/${trimmed}/form`];
+    const [permResult, formResult] = await Promise.allSettled([exec(permArgs), exec(formArgs)]);
+    const permPending = permResult.status === "fulfilled" && parsePermissionRequests(permResult.value);
+    const formPending = formResult.status === "fulfilled" && parsePermissionRequests(formResult.value);
+    status = permPending || formPending ? "pending" : "inactive";
+  }
+
+  let contextPct;
+  try {
+    const usageOut = await exec(["api", "get", `/api/experimental/session/${trimmed}/context/usage`]);
+    contextPct = parseContextUsage(usageOut);
+  } catch {
+    contextPct = null;
+  }
+
+  return { status, contextPct };
 }
 
 /**

@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert";
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode } from "../src/opencode.js";
+import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, getSessionStatus } from "../src/opencode.js";
 
 // A realistic payload in the shape captured from `opencode api get /api/session`:
 // { data: [ ... ] } with top-level sessions (no parentID) and child sessions.
@@ -482,5 +482,187 @@ describe("launchOpencode", () => {
     fakeChild.emit("close", null);
     const code = await promise;
     assert.strictEqual(code, null);
+  });
+});
+
+describe("parsePermissionRequests", () => {
+  test("a non-empty data array → true", () => {
+    assert.strictEqual(parsePermissionRequests(JSON.stringify({ data: [{ id: "req_1" }] })), true);
+    assert.strictEqual(parsePermissionRequests(JSON.stringify({ data: ["req_1", "req_2"] })), true);
+  });
+
+  test("an empty data array → false", () => {
+    assert.strictEqual(parsePermissionRequests(JSON.stringify({ data: [] })), false);
+  });
+
+  test("malformed JSON / empty input → false", () => {
+    assert.strictEqual(parsePermissionRequests("not json at all"), false);
+    assert.strictEqual(parsePermissionRequests(""), false);
+    assert.strictEqual(parsePermissionRequests(undefined), false);
+    assert.strictEqual(parsePermissionRequests(null), false);
+    assert.strictEqual(parsePermissionRequests(JSON.stringify({ something: 1 })), false);
+  });
+
+  test("a bare-array payload → true (non-empty) / false (empty)", () => {
+    assert.strictEqual(parsePermissionRequests(JSON.stringify([{ id: "req_1" }])), true);
+    assert.strictEqual(parsePermissionRequests(JSON.stringify([])), false);
+  });
+
+  test("a non-array data payload → false", () => {
+    assert.strictEqual(parsePermissionRequests(JSON.stringify({ data: "nope" })), false);
+    assert.strictEqual(parsePermissionRequests(JSON.stringify({ data: { id: "req_1" } })), false);
+  });
+});
+
+describe("parseContextUsage", () => {
+  test("computes round(measured / limit * 100) from window.measured / window.limit", () => {
+    const json = JSON.stringify({
+      data: { sessionID: "ses_x", estimatedTotal: 101490, window: { measured: 101490, limit: 200000 } },
+    });
+    assert.strictEqual(parseContextUsage(json), 51); // round(101490 / 200000 * 100) = 51
+  });
+
+  test("clamps >100 and <0", () => {
+    const over = JSON.stringify({ data: { window: { measured: 300000, limit: 200000 } } });
+    assert.strictEqual(parseContextUsage(over), 100);
+    const under = JSON.stringify({ data: { window: { measured: -50000, limit: 200000 } } });
+    assert.strictEqual(parseContextUsage(under), 0);
+  });
+
+  test("missing data / missing window → null", () => {
+    assert.strictEqual(parseContextUsage(JSON.stringify({ something: 1 })), null);
+    assert.strictEqual(parseContextUsage(JSON.stringify({ data: { sessionID: "ses_x" } })), null);
+    assert.strictEqual(parseContextUsage(JSON.stringify({ data: {} })), null);
+    assert.strictEqual(parseContextUsage(JSON.stringify({ data: { window: "nope" } })), null);
+  });
+
+  test("window.limit <= 0, missing or non-numeric → null", () => {
+    assert.strictEqual(parseContextUsage(JSON.stringify({ data: { window: { measured: 1, limit: 0 } } })), null);
+    assert.strictEqual(parseContextUsage(JSON.stringify({ data: { window: { measured: 1, limit: -1 } } })), null);
+    assert.strictEqual(parseContextUsage(JSON.stringify({ data: { window: { measured: 1, limit: "abc" } } })), null);
+    assert.strictEqual(parseContextUsage(JSON.stringify({ data: { window: { measured: 1 } } })), null);
+  });
+
+  test("malformed JSON / empty input → null", () => {
+    assert.strictEqual(parseContextUsage("definitely not json"), null);
+    assert.strictEqual(parseContextUsage(""), null);
+    assert.strictEqual(parseContextUsage(undefined), null);
+    assert.strictEqual(parseContextUsage(null), null);
+  });
+});
+
+describe("getSessionStatus", () => {
+  function makeExec({ activeOutput, activeError, permOutput, permError, formOutput, formError, usageOutput, usageError, calls = [] } = {}) {
+    return async (args) => {
+      calls.push(args.join(" "));
+      const joined = args.join(" ");
+      if (joined.includes("/api/session/active")) {
+        if (activeError) throw activeError;
+        return activeOutput ?? JSON.stringify({ data: {} });
+      }
+      if (joined.includes("/permission")) {
+        if (permError) throw permError;
+        return permOutput ?? JSON.stringify({ data: [] });
+      }
+      if (joined.includes("/form")) {
+        if (formError) throw formError;
+        return formOutput ?? JSON.stringify({ data: [] });
+      }
+      if (joined.includes("/context/usage")) {
+        if (usageError) throw usageError;
+        return usageOutput ?? JSON.stringify({ data: { window: { measured: 50000, limit: 100000 } } });
+      }
+      throw new Error(`unexpected call: ${joined}`);
+    };
+  }
+
+  test("active path: id in the active set → status active; permission/form never called", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeOutput: JSON.stringify({ data: { ses_on: { type: "running" } } }),
+      usageOutput: JSON.stringify({ data: { window: { measured: 75000, limit: 150000 } } }),
+    });
+    const result = await getSessionStatus("ses_on", { execImpl });
+    assert.strictEqual(result.status, "active");
+    assert.strictEqual(result.contextPct, 50);
+    assert(calls.some((c) => c.includes("/api/session/active")), "active endpoint called");
+    assert(calls.some((c) => c.includes("/context/usage")), "context usage always called");
+    assert(!calls.some((c) => c.includes("/permission") || c.includes("/form")), "permission/form are never called for an active session");
+  });
+
+  test("pending path: active fails and the form is non-empty → status pending", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeError: new Error("active endpoint broken"),
+      formOutput: JSON.stringify({ data: [{ id: "frm_1" }] }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending");
+    assert.strictEqual(result.contextPct, 50);
+    assert(calls.some((c) => c.includes("/permission")), "permission endpoint called");
+    assert(calls.some((c) => c.includes("/form")), "form endpoint called");
+  });
+
+  test("pending path: active absent and the permission payload is non-empty → status pending", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      permOutput: JSON.stringify({ data: [{ id: "req_1" }] }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending");
+  });
+
+  test("inactive path: active absent and permission/form both empty → status inactive", async () => {
+    const calls = [];
+    const execImpl = makeExec({ calls });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50 });
+    assert(calls.some((c) => c.includes("/context/usage")), "context usage called");
+  });
+
+  test("permission/form failure → degrades to not-pending", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      permError: new Error("permission endpoint broken"),
+      formError: new Error("form endpoint broken"),
+    });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.strictEqual(result.contextPct, 50);
+  });
+
+  test("context failure → contextPct null (status still resolved)", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeError: new Error("active endpoint broken"),
+      usageError: new Error("usage endpoint broken"),
+    });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.strictEqual(result.contextPct, null);
+    assert(calls.some((c) => c.includes("/context/usage")), "context usage call still attempted");
+  });
+
+  test("a malformed context payload → contextPct null (status still resolved)", async () => {
+    const execImpl = makeExec({ usageOutput: "definitely not json" });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.strictEqual(result.contextPct, null);
+  });
+
+  test("blank/missing session id rejects with a clean error without calling execImpl", async () => {
+    let called = 0;
+    const execImpl = async () => { called++; return "{}"; };
+    await assert.rejects(() => getSessionStatus("", { execImpl }), /Cannot get session status/);
+    await assert.rejects(() => getSessionStatus("   ", { execImpl }), /Cannot get session status/);
+    await assert.rejects(() => getSessionStatus(null, { execImpl }), /Cannot get session status/);
+    await assert.rejects(() => getSessionStatus(undefined, { execImpl }), /Cannot get session status/);
+    await assert.rejects(() => getSessionStatus(42, { execImpl }), /Cannot get session status/);
+    assert.strictEqual(called, 0, "execImpl is never called for validation failures");
   });
 });

@@ -94,13 +94,15 @@ Shared keys:
 | `/` | Start regex search (nav + select only) |
 | `n` / `p` | Step between confirmed matches (nav mode) |
 | `c` | Open the commit dialog (all modes) |
+| `?` | Open the keyboard-shortcuts dialog (Esc / ? / Enter to close) — all modes |
+
+Pressing `?` pops a centered modal dialog listing the shortcuts for the current mode — the shared keys always, plus the current mode's keys — scrollable with `j` / `k` / `↑` / `↓`; `Esc` / `?` / `Enter` closes it. The dialog owns the keyboard while open, and it is inert in one-shot mode.
 
 Nav mode — the full key chain:
 
 | Key | Action |
 | --- | --- |
 | `j` / `k`, `↑` / `↓` | Move the cursor line |
-| `Page Up` / `Page Down` | Page up / down |
 | `g` / `G` | Jump to first / last navigable line |
 | `Shift+J` / `Shift+K` | Jump onto the next / previous file header (diff view) |
 | `h` / `l`, `←` / `→` | Pan left / right (`Shift+H` / `Shift+L` jump to the edges) |
@@ -113,7 +115,7 @@ Select mode — movement, copy, steer send:
 
 | Key | Action |
 | --- | --- |
-| `j` / `k`, `↑` / `↓`, `Page Up` / `Page Down` | Move the cursor and extend the selection (anchor = first selected line, head follows the cursor) |
+| `j` / `k`, `↑` / `↓` | Move the cursor and extend the selection (anchor = first selected line, head follows the cursor) |
 | `g` / `G` | Jump to first / last navigable line (extending the selection) |
 | `y` | Copy the selection — `Copied N line(s)` / `Copy failed: …` / `No selection` |
 | `m` | Open the send dialog — steer flow (copies the selection, sends the instruction + a fenced block of the selection) |

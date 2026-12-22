@@ -769,19 +769,22 @@ Config file:
   CLI flags override config file values.
 
 Keyboard shortcuts (watch mode):
-  q         Quit
-  k / Up     Move the cursor up one line
-  j / Down   Move the cursor down one line
-  g         Move the cursor to the first non-blank line
-  G         Move the cursor to the last non-blank line
-  Shift+J   Move the cursor to the next file header (diff view)
-  Shift+K   Move the cursor to the previous file header (diff view)
-  Page Up   Move the cursor up one page
-  Page Down Move the cursor down one page
-  h / Left   Pan left (show earlier columns)
-  l / Right  Pan right (show later columns)
-  Shift+H   Jump to far left of content
-  Shift+L   Jump to far right of content
+  q / Ctrl+C           Quit (any mode)
+  v / i                Toggle select / app mode (exits back to nav from select/app)
+  Esc                  Exit select/app to nav (in nav: clears an active search)
+  ?                    Open the keyboard-shortcuts dialog (Esc / ? / Enter closes)
+  /                    Search (nav + select) — n / p step between matches; Esc clears
+  j / k / ↑ / ↓        Move the cursor
+  g / G                Jump to the first / last navigable line
+  Shift+J / Shift+K    Next / previous file header (diff view)
+  h / l                Pan left / right (← / → too); Shift+H / Shift+L jump to the edges
+  a / A                Stage file under cursor / stage all (nav); app mode: a opens the attach picker
+  e                    Open the file under the cursor in the editor
+  c                    Open the commit dialog (all modes)
+  m                    Send prompt (nav: text flow; select: steer flow)
+  y                    Copy the selection (select mode)
+
+  Note: pan keys are inert in word-wrap mode.
 
 Examples:
   difflux

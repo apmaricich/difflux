@@ -160,7 +160,9 @@ function truncateTitle(text, width) {
  * inputs, computes the box geometry (clamped so the box never exceeds the
  * terminal bounds) and renders each box line as a plain string. ANSI escapes
  * inside the returned raw lines are allowed; the caller is responsible for
- * absolute-positioning the box on screen. Never throws.
+ * absolute-positioning the box on screen. In the ready state the box also
+ * renders a dim "Press n to create a new session" line above the hint row
+ * (hidden in the loading/creating/error states, where "n" is inert). Never throws.
  * @param {object|null} [rawOpts] - Dialog options (non-object input is treated as {}).
  * @param {Array<{id: string, title: string, updated: number, running: boolean}>} [options.sessions] - Sessions to list.
  * @param {number} [options.sessionIndex=0] - Selected session index (clamped to the list).
@@ -202,9 +204,10 @@ export function formatOpencodeDialog(rawOpts = {}) {
     width = Math.min(width, colsN);
     const innerWidth = Math.max(0, width - BOX_CHROME);
 
-    // Rows rendered inside the box: title, session area, blank, hint.
-    // The session area shows one dim status row while loading/empty, the
-    // red error row while in error, or the session rows when ready.
+    // Rows rendered inside the box: title, session area, blank, the
+    // new-session hint line (ready state only), hint. The session area shows
+    // one dim status row while loading/empty, the red error row while in
+    // error, or the session rows when ready.
     const sessionAreaRows = [];
     if (isLoading || isCreating) {
       sessionAreaRows.push({ text: isCreating ? "Creating a session…" : "Loading sessions…", kind: "dim" });
@@ -220,7 +223,11 @@ export function formatOpencodeDialog(rawOpts = {}) {
       }
     }
 
-    const height = BOX_FIXED_ROWS + sessionAreaRows.length;
+    // The ready state offers session creation — a dim line telling the user
+    // they can press "n". Not shown in loading/creating/error states (where
+    // "n" is inert).
+    const showCreateLine = !isError && !isLoading && !isCreating;
+    const height = BOX_FIXED_ROWS + sessionAreaRows.length + (showCreateLine ? 1 : 0);
 
     // Center the box on both axes, clamping so it never leaves the screen.
     let left = Math.floor((colsN - width) / 2); // eslint-disable-line no-magic-numbers
@@ -303,6 +310,15 @@ export function formatOpencodeDialog(rawOpts = {}) {
     const blankContent = errorContent ? truncateLineToWidth(errorContent, innerWidth) : "";
     const blankLine = `${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth(truncateLineToWidth(blankContent, innerWidth), innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`;
     rawLines.push(padLineToWidth(blankLine, width));
+
+    // New-session line (ready state only): a small dim line telling the user
+    // they can press "n" to create a new session. Mirrors the hint row's
+    // shape; the hint row stays the line above the bottom border.
+    if (showCreateLine) {
+      const createContent = `${ANSI.DIM}Press n to create a new session${ANSI.RESET}`;
+      const createLine = `${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth(truncateLineToWidth(createContent, innerWidth), innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`;
+      rawLines.push(padLineToWidth(createLine, width));
+    }
 
     // Hint row.
     const hintLine = `${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth(truncateLineToWidth(hintContent, innerWidth), innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`;

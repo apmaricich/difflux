@@ -18,11 +18,43 @@ describe("formatOpencodeDialog", () => {
     const dialog = formatOpencodeDialog({ sessions: makeSessions(), sessionIndex: 1, cols: 80, rows: 24 });
     const width = Math.min(64, Math.max(24, 80 - 4));
     assert.strictEqual(dialog.width, width);
-    assert.strictEqual(dialog.height, 3 + 5); // 2 borders + title + 3 session rows + blank + hint
+    assert.strictEqual(dialog.height, 3 + 6); // 2 borders + title + 3 session rows + blank + create line + hint
     assert.strictEqual(dialog.lines, dialog.rawLines.length);
     assert.strictEqual(dialog.left, Math.floor((80 - width) / 2));
     assert.strictEqual(dialog.top, Math.floor((24 - dialog.height) / 2));
     assert.strictEqual(dialog.lines, dialog.height);
+  });
+
+  test("ready state renders the 'Press n to create a new session' line above the hint row", () => {
+    const dialog = formatOpencodeDialog({ sessions: makeSessions(), sessionIndex: 1, cols: 80, rows: 24 });
+    const createLine = dialog.rawLines.find((line) => VISIBLE(line).includes("Press n to create a new session"));
+    assert.ok(createLine, "the create line is rendered");
+    assert.ok(createLine.includes("\x1b[2m"), "the create line is dim");
+    const hintLine = dialog.rawLines[dialog.rawLines.length - 2];
+    const bottomBorder = dialog.rawLines[dialog.rawLines.length - 1];
+    assert.ok(VISIBLE(hintLine).includes("j/k select"), "the hint row still sits above the bottom border");
+    assert.ok(dialog.rawLines.indexOf(createLine) < dialog.rawLines.indexOf(hintLine), "the create line sits above the hint row");
+    assert.ok(dialog.rawLines.indexOf(hintLine) < dialog.rawLines.indexOf(bottomBorder), "the hint row sits above the bottom border");
+    assert.ok(dialog.height >= dialog.rawLines.length, "the box height covers the rendered lines");
+  });
+
+  test("loading/creating/error states do not render the create line", () => {
+    for (const opts of [
+      { sessions: [], loading: true, sessionIndex: 0, cols: 80, rows: 24 },
+      { sessions: [], creating: true, sessionIndex: 0, cols: 80, rows: 24 },
+      { sessions: [], error: "boom", sessionIndex: 0, cols: 80, rows: 24 },
+    ]) {
+      const dialog = formatOpencodeDialog(opts);
+      for (const line of dialog.rawLines) {
+        assert.ok(!VISIBLE(line).includes("Press n to create a new session"), `no create line in ${JSON.stringify(opts)}: ${VISIBLE(line)}`);
+      }
+    }
+  });
+
+  test("empty ready state still renders the create line", () => {
+    const dialog = formatOpencodeDialog({ sessions: [], sessionIndex: 0, cols: 80, rows: 24 });
+    const createLine = dialog.rawLines.find((line) => VISIBLE(line).includes("Press n to create a new session"));
+    assert.ok(createLine, "the create line is rendered even with no sessions");
   });
 
   test("every rendered line fits the terminal width (80x24 and 30x10)", () => {

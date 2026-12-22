@@ -194,6 +194,52 @@ describe("readConfig highlight", () => {
   });
 });
 
+describe("readConfig diffMode", () => {
+  let tmpDir;
+  let configPath;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-diffmode-"));
+    configPath = resolve(tmpDir, "config.json");
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("default diffMode is grouped when the config file is missing", () => {
+    const config = readConfig(resolve(tmpDir, "nonexistent.json"));
+    assert.strictEqual(config.diffMode, "grouped");
+    assert.strictEqual(config.context, 0);
+    assert.strictEqual(config.highlight, "lineBG");
+  });
+
+  test("valid diffMode values are accepted", () => {
+    for (const value of ["grouped", "stacked"]) {
+      writeFileSync(configPath, JSON.stringify({ diffMode: value }));
+      const config = readConfig(configPath);
+      assert.strictEqual(config.diffMode, value);
+    }
+  });
+
+  test("invalid diffMode values throw descriptive error", () => {
+    const invalidValues = ["pair", "stack", "paired", "", 42, true, null, {}, []];
+    for (const value of invalidValues) {
+      writeFileSync(configPath, JSON.stringify({ diffMode: value }));
+      assert.throws(
+        () => readConfig(configPath),
+        (err) => {
+          assert.match(err.message, /"diffMode"/);
+          assert.match(err.message, /grouped/);
+          assert.match(err.message, /stacked/);
+          return true;
+        },
+        `expected error for diffMode=${JSON.stringify(value)}`,
+      );
+    }
+  });
+});
+
 describe("stale hunkDisplay silently ignored", () => {
   let tmpDir;
   let configPath;
@@ -398,6 +444,45 @@ describe("parseArgs --no-syntax flag", () => {
     writeFileSync(configPath, JSON.stringify({ syntaxHighlight: false }));
     const result = parseArgs(["node", "difflux", `--config=${configPath}`]);
     assert.strictEqual(result.syntaxHighlight, false);
+  });
+});
+
+describe("parseArgs --stacked flag", () => {
+  let tmpDir;
+
+  before(() => {
+    tmpDir = mkdtempSync(resolve(tmpdir(), "difflux-test-config-stacked-"));
+  });
+
+  after(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("default diffMode is grouped when the flag is absent", () => {
+    const configPath = resolve(tmpDir, "nonexistent.json");
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`]);
+    assert.strictEqual(result.diffMode, "grouped");
+  });
+
+  test("--stacked forces diffMode to stacked even when the config says grouped", () => {
+    const configPath = resolve(tmpDir, "config-grouped.json");
+    writeFileSync(configPath, JSON.stringify({ diffMode: "grouped" }));
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`, "--stacked"]);
+    assert.strictEqual(result.diffMode, "stacked");
+  });
+
+  test("config-driven diffMode is respected when the flag is absent", () => {
+    const configPath = resolve(tmpDir, "config-stacked.json");
+    writeFileSync(configPath, JSON.stringify({ diffMode: "stacked" }));
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`]);
+    assert.strictEqual(result.diffMode, "stacked");
+  });
+
+  test("--stacked combined with a config that says stacked stays stacked", () => {
+    const configPath = resolve(tmpDir, "config-stacked-flag.json");
+    writeFileSync(configPath, JSON.stringify({ diffMode: "stacked" }));
+    const result = parseArgs(["node", "difflux", `--config=${configPath}`, "--stacked"]);
+    assert.strictEqual(result.diffMode, "stacked");
   });
 });
 

@@ -217,6 +217,7 @@ Full key-by-key details (cursor anchoring, search behavior, staged/untracked ren
 | `--config=PATH` | Read config from a different file |
 | `--word-wrap` | Force word wrap on (overrides the config value; no `--no-word-wrap`) |
 | `--no-syntax` | Disable syntax highlighting (forces `syntaxHighlight` off; no `--syntax` to enable) |
+| `--stacked` | Force the stacked (paired) hunk rendering — overrides the config's `diffMode` |
 
 Usage examples: `difflux`, `difflux tree`, `difflux ui src`, `difflux --watch src`, `difflux --context=3`.
 
@@ -228,7 +229,7 @@ Each diff line shows old and new line numbers in a gutter, separated by `│`: `
 
 ### Hunk rendering
 
-Changed lines render stacked — one line per paired deletion and one per paired addition (no word-level diff). With syntax highlighting on (the default), the code is syntax-highlighted in every mode, and the line identity is rendered per the `highlight` setting:
+Changed lines render **grouped** by default — within each hunk block, all deletions (red) render first, then all additions (green), each with side-by-side old/new line numbers and the gutter shape unchanged (no word-level diff). `diffMode: "stacked"` in the config file (or the `--stacked` CLI flag) restores the older paired deletion/addition interleaved rendering. With syntax highlighting on (the default), the code is syntax-highlighted in every mode, and the line identity is rendered per the `highlight` setting:
 
 - `"lineNumberFG"` — the gutter numbers are colored red (deletion) or green (addition); the code is syntax-highlighted on a plain background.
 - `"gutterBG"` — the entire gutter region (both number cells, separator, and spacing) is filled with a solid red or green background with dark text; the code is syntax-highlighted on a plain background.
@@ -253,7 +254,7 @@ A `.diffluxignore` file in the working directory lists gitignore-style patterns 
 
 ### Config file
 
-Difflux reads defaults from `~/.config/difflux/config.json`. A missing or empty file is fine (defaults apply). Eight settings:
+Difflux reads defaults from `~/.config/difflux/config.json`. A missing or empty file is fine (defaults apply). Nine settings:
 
 | Setting | Default | Notes |
 | --- | --- | --- |
@@ -262,11 +263,12 @@ Difflux reads defaults from `~/.config/difflux/config.json`. A missing or empty 
 | `treeIndent` | `3` | Characters inserted after the connector glyph in the tree view — `0`–`10`. No CLI flag. |
 | `syntaxHighlight` | `true` | Syntax-highlight code in the diff view (JS/TS/JSX, JSON, Clojure, Rust, Python, Bash, Lua, Swift). `--no-syntax` forces it off. |
 | `highlight` | `"lineBG"` | Line-identity highlight: `"lineNumberFG"` (numbers colored red/green), `"gutterBG"` (solid red/green background filled over the whole gutter region), `"lineBG"` (subtle dark red/green background filled over the whole line — default). Ignored when `syntaxHighlight` is off. No CLI flag. |
+| `diffMode` | `"grouped"` | Hunk line ordering — `"grouped"` (default) renders all deletions then all additions per block; `"stacked"` renders the paired deletion/addition interleaved rendering. `--stacked` forces `"stacked"`. Diff view only (tree view unaffected). |
 | `typewriterCursor` | `false` | Keep the cursor anchored to the middle of the visible window (watch mode). No CLI flag. |
 | `wordWrap` | `false` | Wrap lines to the terminal width instead of panning — watch mode and one-shot output (TTY only; piped output stays raw). `--word-wrap` forces it on. |
 | `sidebarWidth` | `30` | Sidebar columns — `16`–`60`, clamped so the main pane keeps ≥40 columns; the sidebar hides entirely below 100-column terminals (bottom bar shows `(sidebar hidden)`). No CLI flag. |
 
-`--context` overrides the config's `context`; `--word-wrap` forces `wordWrap` on regardless of the config value; `--no-syntax` forces `syntaxHighlight` off. `--config=PATH` points at a different file (useful for tests or alternate setups).
+`--context` overrides the config's `context`; `--word-wrap` forces `wordWrap` on regardless of the config value; `--no-syntax` forces `syntaxHighlight` off; `--stacked` forces `diffMode` to `"stacked"`. `--config=PATH` points at a different file (useful for tests or alternate setups).
 
 Display help: `difflux --help`.
 

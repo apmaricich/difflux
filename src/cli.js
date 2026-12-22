@@ -94,6 +94,7 @@ export function parseArgs(argv) {
   const isWatchMode = booleanFlags.has("watch");
   const isWordWrapRequested = booleanFlags.has("word-wrap");
   const isNoSyntaxRequested = booleanFlags.has("no-syntax");
+  const isStackedRequested = booleanFlags.has("stacked");
 
   // --interval= requires a finite positive integer in [MIN_INTERVAL_MS, MAX_INTERVAL_MS].
   const intervalRaw = flags.get("interval");
@@ -125,6 +126,10 @@ export function parseArgs(argv) {
   // --no-syntax forces the config file's syntaxHighlight to false; otherwise
   // the config file's value (default true) is used.
   const syntaxHighlight = !isNoSyntaxRequested && config.syntaxHighlight;
+
+  // --stacked forces the config file's diffMode to "stacked"; otherwise the
+  // config file's value (default "grouped") is used.
+  const diffMode = isStackedRequested ? "stacked" : config.diffMode;
 
   // --context= overrides the config file's context value.
   const contextRaw = flags.get("context");
@@ -176,6 +181,7 @@ export function parseArgs(argv) {
     treeIndent,
     syntaxHighlight,
     highlight: config.highlight,
+    diffMode,
     typewriterCursor,
     sidebarWidth,
     wordWrap,

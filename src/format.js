@@ -116,11 +116,12 @@ function parseHunks(lines) {
  * Format a single diff file with color, line numbers, and hunk elision.
  * @param {string} file - Raw diff content for one file.
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
- * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode; when false, output is identical to the pre-highlighting stacked rendering.
+ * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode; when false, output is identical to the pre-highlighting grouped rendering.
  * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG" colors the gutter numbers red/green per side; "gutterBG" fills the whole gutter region with a solid red/green background; "lineBG" (the default) fills the whole line (gutter + code) with a subtle dark red/green background. Ignored when syntaxHighlight is false.
+ * @param {string} [diffMode="grouped"] - Line ordering within a block: "grouped" (the default) renders all deletions in old-line order, then all additions in new-line order; "stacked" renders each paired deletion/addition as a deletion-then-addition pair, then the unpaired lines. Trailing metadata lines render after the block in both modes.
  * @returns {string} Formatted file diff.
  */
-function formatFile(file, statusMap, syntaxHighlight = true, highlight = "lineBG") {
+function formatFile(file, statusMap, syntaxHighlight = true, highlight = "lineBG", diffMode = "grouped") {
   const lines = file.split(/\r?\n/);
 
   // Extract display path (use b/ path for renames)
@@ -253,15 +254,24 @@ function formatFile(file, statusMap, syntaxHighlight = true, highlight = "lineBG
 
     const flushBlock = () => {
       if (!current) return;
-      const pairs = Math.min(current.deletions.length, current.additions.length);
-      for (let k = 0; k < pairs; k++) {
-        formattedLines.push(...renderPair(current.deletions[k], current.additions[k]));
-      }
-      for (let k = pairs; k < current.deletions.length; k++) {
-        formattedLines.push(renderDeletion(current.deletions[k]));
-      }
-      for (let k = pairs; k < current.additions.length; k++) {
-        formattedLines.push(renderAddition(current.additions[k]));
+      if (diffMode === "grouped") {
+        for (const deletion of current.deletions) {
+          formattedLines.push(renderDeletion(deletion));
+        }
+        for (const addition of current.additions) {
+          formattedLines.push(renderAddition(addition));
+        }
+      } else {
+        const pairs = Math.min(current.deletions.length, current.additions.length);
+        for (let k = 0; k < pairs; k++) {
+          formattedLines.push(...renderPair(current.deletions[k], current.additions[k]));
+        }
+        for (let k = pairs; k < current.deletions.length; k++) {
+          formattedLines.push(renderDeletion(current.deletions[k]));
+        }
+        for (let k = pairs; k < current.additions.length; k++) {
+          formattedLines.push(renderAddition(current.additions[k]));
+        }
       }
       for (const meta of current.trailing) {
         formattedLines.push(renderMetadata(meta));
@@ -343,10 +353,11 @@ function buildSummary(files) {
  * @param {Map<string, string>} [statusMap] - Optional path -> status letter map.
  * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode.
  * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG", "gutterBG", or "lineBG" (default). Ignored when syntaxHighlight is false.
+ * @param {string} [diffMode="grouped"] - Line ordering within a block, forwarded to formatFile: "grouped" renders all deletions then all additions; "stacked" renders paired deletion/addition interleaved, then unpaired lines.
  * @returns {string} Formatted body.
  */
-function renderDiffBody(files, statusMap, syntaxHighlight = true, highlight = "lineBG") {
-  return files.map((file) => formatFile(file, statusMap, syntaxHighlight, highlight)).join("\n\n\n");
+function renderDiffBody(files, statusMap, syntaxHighlight = true, highlight = "lineBG", diffMode = "grouped") {
+  return files.map((file) => formatFile(file, statusMap, syntaxHighlight, highlight, diffMode)).join("\n\n\n");
 }
 
 /**
@@ -400,9 +411,10 @@ function buildCombinedSummary(diff, untracked) {
  * @param {{files?: Array<{path: string, additions: number, kind: string}>, blocks?: string}} [untracked] - Optional untracked-files bundle; its blocks are parsed and rendered after the tracked files.
  * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode.
  * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG", "gutterBG", or "lineBG" (default). Ignored when syntaxHighlight is false.
+ * @param {string} [diffMode="grouped"] - Line ordering within a block: "grouped" renders all deletions in old-line order then all additions in new-line order; "stacked" renders each paired deletion/addition as a deletion-then-addition pair, then the unpaired lines.
  * @returns {string} Formatted, colorized diff.
  */
-export function formatDiffOutput(diff, statusMap = null, untracked = null, syntaxHighlight = true, highlight = "lineBG") {
+export function formatDiffOutput(diff, statusMap = null, untracked = null, syntaxHighlight = true, highlight = "lineBG", diffMode = "grouped") {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -414,7 +426,7 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null, synta
   }
 
   const summary = buildCombinedSummary(diff, untracked);
-  const body = renderDiffBody(files, statusMap, syntaxHighlight, highlight);
+  const body = renderDiffBody(files, statusMap, syntaxHighlight, highlight, diffMode);
 
   return `${summary}\n\n${body}\n`;
 }
@@ -435,9 +447,10 @@ export function formatDiffOutput(diff, statusMap = null, untracked = null, synta
  * @param {Set<string>} [stagedSet] - Optional set of repo-relative paths of files currently staged in the index.
  * @param {boolean} [syntaxHighlight=true] - When true, code lines are syntax-highlighted (when the language is detected) and the line-identity rendering follows the `highlight` mode.
  * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG", "gutterBG", or "lineBG" (default). Ignored when syntaxHighlight is false.
+ * @param {string} [diffMode="grouped"] - Line ordering within a block: "grouped" renders all deletions in old-line order then all additions in new-line order; "stacked" renders each paired deletion/addition as a deletion-then-addition pair, then the unpaired lines.
  * @returns {string} Formatted body.
  */
-export function formatDiffBody(diff, statusMap = null, untracked = null, stagedSet = null, syntaxHighlight = true, highlight = "lineBG") {
+export function formatDiffBody(diff, statusMap = null, untracked = null, stagedSet = null, syntaxHighlight = true, highlight = "lineBG", diffMode = "grouped") {
   const combined = combineDiffAndBlocks(diff, untracked);
   if (!combined) {
     return diff;
@@ -449,7 +462,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, stagedS
   }
 
   if (!stagedSet || !stagedSet.size) {
-    return renderDiffBody(files, statusMap, syntaxHighlight, highlight);
+    return renderDiffBody(files, statusMap, syntaxHighlight, highlight, diffMode);
   }
 
   // Files from the untracked bundle carry no git status, so their collapsed
@@ -468,7 +481,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, stagedS
   }
 
   if (!stagedBlocks.length) {
-    return renderDiffBody(files, statusMap, syntaxHighlight, highlight);
+    return renderDiffBody(files, statusMap, syntaxHighlight, highlight, diffMode);
   }
 
   const stagedLines = stagedBlocks.map(({ file, rawPath }) => {
@@ -481,7 +494,7 @@ export function formatDiffBody(diff, statusMap = null, untracked = null, stagedS
 
   const parts = [`Staged:\n${stagedLines.join("\n")}`];
   if (unstagedBlocks.length) {
-    parts.push(renderDiffBody(unstagedBlocks, statusMap, syntaxHighlight, highlight));
+    parts.push(renderDiffBody(unstagedBlocks, statusMap, syntaxHighlight, highlight, diffMode));
     return parts.join("\n\n");
   }
   return parts.join("\n");
@@ -738,6 +751,7 @@ Options:
   --context=N    Number of context lines in diff (default: 0, max: 100)
   --config=PATH  Path to config file (default: ~/.config/difflux/config.json)
   --no-syntax    Disable syntax highlighting (forces syntaxHighlight off)
+  --stacked      Force the stacked (paired) hunk rendering — overrides the config's diffMode
 
 Arguments:
   path  Optional path within the current directory to inspect
@@ -749,6 +763,7 @@ Config file:
     { "treeIndent": 1 }  // tree view connector/indent width in chars (0-10, default: 3)
     { "syntaxHighlight": false }  // syntax highlighting: false disables (default: true, no CLI flag to enable; --no-syntax forces it off)
     { "highlight": "lineBG" }  // line-identity highlight: "lineNumberFG" (numbers colored red/green), "gutterBG" (numbers on a full red/green background), "lineBG" (subtle full-line background — default)
+    { "diffMode": "grouped" }  // hunk line ordering: "grouped" (all deletions, then all additions — default) or "stacked" (paired deletion/addition interleaved)
     { "typewriterCursor": true }  // cursor stays centered in the window (default: false, no CLI flag)
     { "sidebarWidth": 30 }  // sidebar width in columns (16-60, default: 30, no CLI flag)
   CLI flags override config file values.

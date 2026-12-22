@@ -929,7 +929,7 @@ describe("stacked hunk display", () => {
       "@@ -1 +1 @@",
       "-old line",
       "+new line",
-    ]), null, null, false);
+    ]), null, null, false, "lineBG", "stacked");
     const lines = gutterLines(out);
     assert.strictEqual(lines.length, 2, "Paired block should render as two lines");
     assert(lines[0].includes("1 │ —"), "Deletion line should show old number with em dash new column");
@@ -943,7 +943,7 @@ describe("stacked hunk display", () => {
       "@@ -1 +1 @@",
       "-old line",
       "+new line",
-    ]), null, null, false);
+    ]), null, null, false, "lineBG", "stacked");
     const lines = gutterLines(out);
     assert(lines[0].includes("\x1b[31mold line"), "Deletion line should render text red");
     assert(lines[1].includes("\x1b[32mnew line"), "Addition line should render text green");
@@ -955,7 +955,7 @@ describe("stacked hunk display", () => {
       "@@ -1 +1 @@",
       "-old line",
       "+new line",
-    ]), null, null, false);
+    ]), null, null, false, "lineBG", "stacked");
     // A word-level diff would only highlight the changed tokens; a full-line
     // render colors the whole token run, and each line renders separately.
     const lines = gutterLines(out);
@@ -971,7 +971,7 @@ describe("stacked hunk display", () => {
       "-second",
       "+first new",
       "+second new",
-    ]), null, null, false);
+    ]), null, null, false, "lineBG", "stacked");
     const lines = gutterLines(out);
     assert.strictEqual(lines.length, 4, "Two paired lines should render as four lines");
     const deleted = lines.filter((l) => (l.includes("first") || l.includes("second")) && !l.includes("new"));
@@ -990,7 +990,7 @@ describe("stacked hunk display", () => {
       "-line 1",
       "-line 2",
       " line 3",
-    ]), null, null, false);
+    ]), null, null, false, "lineBG", "stacked");
     const lines = gutterLines(out);
     assert(lines.some((l) => l.includes("1 │ —") && l.includes("line 1")), "Unpaired deletion should render alone");
     assert(lines.some((l) => l.includes("2 │ —") && l.includes("line 2")), "Second unpaired deletion should render alone");
@@ -1002,12 +1002,193 @@ describe("stacked hunk display", () => {
       "@@ -1 +1 @@",
       "-old line",
       "+new line",
-    ]), null, null, null, false);
+    ]), null, null, null, false, "lineBG", "stacked");
     assert(out.includes("1 │ —"), "Deletion line should show old number");
     assert(out.includes("— │ 1"), "Addition line should show new number");
     assert(!out.includes("\x1b[9m"), "No strikethrough in stacked mode");
   });
 
+});
+
+describe("grouped hunk display", () => {
+  const diff = (inner) => [
+    "diff --git a/file.txt b/file.txt",
+    "index 111..222 100644",
+    "--- a/file.txt",
+    "+++ b/file.txt",
+    ...inner,
+    "",
+  ].join("\n");
+
+  const gutterLines = (out) => out.split("\n").filter((l) => l.includes("\u2502"));
+
+  test("2-deletion/2-addition block renders deletions first, then additions", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,2 @@",
+      "-first",
+      "-second",
+      "+first new",
+      "+second new",
+    ]), null, null, false);
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 4, "Block should render one line per line");
+    assert(lines[0].includes("first") && !lines[0].includes("new"), "First line should be the first deletion");
+    assert(lines[1].includes("second") && !lines[1].includes("new"), "Second line should be the second deletion");
+    assert(lines[2].includes("first new"), "Third line should be the first addition");
+    assert(lines[3].includes("second new"), "Fourth line should be the second addition");
+    assert(lines[0].includes("1 \u2502 \u2014"), "First deletion should show the old number with em dash new column");
+    assert(lines[1].includes("2 \u2502 \u2014"), "Second deletion should show the old number with em dash new column");
+    assert(lines[2].includes("\u2014 \u2502 1"), "First addition should show em dash old column with new number");
+    assert(lines[3].includes("\u2014 \u2502 2"), "Second addition should show em dash old column with new number");
+  });
+
+  test("unpaired deletions render before unpaired additions", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,1 @@",
+      "-line 1",
+      "-line 2",
+      "+line 3",
+    ]), null, null, false);
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 3, "Three lines should render");
+    assert(lines[0].includes("line 1") && lines[0].includes("1 \u2502 \u2014"), "First line should be the first unpaired deletion");
+    assert(lines[1].includes("line 2") && lines[1].includes("2 \u2502 \u2014"), "Second line should be the second unpaired deletion");
+    assert(lines[2].includes("line 3") && lines[2].includes("\u2014 \u2502 1"), "Third line should be the unpaired addition");
+  });
+
+  test("blocks split at a context line each render grouped", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,4 +1,4 @@",
+      "-old1",
+      "-old2",
+      " ctx",
+      "+new1",
+      "+new2",
+    ]), null, null, false);
+    const lines = gutterLines(out);
+    const ctxIdx = lines.findIndex((l) => l.includes("ctx"));
+    assert(ctxIdx !== -1, "Context line should render");
+    assert(lines[0].includes("old1") && lines[1].includes("old2"), "Deletions before the context line should render in old-line order");
+    const after = lines.slice(ctxIdx + 1);
+    assert.strictEqual(after.length, 2, "Additions after the context line should render");
+    assert(after[0].includes("new1") && after[1].includes("new2"), "Additions should render in new-line order");
+  });
+
+  test("trailing metadata still renders after the block", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,2 @@",
+      "-old1",
+      "-old2",
+      "+new1",
+      "+new2",
+      "\\ No newline at end of file",
+    ]), null, null, false);
+    const lines = out.split("\n");
+    const metaIdx = lines.findIndex((l) => l.includes("No newline at end of file"));
+    assert(metaIdx !== -1, "Metadata line should render");
+    const gutterIdx = lines.map((l, i) => (l.includes("\u2502") ? i : -1)).filter((i) => i !== -1);
+    assert.strictEqual(gutterIdx.length, 4, "The block should render four gutter lines");
+    assert(gutterIdx[gutterIdx.length - 1] < metaIdx, "Metadata should render after the block");
+    const lastAddition = gutterIdx[gutterIdx.length - 1];
+    assert(lines[lastAddition].includes("new2"), "Last gutter line should be the second addition");
+  });
+
+  test("grouped rendering under lineNumberFG mode", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,2 @@",
+      "-old1",
+      "-old2",
+      "+new1",
+      "+new2",
+    ]), null, null, true, "lineNumberFG", "grouped");
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 4, "Block should render one line per line");
+    assert(lines[0].includes("\x1b[31m1\x1b[0m \u2502 \u2014"), "Deletion gutter should carry the red old number");
+    assert(lines[1].includes("\x1b[31m2\x1b[0m \u2502 \u2014"), "Second deletion gutter should carry the red old number");
+    assert(lines[2].includes("\u2014 \u2502 \x1b[32m1\x1b[0m"), "Addition gutter should carry the green new number");
+    assert(lines[3].includes("\u2014 \u2502 \x1b[32m2\x1b[0m"), "Second addition gutter should carry the green new number");
+    assert(lines[0].includes("old1") && lines[1].includes("old2"), "Deletions should render first");
+    assert(lines[2].includes("new1") && lines[3].includes("new2"), "Additions should render after deletions");
+  });
+
+  test("grouped rendering under gutterBG mode", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,2 @@",
+      "-old1",
+      "-old2",
+      "+new1",
+      "+new2",
+    ]), null, null, true, "gutterBG", "grouped");
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 4, "Block should render one line per line");
+    assert(lines[0].includes("\x1b[41m\x1b[30m1 \u2502 \u2014"), "Deletion gutter should be filled solid red with dark text");
+    assert(lines[1].includes("\x1b[41m\x1b[30m2 \u2502 \u2014"), "Second deletion gutter should be filled solid red");
+    assert(lines[2].includes("\x1b[42m\x1b[30m\u2014 \u2502 1"), "Addition gutter should be filled solid green with dark text");
+    assert(lines[3].includes("\x1b[42m\x1b[30m\u2014 \u2502 2"), "Second addition gutter should be filled solid green");
+    assert(lines[0].includes("old1") && lines[1].includes("old2"), "Deletions should render first");
+    assert(lines[2].includes("new1") && lines[3].includes("new2"), "Additions should render after deletions");
+  });
+
+  test("grouped rendering under lineBG mode", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,2 @@",
+      "-old1",
+      "-old2",
+      "+new1",
+      "+new2",
+    ]), null, null, true, "lineBG", "grouped");
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 4, "Block should render one line per line");
+    assert(lines[0].startsWith("\x1b[48;2;79;10;10m"), "Deletion line should start with the subtle dark red fill");
+    assert(lines[1].startsWith("\x1b[48;2;79;10;10m"), "Second deletion line should start with the subtle dark red fill");
+    assert(lines[2].startsWith("\x1b[48;2;10;79;10m"), "Addition line should start with the subtle dark green fill");
+    assert(lines[3].startsWith("\x1b[48;2;10;79;10m"), "Second addition line should start with the subtle dark green fill");
+    assert(lines[0].includes("1 \u2502 \u2014"), "Deletion gutter should render plain numbers inside the fill");
+    assert(lines[2].includes("\u2014 \u2502 1"), "Addition gutter should render plain numbers inside the fill");
+  });
+
+  test("grouped rendering with syntaxHighlight off renders full-line red/green text", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,2 @@",
+      "-old1",
+      "-old2",
+      "+new1",
+      "+new2",
+    ]), null, null, false, "lineBG", "grouped");
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 4, "Block should render one line per line");
+    assert(lines[0].includes("\x1b[31mold1"), "Deletion code should render full-line red");
+    assert(lines[1].includes("\x1b[31mold2"), "Second deletion code should render full-line red");
+    assert(lines[2].includes("\x1b[32mnew1"), "Addition code should render full-line green");
+    assert(lines[3].includes("\x1b[32mnew2"), "Second addition code should render full-line green");
+  });
+
+  test("formatDiffBody threads the grouped mode through", () => {
+    const out = formatDiffBody(diff([
+      "@@ -1,2 +1,2 @@",
+      "-old1",
+      "-old2",
+      "+new1",
+      "+new2",
+    ]), null, null, null, false);
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 4, "Block should render four gutter lines");
+    assert(lines[0].includes("old1") && lines[1].includes("old2") && lines[2].includes("new1") && lines[3].includes("new2"), "formatDiffBody should render deletions before additions (grouped default)");
+  });
+
+  test("default render is grouped: deletions appear before additions", () => {
+    const out = formatDiffOutput(diff([
+      "@@ -1,2 +1,2 @@",
+      "-old1",
+      "-old2",
+      "+new1",
+      "+new2",
+    ]), null, null, false);
+    const lines = gutterLines(out);
+    assert.strictEqual(lines.length, 4, "Block should render four gutter lines");
+    assert(lines[0].includes("old1") && lines[1].includes("old2"), "Deletions should render first");
+    assert(lines[2].includes("new1") && lines[3].includes("new2"), "Additions should render after deletions");
+  });
 });
 
 describe("syntax highlighting", () => {

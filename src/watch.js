@@ -24,8 +24,9 @@ import { formatDiffBody, formatDiffSummary, formatTreeOutput, formatTreeSummary 
  * @param {string} [highlight="lineBG"] - Line-identity highlighting mode: "lineNumberFG" (gutter numbers colored red/green), "gutterBG" (solid red/green background over the whole gutter region), "lineBG" (default - a subtle dark red/green background over the whole line). Ignored when syntaxHighlight is false.
  * @param {boolean} [typewriterCursor=false] - When true, the cursor is anchored to the middle of the visible window and the view scrolls to follow it (scroll offset = cursor - middleRow, clamped); when false (default), the cursor only scrolls the view when it reaches the top/bottom edge.
  * @param {boolean} [wordWrap=false] - When true, watch mode renders lines wrapped to the terminal width instead of the pan-based view: the horizontal H x/y indicator is dropped, the pan keys (h/l/Shift+H/Shift+L and the left/right arrows) are inert, search spans are clipped to wrapped rows, and the scroll offset is row-based. The cursor stays a logical line index. When false (default), the view is unchanged.
+ * @param {string} [diffMode="grouped"] - Hunk line ordering within a block: "grouped" (the default) renders all deletions in old-line order, then all additions in new-line order; "stacked" renders each paired deletion/addition as a deletion-then-addition pair, then the unpaired lines. Trailing metadata lines render after the block in both modes. Ignored in tree view.
  */
-export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, syntaxHighlight = true, highlight = "lineBG", typewriterCursor = false, wordWrap = false) {
+export async function runWatch(currentDir, relativeTarget, command, intervalMs, contextLines, hScrollStep = 1, treeIndent = DEFAULT_TREE_INDENT, syntaxHighlight = true, highlight = "lineBG", typewriterCursor = false, wordWrap = false, diffMode = "grouped") {
   const adapter = {
     isTree: command === "tree",
     mainCols: () => getTerminalDimensions().cols,
@@ -47,7 +48,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       ]);
       const untracked = await buildUntrackedDiffBlocks(relativeTarget, currentDir, ignoreFn);
       for (const f of untracked.files) statusMap.set(f.path, "A");
-      return { content: formatDiffBody(output, statusMap, untracked, stagedSet, syntaxHighlight, highlight), summary: formatDiffSummary(output, untracked), commitMessage, branchName };
+      return { content: formatDiffBody(output, statusMap, untracked, stagedSet, syntaxHighlight, highlight, diffMode), summary: formatDiffSummary(output, untracked), commitMessage, branchName };
     },
     renderFrame: (frame) => {
       renderWatchFrame(frame.content, frame.scrollState, frame.commitMessage, frame.summary, frame.folderName, frame.branchName, frame.notice, frame.searchArg, { wrap: wordWrap, mode: frame.mode, selection: frame.selection, attachedTitle: frame.attachedTitle, dot: frame.dot });

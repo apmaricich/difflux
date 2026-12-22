@@ -28,8 +28,9 @@ import { STATUS_BAR_ROWS } from "./constants.js";
  * @param {boolean} [typewriterCursor=false] - When true, the cursor is anchored to the middle of the visible window.
  * @param {boolean} [wordWrap=false] - When true, the main pane wraps to the terminal width instead of panning.
  * @param {number} [sidebarWidth=30] - Requested sidebar width in columns (clamped by renderUiFrame).
+ * @param {string} [diffMode="grouped"] - Hunk line ordering within a block: "grouped" (the default) renders all deletions in old-line order, then all additions in new-line order; "stacked" renders each paired deletion/addition as a deletion-then-addition pair, then the unpaired lines. Trailing metadata lines render after the block in both modes.
  */
-export async function runUi(currentDir, relativeTarget, intervalMs, contextLines, hScrollStep = 1, treeIndent, syntaxHighlight = true, highlight = "lineBG", typewriterCursor, wordWrap, sidebarWidth) {
+export async function runUi(currentDir, relativeTarget, intervalMs, contextLines, hScrollStep = 1, treeIndent, syntaxHighlight = true, highlight = "lineBG", typewriterCursor, wordWrap, sidebarWidth, diffMode = "grouped") {
   let model = [];
 
   /**
@@ -65,7 +66,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
         getCurrentBranch(currentDir),
       ]);
       for (const f of untracked.files) statusMap.set(f.path, "A");
-      const content = formatDiffBody(diffOutput, statusMap, untracked, stagedSet, syntaxHighlight, highlight);
+      const content = formatDiffBody(diffOutput, statusMap, untracked, stagedSet, syntaxHighlight, highlight, diffMode);
       const summary = formatDiffSummary(diffOutput, untracked);
       const changedFiles = parseNumstatOutput(numstatOutput);
       model = buildSidebarModel(changedFiles, untrackedFiles, stagedSet, { indent: treeIndent });

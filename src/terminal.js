@@ -396,7 +396,7 @@ function normalizeSelectionOption(raw) {
  * (gap, right-aligned text) do not inherit the truncated text's styling.
  * Used for the search prompt segment, which may carry ANSI escapes (block
  * cursor, red error) — the plain-text/left-truncation path in
- * renderWatchFrame keeps its existing exact behavior.
+ * renderFrame keeps its existing exact behavior.
  * @param {string} text - Line to truncate (may contain ANSI SGR sequences).
  * @param {number} width - Maximum visible width in columns (including the ellipsis).
  * @returns {string} Truncated text.
@@ -455,74 +455,122 @@ function sanitizeAttachedTitle(value) {
 }
 
 /**
- * Render a watch mode frame with scroll anchoring and status bars.
- * @param {string} content - Content to display.
- * @param {{scrollOffset: number, cursor?: number}} state - Scroll state; the optional absolute `cursor` line (may be undefined) is highlighted.
+ * Normalize the optional sidebar payload into { lines, highlightedIndex, scrollOffset }.
+ * A plain array is treated as `{ lines: sidebar }` (highlightedIndex -1, no
+ * scroll offset). A missing/non-object/empty payload returns null, which the
+ * caller renders as the watch frame (full-width main pane, no file segment).
+ * Never throws.
+ * @param {unknown} raw - Raw sidebar value from options.sidebar.
+ * @returns {{lines: Array<object>, highlightedIndex: number, scrollOffset: number}|null} Sidebar payload, or null when absent or unusable.
+ */
+function normalizeSidebarPayload(raw) {
+  try {
+    if (Array.isArray(raw)) {
+      return { lines: raw, highlightedIndex: -1, scrollOffset: 0 };
+    }
+    if (!raw || typeof raw !== "object") return null;
+    const lines = Array.isArray(raw.lines) ? raw.lines : [];
+    const highlightedIndex = Number.isInteger(raw.highlightedIndex) ? raw.highlightedIndex : -1;
+    const scrollOffset = Number.isFinite(Number(raw.scrollOffset)) ? Math.floor(Number(raw.scrollOffset)) : 0;
+    return { lines, highlightedIndex, scrollOffset };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Render one full frame (top status bar, middle content area, bottom status
+ * bar) — the single implementation behind both the watch frame (no sidebar)
+ * and the two-pane ui frame (sidebar column + 1-column divider + main pane).
+ *
+ * Behavior is driven entirely by `options`:
+ * - `wrap` (default false): wrapped-rows view (buildRowModel rows, scrolling by
+ *   physical rows, horizontal pan forced to zero, pan indicator dropped) vs the
+ *   pan-based view (logical lines, truncation with hScrollOffset).
+ * - `mode` (default "nav"): "nav" | "select" | "app" — its tag (`[NAV]` / `[SEL]` /
+ *   `[APP]`) is prepended to the non-search bottom-bar left segment.
+ * - `selection`: an inclusive { start, end } line-index range (absolute line
+ *   indices into the full content); visible main-pane lines whose absolute index
+ *   falls inside the range are wrapped in the selection fill (replacing the subtle
+ *   lineBG fill, if any, with the slate selection fill) unless they are the cursor
+ *   line, which keeps the full-width reverse video; the bottom bar gains a
+ *   `start–end (N lines)` segment after the line segment.
+ * - `attachedTitle`: an optional attached-session title (sanitized before display)
+ *   shown as an `attached: <title>` segment in the non-search left segment, after
+ *   the line segment and before the selection range segment (omitted when null or blank).
+ * - `notice`: an optional transient notice shown right-aligned in the bottom status
+ *   bar, replacing the "Watching... (q to quit)" text (sanitized before display).
+ * - `search`: an optional search argument ({ query, open, error, matches, counter },
+ *   as built by searchArgumentFor); when provided, visible main-pane lines with spans
+ *   from `search.matches` are highlighted via applyMatchSpans — the cursor line keeps
+ *   its full-width reverse video, with the orange spans on top of it — and the bottom
+ *   status bar's left segment renders the `/query` prompt (bold block cursor while the
+ *   prompt is open, the pre-computed counter, the line position, and the red
+ *   `Invalid regex: <error>` message replacing the counter/line part when the open
+ *   prompt has a broken regex) instead of the branch/[file]/pan segment. The counter
+ *   string is computed by the caller and used verbatim; never import search.js here.
+ * - `sidebar`: `null`/absent → watch behavior (full-width main pane, no file segment);
+ *   a plain array is treated as `{ lines: sidebar }`; an object carries `lines` (model
+ *   lines from buildSidebarModel, plain and already sanitized), `highlightedIndex` (the
+ *   file line to bold + background; -1 = none) and `scrollOffset` (the sidebar's row
+ *   offset, clamped defensively). When a sidebar payload is present, the bottom bar
+ *   gains a file segment after the selection range segment ("(sidebar hidden)" when the
+ *   sidebar is hidden by width, or `./<path>` when the highlighted line is a file with a
+ *   path) before the pan indicator.
+ * - `sidebarWidth` (default 30): the requested sidebar width in columns, clamped via
+ *   effectiveSidebarWidth (the sidebar is hidden below 100 columns and clamped so the
+ *   main pane always keeps at least 40 columns).
+ *
+ * Unified semantics (ui-style guards everywhere): `visibleRows = Math.max(1, dims.rows -
+ * STATUS_BAR_ROWS)`; the cursor is clamped defensively (missing/non-finite → 0, then
+ * clamped to the last line; never a NaN line segment); state mutations
+ * (scrollOffset/hScrollOffset/maxHOffset) are guarded by finite/floor checks and never
+ * throw on weird state objects; non-wrap mode writes `state.scrollOffset` back (wrap
+ * mode writes it too — it is row-based); wrap mode highlights every physical row that
+ * belongs to the cursor's logical line, each highlight gated by cursorRowFor (a line
+ * with no anchored row is never highlighted); the middle rows for no-sidebar render
+ * are written exactly as the watch path did (joined, no empty-string padding), while a
+ * sidebar payload pads the middle rows to exactly `visibleRows` lines
+ * (`?? ""` for missing rows).
+ *
+ * @param {string} content - Content to display (diff body).
+ * @param {{scrollOffset?: number, hScrollOffset?: number, cursor?: number}} state - Main-pane scroll state; the optional absolute `cursor` line (may be undefined or non-finite) is highlighted. The state object is mutated in place (scrollOffset/hScrollOffset/maxHOffset are written back when it is a non-null object).
  * @param {string} commitMessage - The most recent commit message.
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
- * @param {object|null} [search] - Optional search state. When provided, visible lines with spans from `search.matches` are highlighted via applyMatchSpans, including on the cursor line (the cursor line keeps its full-width reverse video, with the orange span sitting on top of it). The bottom status bar's left segment renders the `/query` prompt, the pre-computed counter and the line position — shown whenever a search is active (open or closed), with the bold block cursor added only while the prompt is open and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex — instead of the branch/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here.
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null}} [options] - Optional flags; `wrap` renders the content as wrapped rows instead of the pan-based view (default: false); `mode` is the current mode ("nav" | "select" | "app", default: "nav") and its tag is prepended to the non-search bottom-bar left segment (`[NAV]` / `[SEL]` / `[APP]`); `selection` is the active selection as a sorted inclusive { start, end } line-index range (absolute line indices, 1-indexed in the bottom bar) — visible lines whose absolute index falls inside the range are wrapped in the selection fill (replacing the subtle lineBG fill, if any, with the slate selection fill) unless they are the cursor line, which keeps the full-width reverse video; the bottom bar gains a `start–end (N lines)` segment after the line segment; `attachedTitle` is an optional attached-session title (sanitized before display) shown as an `attached: <title>` segment in the non-search left segment, after the line segment and before the selection range segment (omitted when null or blank). Wrap mode keeps the cursor as a logical line index (highlighting every row that belongs to it), scrolls by physical rows (state.scrollOffset is row-based), clips search spans to each row's visible range, drops the H x/y pan indicator, and forces the horizontal pan to zero.
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number}} [options] - Options driving the render; see above.
  */
-export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
+export function renderFrame(content, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
   const mode = typeof (options && options.mode) === "string" ? options.mode : "nav";
   const selection = normalizeSelectionOption(options && options.selection);
   const attachedTitle = sanitizeAttachedTitle(options && options.attachedTitle);
+  const notice = options && options.notice !== undefined && options.notice !== null ? options.notice : null;
+  const search = options && options.search !== undefined && options.search !== null ? options.search : null;
+  const sidebarPayload = normalizeSidebarPayload(options && options.sidebar);
+  const hasSidebar = sidebarPayload !== null;
+  const sidebarLines = hasSidebar ? sidebarPayload.lines : [];
+  const highlightedIndex = hasSidebar ? sidebarPayload.highlightedIndex : -1;
+  const sidebarOffsetRequested = hasSidebar ? sidebarPayload.scrollOffset : 0;
+  const sidebarWidthRequested = Number.isFinite(Number(options && options.sidebarWidth)) ? Math.floor(Number(options.sidebarWidth)) : DEFAULT_SIDEBAR_WIDTH;
+
   const dims = getTerminalDimensions();
-  const lines = content.split("\n");
+  const lines = typeof content === "string" ? content.split("\n") : [];
   const totalLines = lines.length;
-  // Clamp the cursor defensively: it may be missing or out of range.
+  // Clamp the cursor defensively: it may be missing, non-finite or out of range.
   const cursor = totalLines > 0
-    ? Math.min(Math.max(0, state.cursor ?? 0), totalLines - 1)
+    ? Math.min(Math.max(0, state && Number.isFinite(Number(state.cursor)) ? Math.floor(Number(state.cursor)) : 0), totalLines - 1)
     : null;
-  // Reserve 1 row for top status bar, 1 row for bottom status bar
-  const visibleRows = dims.rows - STATUS_BAR_ROWS;
+  // Reserve 1 row for the top status bar and 1 row for the bottom status bar.
+  const visibleRows = Math.max(1, dims.rows - STATUS_BAR_ROWS);
 
-  let rows = null; // wrap mode only: row model for the full content
-  let visibleLines; // non-wrap: visible logical lines; wrap: visible rows
-  let startLine = 0; // non-wrap only: first visible logical line
-  let maxHOffset;
-  let hScrollOffset;
-
-  if (wrap) {
-    // Wrap-aware path: build the physical row model, then scroll by rows.
-    // Search spans are keyed on absolute logical line indices and clipped to
-    // each row's visible range; the horizontal pan is forced to zero.
-    rows = buildRowModel(lines, dims.cols);
-    const maxRowOffset = Math.max(0, rows.length - visibleRows);
-    const rowOffset = Math.min(Math.max(0, state.scrollOffset ?? 0), maxRowOffset);
-    state.scrollOffset = rowOffset; // row-based scroll offset
-    state.maxHOffset = 0;
-    state.hScrollOffset = 0;
-    visibleLines = rows.slice(rowOffset, rowOffset + visibleRows);
-    maxHOffset = 0;
-    hScrollOffset = 0;
-  } else {
-    // Clamp vertical scroll offset to valid range
-    const maxOffset = Math.max(0, totalLines - visibleRows);
-    startLine = Math.min(Math.max(0, state.scrollOffset), maxOffset);
-
-    // Build visible frame
-    visibleLines = lines.slice(startLine, startLine + visibleRows);
-
-    // Clamp horizontal scroll offset to the widest line in the visible window
-    maxHOffset = maxHorizontalOffset(visibleLines, dims.cols);
-    hScrollOffset = Math.min(Math.max(0, state.hScrollOffset ?? 0), maxHOffset);
-    state.hScrollOffset = hScrollOffset;
-    state.maxHOffset = maxHOffset;
-  }
-
-  // Defensive highlight anchor: the first row of the cursor's logical line
-  // (rows are built by buildRowModel, so this only fails when there is no
-  // highlighted line to anchor to — treat it as no-highlight).
-  const cursorRow = wrap && cursor !== null ? cursorRowFor(rows, cursor) : -1;
-  const noHighlight = wrap ? cursorRow === -1 : false;
-
-  // Top status bar (full width, with optional diff summary)
-  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
+  // Resolve the sidebar block; a hidden or absent sidebar means a full-width main pane.
+  const effSidebarWidth = hasSidebar ? effectiveSidebarWidth(dims.cols, sidebarWidthRequested) : 0;
+  const sidebarHidden = !hasSidebar || effSidebarWidth <= 0;
+  const mainCols = sidebarHidden ? dims.cols : dims.cols - effSidebarWidth - DIVIDER_COLS;
+  const sidebarMaxOffset = Math.max(0, sidebarLines.length - visibleRows);
+  const sidebarOffset = Math.min(Math.max(0, sidebarOffsetRequested), sidebarMaxOffset);
 
   // Search-driven span map: line index → spans, keyed on the absolute line
   // index into the full content (not the visible slice). Matches whose spans
@@ -542,25 +590,100 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     }
   }
 
+  // Build the visible main-pane rows. Wrap mode scrolls by physical rows and
+  // keeps the cursor as a logical line index; non-wrap scrolls by logical lines.
+  const renderedMainRows = [];
+  let maxHOffset;
+  let hScrollOffset;
+  if (wrap) {
+    // Wrap-aware path: build the physical row model, then scroll by rows.
+    // Search spans are keyed on absolute logical line indices and clipped to
+    // each row's visible range; the horizontal pan is forced to zero.
+    const rows = buildRowModel(lines, mainCols);
+    const maxRowOffset = Math.max(0, rows.length - visibleRows);
+    const rowOffset = Math.min(Math.max(0, state && Number.isFinite(Number(state.scrollOffset)) ? Math.floor(Number(state.scrollOffset)) : 0), maxRowOffset);
+    if (state && typeof state === "object") {
+      state.scrollOffset = rowOffset; // row-based scroll offset
+      state.maxHOffset = 0;
+      state.hScrollOffset = 0;
+    }
+    // Defensive highlight anchor: the first row of the cursor's logical line
+    // (rows are built by buildRowModel, so this only fails when there is no
+    // highlighted line to anchor to — treat it as no-highlight).
+    const cursorRow = cursor !== null ? cursorRowFor(rows, cursor) : -1;
+    const noHighlight = cursorRow === -1;
+    for (const row of rows.slice(rowOffset, rowOffset + visibleRows)) {
+      const logicalIndex = row && typeof row === "object" ? row.lineIndex : -1;
+      const spans = logicalIndex >= 0 ? spansByLine.get(logicalIndex) : undefined;
+      const clipped = clipSpansToRow(spans, row ? row.start : 0, row ? row.width : 0);
+      const line = reassertLineBgFill(clipped.length > 0 && row && typeof row.text === "string"
+        ? applyMatchSpans(row.text, clipped)
+        : (row && typeof row.text === "string" ? row.text : ""));
+      if (cursor !== null && !noHighlight && logicalIndex === cursor) {
+        renderedMainRows.push(highlightLine(line, mainCols, 0));
+        continue;
+      }
+      const selected = selection !== null && logicalIndex >= selection.start && logicalIndex <= selection.end;
+      const finalLine = selected ? wrapSelectionFill(line) : line;
+      renderedMainRows.push(padFilledLineToWidth(finalLine, mainCols));
+    }
+    maxHOffset = 0;
+    hScrollOffset = 0;
+  } else {
+    // Clamp vertical scroll offset to valid range.
+    const maxOffset = Math.max(0, totalLines - visibleRows);
+    const startLine = Math.min(Math.max(0, state && Number.isFinite(Number(state.scrollOffset)) ? Math.floor(Number(state.scrollOffset)) : 0), maxOffset);
+    if (state && typeof state === "object") {
+      state.scrollOffset = startLine;
+    }
+    const visibleLines = lines.slice(startLine, startLine + visibleRows);
+
+    // Clamp horizontal scroll offset to the widest line in the visible window
+    maxHOffset = maxHorizontalOffset(visibleLines, mainCols);
+    hScrollOffset = Math.min(Math.max(0, state && Number.isFinite(Number(state.hScrollOffset)) ? Math.floor(Number(state.hScrollOffset)) : 0), maxHOffset);
+    if (state && typeof state === "object") {
+      state.hScrollOffset = hScrollOffset;
+      state.maxHOffset = maxHOffset;
+    }
+    for (let i = 0; i < visibleLines.length; i++) {
+      const absoluteIndex = startLine + i;
+      // The cursor line keeps the full-width reverse video, but like every
+      // other visible line it also gets its match spans wrapped (the orange
+      // span sits on top of the reverse video).
+      const spans = spansByLine.get(absoluteIndex);
+      const line = reassertLineBgFill(spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i]);
+      if (cursor !== null && absoluteIndex === cursor) {
+        renderedMainRows.push(highlightLine(line, mainCols, hScrollOffset));
+        continue;
+      }
+      const selected = selection !== null && absoluteIndex >= selection.start && absoluteIndex <= selection.end;
+      const finalLine = selected ? wrapSelectionFill(line) : line;
+      renderedMainRows.push(padFilledLineToWidth(truncateLineToWidth(finalLine, mainCols, hScrollOffset), mainCols));
+    }
+  }
+
+  // Top status bar (full width, with optional diff summary)
+  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
+
   // Bottom status bar: branch name, cursor line position and the horizontal
   // pan indicator (left), with the watching/quit text right-aligned. The
   // watching text keeps right priority — the left segment is truncated with
-  // an ellipsis on narrow terminals, similar to formatTopStatusBar's
-  // left-truncation-first logic. An optional transient notice (e.g. a staging
-  // result) replaces the watching text; it is sanitized like the other
-  // right-aligned text before display.
+  // an ellipsis first, keeping the same right-priority truncation style as
+  // formatTopStatusBar. An optional transient notice (e.g. a staging result)
+  // replaces the watching text; it is sanitized like the other right-aligned
+  // text before display.
   const rightText = notice === null || notice === undefined
     ? "Watching... (q to quit)"
     : sanitizeForTerminal(notice).replace(/[\r\n]+/g, " ").trim();
 
   // When a search is active, the left segment renders the `/query` prompt
-  // instead of the branch/pan segment: the prompt text (sanitized), the pre-
-  // computed counter and the line position — shown whenever a search is
-  // active (open or closed), with the bold block cursor added only while
-  // the prompt is open. The line segment is kept only when a valid cursor
-  // exists; the branch and pan segments are dropped entirely. When the
-  // prompt is open and the regex is broken, the counter/line part is
-  // replaced by the red `Invalid regex: <error>` message instead.
+  // instead of the branch/[file]/pan segment: the prompt text (sanitized), the
+  // pre-computed counter and the line position — shown whenever a search is
+  // active (open or closed), with the bold block cursor added only while the
+  // prompt is open. The line segment is kept only when a valid cursor exists;
+  // the branch and file/pan segments are dropped entirely. When the prompt
+  // is open and the regex is broken, the counter/line part is replaced by the
+  // red `Invalid regex: <error>` message instead.
   let leftText;
   if (search) {
     const safeQuery = sanitizeForTerminal(search.query ?? "").replace(/[\r\n]+/g, " ").trim();
@@ -582,21 +705,30 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
   } else {
     const branch = branchName ? sanitizeForTerminal(branchName) : "";
     const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
-    let rangeSegment = "";
-    if (selection !== null) {
-      const count = selection.end - selection.start + 1;
-      rangeSegment = `${selection.start + 1}–${selection.end + 1} (${count} ${count === 1 ? "line" : "lines"})`;
-    }
+    const rangeSegment = selection !== null
+      ? `${selection.start + 1}–${selection.end + 1} (${selection.end - selection.start + 1} ${selection.end - selection.start + 1 === 1 ? "line" : "lines"})`
+      : "";
     const attachedSegment = attachedTitle ? `attached: ${attachedTitle}` : "";
-    const panIndicator = maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
-    leftText = [modeTagFor(mode), branch, lineSegment, attachedSegment, rangeSegment, panIndicator].filter(Boolean).join(" · ");
+    let fileSegment = "";
+    if (hasSidebar) {
+      if (sidebarHidden) {
+        fileSegment = "(sidebar hidden)";
+      } else if (highlightedIndex >= 0 && highlightedIndex < sidebarLines.length) {
+        const highlightedLine = sidebarLines[highlightedIndex];
+        if (highlightedLine && highlightedLine.kind === "file" && typeof highlightedLine.path === "string" && highlightedLine.path !== "") {
+          fileSegment = `./${sanitizeForTerminal(highlightedLine.path)}`;
+        }
+      }
+    }
+    const panIndicator = !wrap && maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
+    leftText = [modeTagFor(mode), branch, lineSegment, attachedSegment, rangeSegment, fileSegment, panIndicator].filter(Boolean).join(" · ");
   }
 
   const maxWidth = dims.cols;
   let right = rightText;
   let left = leftText;
   if (right.length > maxWidth - 1) {
-    // Watching text alone is too wide: give it the whole bar and truncate it.
+    // Right-aligned text alone is too wide: give it the whole bar and truncate it.
     // eslint-disable-next-line no-magic-numbers
     right = `${right.slice(0, Math.max(0, maxWidth - 2))}…`;
     left = "";
@@ -629,63 +761,82 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     dims.cols,
   );
 
-  // Set scroll region to content area (rows 2 to dims.rows-1)
-  process.stdout.write(`\x1b[2;${dims.rows - 1}r`);
+  // Assemble the middle rows. Without a sidebar, the rows are written exactly
+  // as the watch path did (joined directly, no empty-row padding). With a
+  // sidebar payload, every row is padded to `visibleRows` lines (`?? ""` for
+  // missing rows) and carries the sidebar column + 1-column divider on the left.
+  let middleRowsText;
+  if (!hasSidebar) {
+    middleRowsText = renderedMainRows.join("\n");
+  } else {
+    const middleRows = [];
+    for (let i = 0; i < visibleRows; i++) {
+      const mainRow = renderedMainRows[i] ?? "";
+      if (!sidebarHidden) {
+        const sidebarRow = renderSidebarRow(sidebarLines[sidebarOffset + i], sidebarOffset + i, effSidebarWidth, highlightedIndex);
+        const divider = `${ANSI.DIM}│${ANSI.RESET}`;
+        middleRows.push(`${sidebarRow}${divider}${mainRow}`);
+      } else {
+        middleRows.push(mainRow);
+      }
+    }
+    middleRowsText = middleRows.join("\n");
+  }
 
-  // Clear screen and render top status bar
+  // Set the scroll region to the content area (rows 2 to dims.rows-1)
+  process.stdout.write(`\x1b[2;${dims.rows - 1}r`);
   process.stdout.write(TERMINAL.CLEAR_SCREEN);
   process.stdout.write(topStatusBar);
-
-  // Move cursor to content area (row 2)
+  // Move cursor to the content area (row 2)
   process.stdout.write("\x1b[2;1H");
-  const renderedLines = [];
-  if (wrap) {
-    // Wrap-aware path: each row is already <= cols wide, so no truncation is
-    // needed — only the search spans are clipped to the row's visible range
-    // before the cursor row gets its full-width reverse video.
-    for (const row of visibleLines) {
-      const logicalIndex = row && typeof row === "object" ? row.lineIndex : -1;
-      const spans = logicalIndex >= 0 ? spansByLine.get(logicalIndex) : undefined;
-      const clipped = clipSpansToRow(spans, row ? row.start : 0, row ? row.width : 0);
-      const line = reassertLineBgFill(clipped.length > 0 && row && typeof row.text === "string"
-        ? applyMatchSpans(row.text, clipped)
-        : (row && typeof row.text === "string" ? row.text : ""));
-      if (cursor !== null && !noHighlight && logicalIndex === cursor) {
-        renderedLines.push(highlightLine(line, dims.cols, 0));
-        continue;
-      }
-      const selected = selection !== null && logicalIndex >= selection.start && logicalIndex <= selection.end;
-      const finalLine = selected ? wrapSelectionFill(line) : line;
-      renderedLines.push(padFilledLineToWidth(finalLine, dims.cols));
-    }
-  } else {
-    for (let i = 0; i < visibleLines.length; i++) {
-      const absoluteIndex = startLine + i;
-      // The cursor line keeps the full-width reverse video, but like every
-      // other visible line it also gets its match spans wrapped (the orange
-      // span sits on top of the reverse video).
-      if (cursor !== null && absoluteIndex === cursor) {
-        const spans = spansByLine.get(absoluteIndex);
-        const line = reassertLineBgFill(spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i]);
-        renderedLines.push(highlightLine(line, dims.cols, hScrollOffset));
-        continue;
-      }
-      const spans = spansByLine.get(absoluteIndex);
-      const line = reassertLineBgFill(spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i]);
-      const selected = selection !== null && absoluteIndex >= selection.start && absoluteIndex <= selection.end;
-      const finalLine = selected ? wrapSelectionFill(line) : line;
-      renderedLines.push(padFilledLineToWidth(truncateLineToWidth(finalLine, dims.cols, hScrollOffset), dims.cols));
-    }
-  }
-  process.stdout.write(renderedLines.join("\n"));
-
-  // Position cursor at bottom status bar (last line)
+  process.stdout.write(middleRowsText);
+  // Position the cursor at the bottom status bar (last line)
   process.stdout.write(`\x1b[${dims.rows};1H`);
   process.stdout.write(bottomStatusBar);
-
-  // Reset scroll region to full screen
+  // Reset the scroll region to the full screen
   process.stdout.write("\x1b[r");
 }
+
+/**
+ * Render a watch mode frame — full-width main pane, no sidebar (no file segment).
+ * Thin wrapper over renderFrame; see renderFrame for the full contract.
+ * @param {string} content - Content to display.
+ * @param {{scrollOffset: number, cursor?: number}} state - Scroll state; the optional absolute `cursor` line (may be undefined) is highlighted.
+ * @param {string} commitMessage - The most recent commit message.
+ * @param {string} [summary] - Optional diff summary shown in the top status bar.
+ * @param {string} folderName - Name of the folder the command was run within.
+ * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
+ * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
+ * @param {object|null} [search] - Optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor).
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle).
+ */
+export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
+  return renderFrame(content, state, commitMessage, summary, folderName, branchName, {
+    wrap: options.wrap,
+    mode: options.mode,
+    selection: options.selection,
+    attachedTitle: options.attachedTitle,
+    notice,
+    search,
+  });
+}
+
+/**
+ * Render the two-pane `difflux ui` frame — sidebar column + 1-column divider +
+ * main pane. Thin wrapper over renderFrame; see renderFrame for the full contract.
+ * @param {string} content - Content to display (diff body).
+ * @param {{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|Array<object>} [sidebar] - Sidebar payload: an object { lines, highlightedIndex, scrollOffset } (lines from buildSidebarModel, plain and already sanitized; highlightedIndex -1 = none) or a plain array treated as `{ lines: sidebar }`.
+ * @param {{scrollOffset: number, maxScrollOffset: number, hScrollOffset: number, maxHOffset: number, cursor?: number, lineCount?: number}} state - Main-pane scroll state (same shape as renderWatchFrame's state).
+ * @param {string} commitMessage - The most recent commit message.
+ * @param {string} [summary] - Optional diff summary shown in the top status bar.
+ * @param {string} folderName - Name of the folder the command was run within.
+ * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle).
+ */
+export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
+  return renderFrame(content, state, commitMessage, summary, folderName, branchName, { ...options, sidebar });
+}
+
 
 /**
  * Setup raw terminal input mode with proper fallback.
@@ -840,252 +991,4 @@ export function renderSidebarRow(line, index, width, highlightedIndex) {
     styled = wrapped.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}`);
   }
   return styled;
-}
-
-/**
- * Render the two-pane `difflux ui` frame: full-width top status bar, middle
- * rows (sidebar column + 1-column divider + main pane), and a full-width
- * bottom status bar with the file segment. The main pane reuses the same
- * semantics as renderWatchFrame (non-wrap: slice visible lines, truncate with
- * hScrollOffset, highlight the cursor line; wrap: buildRowModel over the main
- * pane width, scroll by physical rows, highlight every row of the cursor's
- * logical line) but is drawn only within the main-pane column budget.
- * Rendered with no scroll region past the content area; cursor/reset
- * discipline matches renderWatchFrame.
- * @param {string} content - Content to display (diff body).
- * @param {{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}} [sidebar] - Sidebar model: `lines` are the model lines from buildSidebarModel (plain, already sanitized); `highlightedIndex` is the file line to bold + background (-1 = none); `scrollOffset` is the sidebar's row offset (clamped defensively). Array input is accepted and treated as `{ lines: sidebar }`.
- * @param {{scrollOffset: number, maxScrollOffset: number, hScrollOffset: number, maxHOffset: number, cursor?: number, lineCount?: number}} state - Main-pane scroll state (same shape as renderWatchFrame's state).
- * @param {string} commitMessage - The most recent commit message.
- * @param {string} [summary] - Optional diff summary shown in the top status bar.
- * @param {string} folderName - Name of the folder the command was run within.
- * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null}} [options] - `wrap` renders the main pane as wrapped rows (default: false); `sidebarWidth` is the requested sidebar width in columns (default: 30); `mode` is the current mode ("nav" | "select" | "app", default: "nav") — its tag (`[NAV]` / `[SEL]` / `[APP]`) is prepended to the non-search bottom-bar left segment; `selection` is the active selection as a sorted inclusive { start, end } line-index range (absolute line indices) — visible main-pane lines whose absolute index falls inside the range are wrapped in the selection fill (replacing the subtle lineBG fill, if any, with the slate selection fill) unless they are the cursor line, which keeps the full-width reverse video; the bottom bar gains a `start–end (N lines)` segment after the line segment; `attachedTitle` is an optional attached-session title (sanitized before display) shown as an `attached: <title>` segment in the non-search left segment, after the line segment and before the selection range segment (omitted when null or blank). The sidebar is hidden entirely below 100 columns. `notice` is an optional transient notice (sanitized before display) shown right-aligned in the bottom status bar, replacing the "Watching... (q to quit)" text. `search` is an optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor); when provided, visible main-pane lines with spans from `search.matches` are highlighted via applyMatchSpans — the cursor line keeps its full-width reverse video, with the orange spans on top of it — and the bottom status bar's left segment renders the `/query` prompt (with the bold block cursor while the prompt is open, the pre-computed counter, the line position, and the red `Invalid regex: <error>` message replacing the counter/line part when the open prompt has a broken regex) instead of the branch/file/pan segment. The counter string is computed by the caller and used verbatim; never import search.js here. Pass null for both to get the phase-2 behavior byte-for-byte.
- */
-export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
-  const wrap = Boolean(options && options.wrap);
-  const mode = typeof (options && options.mode) === "string" ? options.mode : "nav";
-  const selection = normalizeSelectionOption(options && options.selection);
-  const attachedTitle = sanitizeAttachedTitle(options && options.attachedTitle);
-  const sidebarRequested = Number.isFinite(Number(options && options.sidebarWidth)) ? Math.floor(Number(options.sidebarWidth)) : DEFAULT_SIDEBAR_WIDTH;
-  const notice = options && options.notice !== undefined && options.notice !== null ? options.notice : null;
-  const search = options && options.search !== undefined && options.search !== null ? options.search : null;
-  const dims = getTerminalDimensions();
-  const lines = typeof content === "string" ? content.split("\n") : [];
-  const totalLines = lines.length;
-  // Clamp the cursor defensively: it may be missing or out of range.
-  const cursor = totalLines > 0
-    ? Math.min(Math.max(0, state && Number.isFinite(Number(state.cursor)) ? Math.floor(Number(state.cursor)) : 0), totalLines - 1)
-    : null;
-  // Reserve 1 row for the top status bar and 1 row for the bottom status bar.
-  const visibleRows = Math.max(1, dims.rows - STATUS_BAR_ROWS);
-
-  // Resolve the sidebar block: a plain array is accepted and treated as the
-  // `lines` payload; a missing/null sidebar hides it (full-width main pane).
-  let sidebarLines = [];
-  let highlightedIndex = -1;
-  let sidebarOffset = 0;
-  if (Array.isArray(sidebar)) {
-    sidebarLines = sidebar;
-  } else if (sidebar && typeof sidebar === "object") {
-    if (Array.isArray(sidebar.lines)) sidebarLines = sidebar.lines;
-    highlightedIndex = Number.isInteger(sidebar.highlightedIndex) ? sidebar.highlightedIndex : -1;
-    if (Number.isFinite(Number(sidebar.scrollOffset))) sidebarOffset = Math.floor(Number(sidebar.scrollOffset));
-  }
-  const effSidebarWidth = effectiveSidebarWidth(dims.cols, sidebarRequested);
-  const sidebarHidden = effSidebarWidth <= 0;
-  const mainCols = sidebarHidden ? dims.cols : dims.cols - effSidebarWidth - DIVIDER_COLS;
-  const sidebarMaxOffset = Math.max(0, sidebarLines.length - visibleRows);
-  sidebarOffset = Math.min(Math.max(0, sidebarOffset), sidebarMaxOffset);
-
-  // Search-driven span map: line index → spans, keyed on the absolute line
-  // index into the full content (not the visible slice). Matches whose spans
-  // are missing or empty are ignored; applyMatchSpans validates defensively.
-  const spansByLine = new Map();
-  if (search && Array.isArray(search.matches)) {
-    for (const match of search.matches) {
-      if (!match || typeof match !== "object") continue;
-      if (!Number.isInteger(match.lineIndex) || match.lineIndex < 0) continue;
-      if (!Array.isArray(match.spans) || match.spans.length === 0) continue;
-      const existing = spansByLine.get(match.lineIndex);
-      if (existing) {
-        existing.push(...match.spans);
-      } else {
-        spansByLine.set(match.lineIndex, [...match.spans]);
-      }
-    }
-  }
-
-  // Build the visible main-pane rows. Wrap mode scrolls by physical rows and
-  // keeps the cursor as a logical line index; non-wrap scrolls by logical lines.
-  const renderedMainRows = [];
-  let maxHOffset = 0;
-  let hScrollOffset = 0;
-  if (wrap) {
-    const rows = buildRowModel(lines, mainCols);
-    const maxRowOffset = Math.max(0, rows.length - visibleRows);
-    const rowOffset = Math.min(Math.max(0, state && Number.isFinite(Number(state.scrollOffset)) ? Math.floor(Number(state.scrollOffset)) : 0), maxRowOffset);
-    state.scrollOffset = rowOffset; // row-based scroll offset
-    state.maxHOffset = 0;
-    state.hScrollOffset = 0;
-    const visibleRowsData = rows.slice(rowOffset, rowOffset + visibleRows);
-    for (const row of visibleRowsData) {
-      const logicalIndex = row && typeof row === "object" ? row.lineIndex : -1;
-      const spans = logicalIndex >= 0 ? spansByLine.get(logicalIndex) : undefined;
-      const clipped = clipSpansToRow(spans, row ? row.start : 0, row ? row.width : 0);
-      const line = reassertLineBgFill(clipped.length > 0 && row && typeof row.text === "string"
-        ? applyMatchSpans(row.text, clipped)
-        : (row && typeof row.text === "string" ? row.text : ""));
-      if (cursor !== null && logicalIndex === cursor) {
-        renderedMainRows.push(highlightLine(line, mainCols, 0));
-        continue;
-      }
-      const selected = selection !== null && logicalIndex >= selection.start && logicalIndex <= selection.end;
-      const finalLine = selected ? wrapSelectionFill(line) : line;
-      renderedMainRows.push(padFilledLineToWidth(finalLine, mainCols));
-    }
-  } else {
-    const maxOffset = Math.max(0, totalLines - visibleRows);
-    const startLine = Math.min(Math.max(0, state && Number.isFinite(Number(state.scrollOffset)) ? Math.floor(Number(state.scrollOffset)) : 0), maxOffset);
-    state.scrollOffset = startLine;
-    const visibleLines = lines.slice(startLine, startLine + visibleRows);
-    maxHOffset = maxHorizontalOffset(visibleLines, mainCols);
-    hScrollOffset = Math.min(Math.max(0, state && Number.isFinite(Number(state.hScrollOffset)) ? Math.floor(Number(state.hScrollOffset)) : 0), maxHOffset);
-    state.hScrollOffset = hScrollOffset;
-    state.maxHOffset = maxHOffset;
-    for (let i = 0; i < visibleLines.length; i++) {
-      const absoluteIndex = startLine + i;
-      // The cursor line keeps the full-width reverse video, but like every
-      // other visible line it also gets its match spans wrapped (the orange
-      // span sits on top of the reverse video).
-      const spans = spansByLine.get(absoluteIndex);
-      const line = reassertLineBgFill(spans ? applyMatchSpans(visibleLines[i], spans) : visibleLines[i]);
-      if (cursor !== null && absoluteIndex === cursor) {
-        renderedMainRows.push(highlightLine(line, mainCols, hScrollOffset));
-        continue;
-      }
-      const selected = selection !== null && absoluteIndex >= selection.start && absoluteIndex <= selection.end;
-      const finalLine = selected ? wrapSelectionFill(line) : line;
-      renderedMainRows.push(padFilledLineToWidth(truncateLineToWidth(finalLine, mainCols, hScrollOffset), mainCols));
-    }
-  }
-
-  // Top status bar (full width, with optional diff summary)
-  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
-
-  // Bottom status bar: branch, line position, file segment and the horizontal
-  // pan indicator (left), with the watching/quit text right-aligned. The
-  // watching text keeps right priority — the left segment is truncated with
-  // an ellipsis first, keeping the same right-priority truncation style as
-  // renderWatchFrame. An optional transient notice (e.g. a staging result)
-  // replaces the watching text; it is sanitized like the other right-aligned
-  // text before display.
-  const rightText = notice === null || notice === undefined
-    ? "Watching... (q to quit)"
-    : sanitizeForTerminal(notice).replace(/[\r\n]+/g, " ").trim();
-
-  // When a search is active, the left segment renders the `/query` prompt
-  // instead of the branch/file/pan segment: the prompt text (sanitized), the
-  // pre-computed counter and the line position — shown whenever a search is
-  // active (open or closed), with the bold block cursor added only while the
-  // prompt is open. The line segment is kept only when a valid cursor exists;
-  // the branch and file/pan segments are dropped entirely. When the prompt
-  // is open and the regex is broken, the counter/line part is replaced by the
-  // red `Invalid regex: <error>` message instead.
-  let leftText;
-  if (search) {
-    const safeQuery = sanitizeForTerminal(search.query ?? "").replace(/[\r\n]+/g, " ").trim();
-    leftText = `/${safeQuery}`;
-    if (search.open && search.error) {
-      const safeError = sanitizeForTerminal(search.error).replace(/[\r\n]+/g, " ").trim();
-      leftText += `${ANSI.BOLD}█${ANSI.RESET}  `;
-      leftText += `${ANSI.RED}Invalid regex: ${safeError}${ANSI.RESET}`;
-    } else {
-      if (search.open) {
-        leftText += `${ANSI.BOLD}█${ANSI.RESET}`;
-      }
-      const safeCounter = sanitizeForTerminal(String(search.counter ?? "0/0")).replace(/[\r\n]+/g, " ").trim();
-      leftText += `  ${safeCounter}`;
-      if (cursor !== null) {
-        leftText += ` · line ${cursor + 1}/${totalLines}`;
-      }
-    }
-  } else {
-    const branch = branchName ? sanitizeForTerminal(branchName) : "";
-    const lineSegment = cursor !== null ? `line ${cursor + 1}/${totalLines}` : "";
-    let fileSegment = "";
-    if (sidebarHidden) {
-      fileSegment = "(sidebar hidden)";
-    } else if (highlightedIndex >= 0 && highlightedIndex < sidebarLines.length) {
-      const highlightedLine = sidebarLines[highlightedIndex];
-      if (highlightedLine && highlightedLine.kind === "file" && typeof highlightedLine.path === "string" && highlightedLine.path !== "") {
-        fileSegment = `./${sanitizeForTerminal(highlightedLine.path)}`;
-      }
-    }
-    const attachedSegment = attachedTitle ? `attached: ${attachedTitle}` : "";
-    const panIndicator = !wrap && maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
-    let rangeSegment = "";
-    if (selection !== null) {
-      const count = selection.end - selection.start + 1;
-      rangeSegment = `${selection.start + 1}–${selection.end + 1} (${count} ${count === 1 ? "line" : "lines"})`;
-    }
-    leftText = [modeTagFor(mode), branch, lineSegment, attachedSegment, rangeSegment, fileSegment, panIndicator].filter(Boolean).join(" · ");
-  }
-
-  const maxWidth = dims.cols;
-  let right = rightText;
-  let left = leftText;
-  if (right.length > maxWidth - 1) {
-    // Right-aligned text alone is too wide: give it the whole bar and truncate it.
-    right = `${right.slice(0, Math.max(0, maxWidth - 2))}…`; // eslint-disable-line no-magic-numbers
-    left = "";
-  } else {
-    const leftBudget = Math.max(0, maxWidth - right.length - 1);
-    if (search) {
-      // The search left segment may carry ANSI escapes, so truncate by
-      // visible width instead of raw string length.
-      left = truncateLeftWithEllipsis(left, leftBudget);
-    } else if (left.length > leftBudget) {
-      left = `${left.slice(0, Math.max(0, leftBudget - 1))}…`;
-    }
-  }
-  let bottomVisible;
-  if (search) {
-    // The search left segment carries ANSI escapes; measure visible width.
-    const leftVisible = lineVisibleWidth(left);
-    const gap = Math.max(0, maxWidth - leftVisible - right.length);
-    bottomVisible = truncateLineToWidth(`${left}${" ".repeat(gap)}${right}`, dims.cols);
-  } else {
-    const gap = Math.max(0, maxWidth - left.length - right.length);
-    bottomVisible = `${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
-  }
-  const bottomStatusBar = truncateLineToWidth(
-    `${ANSI.DIM}${bottomVisible}${ANSI.RESET}`,
-    dims.cols,
-  );
-
-  // Assemble the middle rows: sidebar column + divider + main pane.
-  const middleRows = [];
-  for (let i = 0; i < visibleRows; i++) {
-    const mainRow = renderedMainRows[i] ?? "";
-    if (!sidebarHidden) {
-      const sidebarRow = renderSidebarRow(sidebarLines[sidebarOffset + i], sidebarOffset + i, effSidebarWidth, highlightedIndex);
-      const divider = `${ANSI.DIM}│${ANSI.RESET}`;
-      middleRows.push(`${sidebarRow}${divider}${mainRow}`);
-    } else {
-      middleRows.push(mainRow);
-    }
-  }
-
-  // Set the scroll region to the content area (rows 2 to dims.rows-1)
-  process.stdout.write(`\x1b[2;${dims.rows - 1}r`);
-  process.stdout.write(TERMINAL.CLEAR_SCREEN);
-  process.stdout.write(topStatusBar);
-  // Move cursor to the content area (row 2)
-  process.stdout.write("\x1b[2;1H");
-  process.stdout.write(middleRows.join("\n"));
-  // Position the cursor at the bottom status bar (last line)
-  process.stdout.write(`\x1b[${dims.rows};1H`);
-  process.stdout.write(bottomStatusBar);
-  // Reset the scroll region to the full screen
-  process.stdout.write("\x1b[r");
 }

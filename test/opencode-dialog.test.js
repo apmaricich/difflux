@@ -422,7 +422,7 @@ describe("hide/show cursor (overlayRender)", () => {
     }
   };
 
-  test("opens: hides the real cursor and writes no cursor-position write; Esc: restores it", async () => {
+  test("opens: hides the real cursor and writes no cursor-position write; Esc: stays hidden", async () => {
     const writes = [];
     const orig = process.stdout.write;
     process.stdout.write = (chunk) => { writes.push(String(chunk)); return true; };
@@ -451,11 +451,13 @@ describe("hide/show cursor (overlayRender)", () => {
       const hide = hideCount();
       picker.overlayRender();
       assert.strictEqual(hideCount(), hide, "repeated renders do not re-hide the cursor");
-      // Esc closes the dialog — the real cursor is restored, exactly once.
+      // Esc closes the dialog — the closed dialog must never re-show the
+      // cursor (the session's steady state is hidden).
+      const shownBefore = showCount();
       await picker.handleKey("\x1b");
       assert.strictEqual(picker.state.open, false, "dialog is closed");
       picker.overlayRender();
-      assert(showCount() >= 1, "the show-cursor sequence is written after Esc");
+      assert.strictEqual(showCount(), shownBefore, "the closed dialog does not re-show the cursor");
       const shown = showCount();
       picker.overlayRender();
       assert.strictEqual(showCount(), shown, "repeated renders do not re-show the cursor");

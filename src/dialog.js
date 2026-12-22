@@ -342,9 +342,33 @@ export function createCommitDialog({ currentDir, render, scheduleRefresh, git, o
     return false;
   }
 
+  // Cursor visibility around the dialog, tracked so each transition is
+  // written only on change. The session owns the hidden steady state; the
+  // dialog shows the real cursor while open (renderCommitDialog places a
+  // caret in the input row) and hides it on close.
+  let cursorVisible = false;
+
+  function ensureVisible() {
+    if (!cursorVisible) {
+      cursorVisible = true;
+      process.stdout.write("\x1b[?25h");
+    }
+  }
+
+  function ensureHidden() {
+    if (cursorVisible) {
+      cursorVisible = false;
+      process.stdout.write("\x1b[?25l");
+    }
+  }
+
   // Draw the dialog on top of the caller's frame, if it is open.
   function overlayRender() {
-    if (!state.open) return;
+    if (!state.open) {
+      ensureHidden();
+      return;
+    }
+    ensureVisible();
     const dims = getTerminalDimensions();
     renderCommitDialog({ message: state.message, error: state.error, committing: state.committing, staged: state.staged, cols: dims.cols, rows: dims.rows });
   }

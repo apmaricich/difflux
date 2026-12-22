@@ -503,27 +503,28 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
     }
   }
 
-  // Hide/show the real cursor around the dialog. The box's reverse-video row
-  // is the visual indicator, so the blinking block must never sit inside the
-  // band. State transitions are written only on change; a closed dialog keeps
-  // the cursor visible.
-  let cursorHidden = false;
+  // Cursor visibility around the dialog, tracked so each transition is
+  // written only on change. The session owns the hidden steady state; the
+  // picker's box has no input row, so the cursor must stay hidden while the
+  // dialog is open. The flag starts visible (conservative) so the first
+  // ensureHidden() writes the hide transition exactly once.
+  let cursorVisible = true;
+
+  function ensureHidden() {
+    if (cursorVisible) {
+      cursorVisible = false;
+      process.stdout.write("\x1b[?25l");
+    }
+  }
 
   // Draw the dialog on top of the caller's frame, if it is open.
   function overlayRender() {
     try {
       if (!state.open) {
-        // The dialog is closed — the real cursor must be visible again.
-        if (cursorHidden) {
-          cursorHidden = false;
-          process.stdout.write("\x1b[?25h");
-        }
+        ensureHidden();
         return;
       }
-      if (!cursorHidden) {
-        cursorHidden = true;
-        process.stdout.write("\x1b[?25l");
-      }
+      ensureHidden();
       const dims = getTerminalDimensions();
       renderOpencodeDialog({
         sessions: state.sessions,
@@ -1383,31 +1384,38 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
     }
   }
 
-  // Hide/show the real cursor around the dialog. State transitions are written
-  // only on change; a closed dialog keeps the cursor visible. Pick phase hides
-  // the cursor (the selected row is the visual indicator); the message phase
-  // shows it and places it at the end of the typed message (renderSendDialog
-  // writes the absolute position).
-  let cursorHidden = false;
+  // Cursor visibility around the dialog, tracked so each transition is
+  // written only on change. The session owns the hidden steady state. Pick
+  // phase hides the cursor (the selected row is the visual indicator); the
+  // message phase shows it and places it at the end of the typed message
+  // (renderSendDialog writes the absolute position).
+  let cursorVisible = true;
+
+  function ensureVisible() {
+    if (!cursorVisible) {
+      cursorVisible = true;
+      process.stdout.write("\x1b[?25h");
+    }
+  }
+
+  function ensureHidden() {
+    if (cursorVisible) {
+      cursorVisible = false;
+      process.stdout.write("\x1b[?25l");
+    }
+  }
 
   function overlayRender() {
     try {
       if (!state.open) {
-        if (cursorHidden) {
-          cursorHidden = false;
-          process.stdout.write("\x1b[?25h");
-        }
+        ensureHidden();
         return;
       }
       const pickPhase = state.phase !== "message";
       if (pickPhase) {
-        if (!cursorHidden) {
-          cursorHidden = true;
-          process.stdout.write("\x1b[?25l");
-        }
-      } else if (cursorHidden) {
-        cursorHidden = false;
-        process.stdout.write("\x1b[?25h");
+        ensureHidden();
+      } else {
+        ensureVisible();
       }
       const dims = getTerminalDimensions();
       renderSendDialog({

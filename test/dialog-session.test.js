@@ -34,6 +34,23 @@ function setup({ staged = true, commitError = null, onSuccess = null } = {}) {
 }
 
 describe("createCommitDialog", () => {
+  test("the commit dialog shows the cursor on render and hides it on close", async () => {
+    const { dialog } = setup();
+    const writes = [];
+    const orig = process.stdout.write;
+    process.stdout.write = (chunk) => { writes.push(String(chunk)); return true; };
+    try {
+      await dialog.handleKey("c");
+      dialog.overlayRender();
+      assert(writes.join("").includes("\x1b[?25h"), "the commit dialog shows the cursor on render");
+      await dialog.handleKey("\x1b");
+      dialog.overlayRender();
+      assert(writes.join("").includes("\x1b[?25l"), "the commit dialog hides the cursor on close");
+    } finally {
+      process.stdout.write = orig;
+    }
+  });
+
   test("closed + 'c' opens the dialog, renders, and fires the staged-hint check", async () => {
     const { dialog, calls, renders } = setup({ staged: true });
     const handled = await dialog.handleKey("c");

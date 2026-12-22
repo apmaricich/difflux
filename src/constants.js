@@ -37,6 +37,11 @@ export const ANSI = {
   FG_BLACK: "\x1b[30m",
   ORANGE_BG: "\x1b[48;5;208m",
   BG_SELECTION: "\x1b[48;5;236m",
+  // Site-palette truecolor colors (matches the kb3wry.net/difflux site).
+  BG_DEEP: "\x1b[48;2;22;26;36m",
+  FG_TEXT: "\x1b[38;2;221;227;238m",
+  FG_DIM: "\x1b[38;2;139;148;158m",
+  FG_GREEN_DEEP: "\x1b[38;2;63;185;80m",
 };
 
 export const TERMINAL = {

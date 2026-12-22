@@ -50,7 +50,7 @@ export async function runWatch(currentDir, relativeTarget, command, intervalMs, 
       return { content: formatDiffBody(output, statusMap, untracked, stagedSet, syntaxHighlight, highlight), summary: formatDiffSummary(output, untracked), commitMessage, branchName };
     },
     renderFrame: (frame) => {
-      renderWatchFrame(frame.content, frame.scrollState, frame.commitMessage, frame.summary, frame.folderName, frame.branchName, frame.notice, frame.searchArg, { wrap: wordWrap, mode: frame.mode, selection: frame.selection, attachedTitle: frame.attachedTitle });
+      renderWatchFrame(frame.content, frame.scrollState, frame.commitMessage, frame.summary, frame.folderName, frame.branchName, frame.notice, frame.searchArg, { wrap: wordWrap, mode: frame.mode, selection: frame.selection, attachedTitle: frame.attachedTitle, dot: frame.dot });
     },
   };
 

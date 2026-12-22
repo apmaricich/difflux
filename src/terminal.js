@@ -37,49 +37,60 @@ export function getTerminalDimensions() {
 
 /**
  * Format the top status bar text.
- * The bar shows `<folder name>: <commit message>` on the left and the diff
- * summary (file/total counts) right-aligned, so the two never bleed
- * together. Plain text keeps the bar compact and lets it be truncated
- * to maxWidth — the commit message truncates first, the summary wins.
+ * The bar shows the site wordmark on the left — a leading space, the dot
+ * column, the bold "difflux" wordmark, then ` · <folder name>: <commit message>`
+ * — and the diff summary (file/total counts) right-aligned, so the two never
+ * bleed together. The whole bar sits on the site's deep background (#161a24)
+ * and is padded to maxWidth. Left-edge-priority truncation keeps the dot
+ * prefix and truncates the commit message first — the summary wins.
  * @param {string} commitMessage - The most recent commit message.
  * @param {string} [summary] - Optional diff summary (e.g. "3 files changed, +86 -101").
  * @param {number} [maxWidth] - Optional max visible width; text is truncated with an ellipsis.
  * @param {string} folderName - Name of the folder the command was run within (sanitized before display).
+ * @param {boolean} [dot=true] - When false, the dot column renders blank; anything else keeps the dot on.
  * @returns {string} Formatted top status bar.
  */
-export function formatTopStatusBar(commitMessage, summary = null, maxWidth = null, folderName) {
+export function formatTopStatusBar(commitMessage, summary = null, maxWidth = null, folderName, dot = true) {
   const message = commitMessage ? sanitizeForTerminal(commitMessage) : "no commits";
   const summaryText = summary ? sanitizeForTerminal(summary) : "";
-  const leftBase = `${sanitizeForTerminal(folderName)}: ${message}`;
+  const folderText = folderName ? sanitizeForTerminal(folderName) : "";
+  // Explicit false turns the dot off; a missing or non-boolean value keeps it on.
+  const dotOn = dot !== false;
+  const dotCol = dotOn ? `${ANSI.FG_GREEN_DEEP}${ANSI.BOLD}●${ANSI.RESET}` : " ";
+  const leftBase = ` ${dotCol} ${ANSI.FG_TEXT}${ANSI.BOLD}difflux${ANSI.RESET}${ANSI.FG_DIM} · ${folderText}: ${message}${ANSI.RESET}`;
 
   if (!maxWidth) {
-    const content = summaryText ? `${leftBase} · ${summaryText}` : leftBase;
-    return `${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${ANSI.BOLD} ${content} ${ANSI.RESET}`;
+    const content = summaryText
+      ? `${leftBase}${ANSI.FG_DIM} · ${summaryText}${ANSI.RESET}`
+      : leftBase;
+    return `${ANSI.BG_DEEP}${content}${ANSI.RESET}`;
   }
 
+  const max = Math.floor(maxWidth);
   let left = leftBase;
   let right = summaryText;
 
-  if (right.length > maxWidth - 1) {
+  if (right.length > max - 1) {
     // Summary alone is too wide: give it the whole bar and truncate it.
     // Leave one column for the trailing ellipsis.
     // eslint-disable-next-line no-magic-numbers
-    right = `${right.slice(0, Math.max(0, maxWidth - 2))}…`;
+    right = `${right.slice(0, Math.max(0, max - 2))}…`;
     left = "";
   } else {
-    // Truncate the commit message to leave room for the summary,
-    // keeping at least one gap column between the two.
-    // eslint-disable-next-line no-magic-numbers
-    const leftBudget = Math.max(0, maxWidth - right.length - 2);
-    if (left.length > leftBudget) {
-      left = `${left.slice(0, Math.max(0, leftBudget - 1))}…`;
+    // Truncate the left segment (dot + wordmark + folder:message) to leave
+    // room for the summary, keeping at least one gap column between the two.
+    const leftBudget = Math.max(0, max - right.length - 1);
+    if (lineVisibleWidth(left) > leftBudget) {
+      left = truncateRightWithEllipsis(left, leftBudget);
     }
   }
 
-  const gap = Math.max(0, maxWidth - 1 - left.length - right.length);
-  const visible = ` ${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
+  const rightStyled = `${ANSI.FG_DIM}${right}${ANSI.RESET}`;
+  const visible = `${left}${" ".repeat(Math.max(0, max - lineVisibleWidth(left) - lineVisibleWidth(rightStyled)))}${rightStyled}`;
+  const visibleWidth = lineVisibleWidth(visible);
+  const padded = visibleWidth < max ? `${visible}${" ".repeat(max - visibleWidth)}` : visible;
 
-  return `${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${ANSI.BOLD}${visible}${ANSI.RESET}`;
+  return `${ANSI.BG_DEEP}${padded}${ANSI.RESET}`;
 }
 
 
@@ -539,10 +550,13 @@ function normalizeSidebarPayload(raw) {
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number}} [options] - Options driving the render; see above.
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
  */
 export function renderFrame(content, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
+  // Dot on by default; only an explicit false disables it (missing or
+  // non-boolean values are treated as on).
+  const dot = !(options && options.dot === false);
   const mode = typeof (options && options.mode) === "string" ? options.mode : "nav";
   const selection = normalizeSelectionOption(options && options.selection);
   const attachedTitle = sanitizeAttachedTitle(options && options.attachedTitle);
@@ -663,7 +677,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
   }
 
   // Top status bar (full width, with optional diff summary)
-  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName);
+  const topStatusBar = formatTopStatusBar(commitMessage, summary, dims.cols, folderName, dot);
 
   // Bottom status bar: branch name, cursor line position and the horizontal
   // pan indicator (left), with the watching/quit text right-aligned. The
@@ -687,7 +701,10 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
   let leftText;
   if (search) {
     const safeQuery = sanitizeForTerminal(search.query ?? "").replace(/[\r\n]+/g, " ").trim();
-    leftText = `/${safeQuery}`;
+    // The search prompt is the active control — it renders in bright text,
+    // keeping the bold block cursor and the red error as today. The counter
+    // and line position are the supporting segments and stay dim.
+    leftText = `${ANSI.FG_TEXT}/${safeQuery}${ANSI.RESET}`;
     if (search.open && search.error) {
       const safeError = sanitizeForTerminal(search.error).replace(/[\r\n]+/g, " ").trim();
       leftText += `${ANSI.BOLD}█${ANSI.RESET}  `;
@@ -697,9 +714,9 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
         leftText += `${ANSI.BOLD}█${ANSI.RESET}`;
       }
       const safeCounter = sanitizeForTerminal(String(search.counter ?? "0/0")).replace(/[\r\n]+/g, " ").trim();
-      leftText += `  ${safeCounter}`;
+      leftText += `${ANSI.FG_DIM}  ${safeCounter}${ANSI.RESET}`;
       if (cursor !== null) {
-        leftText += ` · line ${cursor + 1}/${totalLines}`;
+        leftText += `${ANSI.FG_DIM} · line ${cursor + 1}/${totalLines}${ANSI.RESET}`;
       }
     }
   } else {
@@ -721,7 +738,13 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
       }
     }
     const panIndicator = !wrap && maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
-    leftText = [modeTagFor(mode), branch, lineSegment, attachedSegment, rangeSegment, fileSegment, panIndicator].filter(Boolean).join(" · ");
+    // The mode tag is the active control (bold bright text); every other
+    // left-side segment stays dim.
+    leftText = `${ANSI.BOLD}${ANSI.FG_TEXT}${modeTagFor(mode)}${ANSI.RESET}`;
+    for (const segment of [branch, lineSegment, attachedSegment, rangeSegment, fileSegment, panIndicator]) {
+      if (!segment) continue;
+      leftText += `${ANSI.FG_DIM} · ${segment}${ANSI.RESET}`;
+    }
   }
 
   const maxWidth = dims.cols;
@@ -739,25 +762,23 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
       // The search left segment may carry ANSI escapes, so truncate by
       // visible width instead of raw string length.
       left = truncateLeftWithEllipsis(left, leftBudget);
-    } else if (left.length > leftBudget) {
-      left = `${left.slice(0, Math.max(0, leftBudget - 1))}…`;
+    } else if (lineVisibleWidth(left) > leftBudget) {
+      left = truncateRightWithEllipsis(left, leftBudget);
     }
   }
 
-  // Bottom bar assembly. The plain-text path keeps its exact legacy
-  // construction (raw-length gap, raw-slice) — the search path measures
-  // visible width instead, since its left segment may carry ANSI escapes.
-  let bottomVisible;
-  if (search) {
-    const leftVisible = lineVisibleWidth(left);
-    const gap = Math.max(0, maxWidth - leftVisible - right.length);
-    bottomVisible = truncateLineToWidth(`${left}${" ".repeat(gap)}${right}`, dims.cols);
-  } else {
-    const gap = Math.max(0, maxWidth - left.length - right.length);
-    bottomVisible = `${left}${" ".repeat(gap)}${right}`.slice(0, maxWidth);
-  }
+  // Bottom bar assembly. Both left segments carry ANSI escapes, so the gap
+  // is measured by visible width. The right-aligned text stays dim and the
+  // bar is wrapped in the deep background, padded out to the full width
+  // inside the wrap.
+  const rightStyled = `${ANSI.FG_DIM}${right}${ANSI.RESET}`;
+  const gap = Math.max(0, maxWidth - lineVisibleWidth(left) - lineVisibleWidth(rightStyled));
+  const assembled = `${left}${" ".repeat(gap)}${rightStyled}`;
+  const padded = lineVisibleWidth(assembled) < maxWidth
+    ? `${assembled}${" ".repeat(maxWidth - lineVisibleWidth(assembled))}`
+    : assembled;
   const bottomStatusBar = truncateLineToWidth(
-    `${ANSI.DIM}${bottomVisible}${ANSI.RESET}`,
+    `${ANSI.BG_DEEP}${padded}${ANSI.RESET}`,
     dims.cols,
   );
 
@@ -808,7 +829,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar (replacing the "Watching..." text). Sanitized before display.
  * @param {object|null} [search] - Optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor).
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle).
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, dot).
  */
 export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, {
@@ -818,6 +839,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     attachedTitle: options.attachedTitle,
     notice,
     search,
+    dot: options.dot,
   });
 }
 
@@ -831,10 +853,10 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle).
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, dot).
  */
 export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
-  return renderFrame(content, state, commitMessage, summary, folderName, branchName, { ...options, sidebar });
+  return renderFrame(content, state, commitMessage, summary, folderName, branchName, { ...options, sidebar, dot: options.dot });
 }
 
 

@@ -24,7 +24,7 @@ Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/diff
 - OpenCode steering — three interaction modes (nav/select/app) in both views, selection mode with clipboard copy (`y`), app mode with an attach picker (`o`) and a send dialog (`m`) that pipes the typed instruction and/or a fenced selection block to a chosen OpenCode session.
 - Exclude files with `.diffluxignore` (gitignore-style patterns).
 - Sanitize terminal control characters from repository content before display.
-- A persistent top bar (folder + latest commit message) and bottom bar (branch, line N/M, pan indicator) in watch mode.
+- A persistent top bar (green flashing dot + bold bright `difflux` wordmark + folder + latest commit message, diff summary right-aligned) and bottom bar (bold bright mode tag, dim branch/line N/M/pan segments, right-aligned watching/notice) in watch mode — both bars sit on the dark site palette (#161a24).
 - An OpenCode TUI plugin that renders the changed-files tree in your sidebar.
 
 ## Install
@@ -77,7 +77,7 @@ Difflux is built for reviewing changes made by an AI agent. The tour:
 
 ## Modes
 
-Difflux runs in one of three interaction modes in both watch and two-pane views. The mode tag (`[NAV]` / `[SEL]` / `[APP]`) heads the bottom bar's left segment (omitted from the search prompt):
+Difflux runs in one of three interaction modes in both watch and two-pane views. The bold bright mode tag (`[NAV]` / `[SEL]` / `[APP]`) heads the bottom bar's left segment (omitted from the search prompt):
 
 - **nav** — the default review mode: the full key surface (cursor, panning, search, staging, commit dialog, editor hand-off, send dialog).
 - **select** — entered with `v`: movement keys extend a selection (anchored at the first selected line, the head follows the cursor); `y` copies the selection, `m` opens the steer send flow. Exit with `v` or `Esc`.
@@ -154,8 +154,8 @@ Difflux can hand a prompt to an OpenCode session — no HTTP plumbing and no con
 
 - **Left sidebar** — the changed-files tree: a flat `Staged:` section, then nested `Modified:` and `Untracked:` trees. The file under the cursor is highlighted (bold + light-gray background) and the sidebar scrolls independently to keep it visible. It is display-only — every key acts on the main pane.
 - **Main pane** — the live diff view with the same cursor and scroll behavior as watch mode; line numbers sit in a `<old> │ <new>` gutter.
-- **Top bar** — the folder name followed by the latest commit message.
-- **Bottom bar** — the branch, the `line N/M` cursor position, the horizontal pan indicator (`H x/y`, dropped in word wrap mode), the file under the cursor as `./<path>`, and `Watching... (q to quit)` on the right.
+- **Top bar** — a green bold flashing dot (#3fb950, 1s on / 1s off; blank dot column when off), the bold bright `difflux` wordmark (#dde3ee), then a dim ` · <folderName>: <commit message>` (#8b949e), with the dim diff summary right-aligned — e.g. `● difflux · myrepo: <commit message>`. One-shot output has no top bar.
+- **Bottom bar** — the bold bright mode tag (`[NAV]` / `[SEL]` / `[APP]`) on the left, then dim segments (branch, the `line N/M` cursor position, attached, range, the file under the cursor as `./<path>`, and the horizontal pan indicator (`H x/y`, dropped in word wrap mode)), with `Watching... (q to quit)` right-aligned in dim — the search prompt renders bright (bold block cursor and red error kept), and a transient notice replaces the watching text. Both bars sit on the dark site palette (#161a24).
 
 The full key surface (nav/select/app) is documented in the [Modes](#modes) section above. The interface-relevant keys: `j` / `k` / `↑` / `↓` move the cursor, `h` / `l` pan, `/` starts regex search — `Enter` confirms, `n` / `p` step between matches, `Esc` clears — `a` / `A` stage files, `e` opens the file in the editor, `c` commits, `m` sends a prompt (see [OpenCode steering](#opencode-steering)), and `q` / `Ctrl+C` quits.
 

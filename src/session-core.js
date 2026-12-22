@@ -13,7 +13,7 @@ import path from "path";
 import chokidar from "chokidar";
 import { stagePath, stageAll } from "./git.js";
 import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
-import { setupRawInput, getTerminalDimensions, lineVisibleWidth } from "./terminal.js";
+import { setupRawInput, getTerminalDimensions, lineVisibleWidth, formatTopStatusBar } from "./terminal.js";
 import { createCommitDialog } from "./dialog.js";
 import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
 import { openEditor } from "./editor.js";
@@ -46,7 +46,7 @@ import {
  * @param {() => number} options.view.mainCols - Main-pane column budget.
  * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs.
  * @param {(ctx: {ignoreFn: Function}) => Promise<{content: string, summary: string, commitMessage: string, branchName: string, sidebarText?: string|null, model?: Array}>} options.view.buildContent - The refresh body; returns the next content + commit/branch/sidebar.
- * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle }.
+ * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, dot }.
  * @param {string} options.currentDir - Working directory.
  * @param {string} options.relativeTarget - Target path to watch.
  * @param {number} options.intervalMs - Polling interval (ms).
@@ -54,7 +54,7 @@ import {
  * @param {number} [options.treeIndent=DEFAULT_TREE_INDENT] - Tree connector/indent width (characters).
  * @param {boolean} [options.typewriterCursor=false] - Anchor the cursor near the middle of the visible window.
  * @param {boolean} [options.wordWrap=false] - Wrap lines to the main-pane width instead of panning.
- * @param {object} [options.io] - Test-seam overrides: { stdin?, stdout?, setupRawInput?, watch?, exit?, getNow? }.
+ * @param {object} [options.io] - Test-seam overrides: { stdin?, stdout?, setupRawInput?, watch?, exit?, getNow?, flashIntervalMs? }. `flashIntervalMs` (number, default 1000) is the cadence at which the header-bar dot toggles — tests inject a small value.
  * @returns {Promise<{close: () => void, getScrollState: () => object}>} Session handle.
  */
 export async function createSession(options = {}) {
@@ -76,6 +76,7 @@ export async function createSession(options = {}) {
     watch: watchFn = chokidar.watch,
     exit = (code) => process.exit(code),
     getNow = () => Date.now(),
+    flashIntervalMs = 1000,
   } = io;
 
   const folderName = path.basename(currentDir) || ".";
@@ -149,6 +150,10 @@ export async function createSession(options = {}) {
     setMode("nav", null);
     render();
   }
+
+  // The header-bar dot (green `●` vs. a blank space). Starts on; flipped by
+  // the flash interval below.
+  let dotOn = true;
 
   // Transient bottom-bar notice shown after a staging action (`a` / `A`) or
   // an editor launch failure. Cleared by the timer below; never cleared by
@@ -225,6 +230,7 @@ export async function createSession(options = {}) {
       mode,
       selection: selectionRange(selection),
       attachedTitle: attachedSession?.title ?? null,
+      dot: dotOn,
     });
     dialog.overlayRender();
     picker.overlayRender();
@@ -417,6 +423,8 @@ export async function createSession(options = {}) {
     let editorError = null;
     try {
       try {
+        // The editor owns the terminal — the real cursor must be visible.
+        stdout.write("\x1b[?25h");
         // Hand the terminal back so the editor gets a cooked tty.
         restoreTerminal();
       } catch (err) {
@@ -430,9 +438,10 @@ export async function createSession(options = {}) {
         }
       }
     } finally {
-      // Re-enter raw mode and clear the guard regardless of the outcome.
+      // Re-enter raw mode, re-hide the cursor, and clear the guard regardless of the outcome.
       restoreTerminal = rawInput();
       editorRunning = false;
+      stdout.write("\x1b[?25l");
     }
     // On success there is no notice — silent resume with a refresh + redraw.
     if (editorError !== null) {
@@ -548,10 +557,27 @@ export async function createSession(options = {}) {
   // Polling loop for index-only changes
   const pollTimer = setInterval(scheduleRefresh, intervalMs);
 
+  // 1-second flash of the header-bar dot — toggles between the green ●
+  // and a blank space each interval so the app shows it is running.
+  // Cleared in close(), the q-quit path and the SIGINT handler.
+  const flashTimer = setInterval(() => {
+    dotOn = !dotOn;
+    if (editorRunning) return;
+    if (dialog.state?.open || picker.state?.open || sendDialog.state?.open) return;
+    if (prevContent === null) return;
+    const dims = getTerminalDimensions();
+    stdout.write(`\x1b[1;1H${formatTopStatusBar(commitMessage, summary, dims.cols, folderName, dotOn)}`);
+  }, flashIntervalMs);
+
   // Keyboard handling. Reassignable: each editor invocation re-creates this
   // closure via setupRawInput() after the editor exits, so every quit /
   // SIGINT path always calls the current cleanup.
   restoreTerminal = rawInput();
+
+  // The session owns the hidden steady state: hide the real cursor so the
+  // frame's top bar shows only the drawn dot, and dialogs / the editor show
+  // it when they own the terminal.
+  stdout.write("\x1b[?25l");
 
   const stdinHandler = async (data) => {
     // While the editor is open nothing is processed — the editor owns the
@@ -619,6 +645,7 @@ export async function createSession(options = {}) {
       stdin.destroy();
       watcher.close();
       clearInterval(pollTimer);
+      clearInterval(flashTimer);
       clearTimeout(refreshTimer);
       exit(0);
       return;
@@ -869,9 +896,11 @@ export async function createSession(options = {}) {
     // The editor owns the signal while it is open (e.g. Ctrl+C aborts the
     // edit) — difflux must not kill itself out from under the editor.
     if (editorRunning) return;
+    stdout.write("\x1b[?25h");
     restoreTerminal();
     watcher.close();
     clearInterval(pollTimer);
+    clearInterval(flashTimer);
     clearTimeout(refreshTimer);
     exit(0);
   }
@@ -891,9 +920,11 @@ export async function createSession(options = {}) {
     process.removeListener("SIGINT", handleSigint);
     process.removeListener("SIGWINCH", handleSigwinch);
     clearInterval(pollTimer);
+    clearInterval(flashTimer);
     clearTimeout(refreshTimer);
     clearTimeout(noticeTimer);
     watcher.close();
+    stdout.write("\x1b[?25h");
     restoreTerminal();
   }
 

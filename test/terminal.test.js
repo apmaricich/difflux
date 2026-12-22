@@ -102,10 +102,12 @@ describe("getTerminalDimensions", () => {
 describe("formatTopStatusBar", () => {
   test("formats with commit message", () => {
     const bar = formatTopStatusBar("fix: resolve terminal size bug", null, null, "myrepo");
+    assert(bar.includes("difflux"), "Should show the wordmark");
     assert(bar.includes("myrepo: fix: resolve terminal size bug"), "Should include commit message");
-    assert(bar.includes("\x1b[48;5;250m"), "Should have light gray background");
-    assert(bar.includes("\x1b[30m"), "Should have black foreground");
-    assert(bar.includes("\x1b[1m"), "Should be bold");
+    assert(bar.includes("\x1b[48;2;22;26;36m"), "Should have the deep background");
+    assert(bar.includes("\x1b[38;2;221;227;238m"), "Should have the bright text foreground");
+    assert(bar.includes("\x1b[1m"), "Wordmark should be bold");
+    assert(bar.includes("\x1b[38;2;63;185;80m\x1b[1m●"), "Dot column should render a green-deep bold dot");
   });
 
   test("formats without commit message", () => {
@@ -128,7 +130,8 @@ describe("formatTopStatusBar", () => {
   describe("formatTopStatusBar with summary", () => {
     test("includes the summary inline when maxWidth is not given", () => {
       const bar = formatTopStatusBar("fix: terminal size", "2 files changed, +3 -2", null, "myrepo");
-      assert(bar.includes("myrepo: fix: terminal size · 2 files changed, +3 -2"), "Bar should show message and summary");
+      const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
+      assert(plain.includes("myrepo: fix: terminal size · 2 files changed, +3 -2"), "Bar should show message and summary");
     });
 
     test("strips ANSI codes from the summary", () => {
@@ -139,18 +142,19 @@ describe("formatTopStatusBar", () => {
       assert(bar.includes("2 files changed, +3 -2"), "Plain summary text should remain");
     });
 
-    test("omits separator when summary is empty", () => {
+    test("omits the summary separator when summary is empty", () => {
       const bar = formatTopStatusBar("fix: bug", "", null, "myrepo");
-      assert(!bar.includes("·"), "Should not show the separator without a summary");
-      assert(bar.includes("myrepo: fix: bug"));
+      const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
+      assert((plain.match(/·/g) || []).length === 1, "Should not show the summary separator without a summary");
+      assert(plain.includes("myrepo: fix: bug"));
     });
 
     test("right-aligns the summary when maxWidth is provided", () => {
       const bar = formatTopStatusBar("fix: terminal size", "2 files changed, +3 -2", 60, "myrepo");
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
-      assert(plain.startsWith(" myrepo: fix: terminal size"), "Message should start the bar");
+      assert(plain.startsWith(" ● difflux · myrepo: "), "Bar starts with the dot column, wordmark and folder");
       assert(plain.endsWith("2 files changed, +3 -2"), "Summary should be right-aligned to the end");
-      assert(!plain.includes("·"), "Right-aligned bar should not use the inline separator");
+      assert(!plain.includes("· 2 files"), "Right-aligned bar should not use the inline separator");
       assert.strictEqual(plain.length, 60, "Bar should fill the width");
     });
 
@@ -180,7 +184,7 @@ describe("formatTopStatusBar", () => {
       const bar = formatTopStatusBar("msg", null, 60, "myrepo");
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
       assert.strictEqual(plain.length, 60, "Bar should fill the terminal width");
-      assert(plain.startsWith(" myrepo: msg"));
+      assert(plain.startsWith(" ● difflux · myrepo: msg"));
     });
 
     test("pads to full width when maxWidth is provided", () => {
@@ -188,6 +192,30 @@ describe("formatTopStatusBar", () => {
       const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
       assert.strictEqual(plain.length, 60, "Bar should fill the terminal width");
     });
+  });
+
+  test("renders a blank dot column when dot is explicitly false", () => {
+    const bar = formatTopStatusBar("msg", null, null, "myrepo", false);
+    const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
+    assert(!plain.includes("●"), "No dot when the dot is off");
+    assert(plain.startsWith("   difflux · myrepo: msg"), "Dot column is a reserved blank: leading space + blank dot + space");
+    const barMaxWidth = formatTopStatusBar("msg", null, 60, "myrepo", false);
+    const plainMaxWidth = barMaxWidth.replace(/\x1b\[[0-9;]*m/g, "");
+    assert(!plainMaxWidth.includes("●"), "No dot when the dot is off (padded path)");
+    assert(plainMaxWidth.startsWith("   difflux · myrepo: msg"));
+  });
+
+  test("treats missing or non-boolean dot values as on", () => {
+    for (const value of [undefined, null, "yes", 0, {}]) {
+      const bar = formatTopStatusBar("msg", null, null, "myrepo", value);
+      assert(bar.includes("●"), `Dot should render for ${JSON.stringify(value)}`);
+    }
+  });
+
+  test("keeps the dot prefix when the left segment is truncated", () => {
+    const bar = formatTopStatusBar("a very long commit message that will not fit", "9 files changed, +100 -40", 30, "myrepo");
+    const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
+    assert(plain.startsWith(" ●"), "The dot prefix survives the truncation");
   });
 });
 
@@ -376,7 +404,9 @@ describe("renderWatchFrame footer", () => {
     const bottom = bottomBarFrom(writes, 10);
     assert(!bottom.includes("\x07"), "Should not contain control characters");
     assert(!bottom.includes("\x1b[32m"), "Should not contain ANSI escape sequences");
-    assert(!bottom.includes("\x1b[1m"), "Should not contain bold sequences");
+    // The only bold escapes in the bar come from the mode tag itself; the
+    // branch must not leak its own bold sequence.
+    assert.strictEqual(bottom.split("\x1b[1m").length - 1, 1, "Bold should come only from the mode tag");
     assert(stripAnsi(bottom).includes("feature"), "Should strip ANSI and keep the text");
   });
 

@@ -68,7 +68,7 @@ async function sendKey(fakes, key) {
   await flush();
 }
 
-async function makeSession() {
+async function makeSession({ ioOverrides = {} } = {}) {
   const tmpDir = mkdtempSync(join(tmpdir(), "difflux-session-test-"));
   tmpDirs.push(tmpDir);
 
@@ -87,6 +87,7 @@ async function makeSession() {
     restores: 0,
     stdinDestroyed: false,
     stdoutWrites: 0,
+    writes: [],
     exitCode: null,
     watcherClosed: false,
     stdin: new EventEmitter(),
@@ -118,7 +119,10 @@ async function makeSession() {
   const io = {
     stdin: fakes.stdin,
     stdout: {
-      write: () => { fakes.stdoutWrites++; },
+      write: (s) => {
+        fakes.stdoutWrites++;
+        fakes.writes.push(String(s));
+      },
     },
     // The core re-creates this per editor launch; only the initial call
     // (session start) is exercised here — it returns the restore spy.
@@ -126,6 +130,7 @@ async function makeSession() {
     watch: () => watcher,
     exit: (code) => { fakes.exitCode = code; },
     getNow,
+    ...ioOverrides,
   };
 
   const session = await createSession({
@@ -262,6 +267,58 @@ describe("session core smoke", () => {
 
     // close() is idempotent — safe to run again after the quit path.
     session.close();
+  });
+
+  test("the session hides the cursor at start and shows it on quit and close", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    assert.strictEqual(fakes.writes[0], "\x1b[?25l", "the first write hides the cursor");
+
+    await sendKey(fakes, "q");
+    assert.ok(fakes.writes.includes("\x1b[?25h"), "the quit path shows the cursor");
+    // q-quit calls exit(0) — the session is torn down via close().
+    session.close();
+  });
+
+  test("close() shows the cursor", async () => {
+    const { session, fakes } = await makeSession();
+    await flush();
+
+    session.close();
+    assert.ok(fakes.writes.includes("\x1b[?25h"), "close() shows the cursor");
+  });
+
+  test("flash timer toggles the dot on and off via a top-bar-only repaint", async () => {
+    const { fakes, frames } = await makeSession({ ioOverrides: { flashIntervalMs: 10 } });
+    // Let the initial refresh land and settle.
+    await flush();
+    await flush();
+
+    const framesBefore = frames.length;
+    const writesBefore = fakes.writes.length;
+    // A few 10ms ticks — the flash fires on this cadence.
+    await new Promise((r) => setTimeout(r, 45));
+
+    // The flash never renders frames — it repaints only the top status bar.
+    assert.strictEqual(frames.length, framesBefore, "no frames were added during the flash window");
+    const flashWrites = fakes.writes.slice(writesBefore).filter((w) => w.startsWith("\x1b[1;1H"));
+    assert.ok(flashWrites.length >= 1, "the flash writes the top status bar");
+    assert.ok(flashWrites.some((w) => w.includes("●")), "at least one flash write shows the green dot");
+    assert.ok(flashWrites.some((w) => !w.includes("●")), "at least one flash write shows the blank dot column");
+  });
+
+  test("close() clears the flash timer", async () => {
+    const { session, fakes, frames } = await makeSession({ ioOverrides: { flashIntervalMs: 10 } });
+    await flush();
+
+    session.close();
+    const frameCount = frames.length;
+    const writeCount = fakes.writes.length;
+    await flush();
+
+    assert.strictEqual(frames.length, frameCount, "no frames rendered after close()");
+    assert.strictEqual(fakes.writes.length, writeCount, "no writes after close()");
   });
 
   test("a watcher change triggers a fresh refresh with new content", async () => {

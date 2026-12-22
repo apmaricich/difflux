@@ -1085,8 +1085,11 @@ export function renderSidebarRow(line, index, width, highlightedIndex) {
     // Wrap with bold + light-gray background + dark text across the full
     // width, re-asserting after every inner reset so the padding stays
     // dark-on-light-gray. The counts inside keep their colored backgrounds.
-    const wrapped = `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${styled}${ANSI.RESET}`;
-    styled = wrapped.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}`);
+    // The wrapper's closing reset is emitted after the re-assert, never
+    // itself re-asserted, so the row always ends with the background closed
+    // before the frame appends the divider column.
+    const reasserted = styled.replace(/\x1b\[0m/g, `\x1b[0m${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}`);
+    styled = `${ANSI.BOLD}${ANSI.BG_LIGHT_GRAY}${ANSI.FG_BLACK}${reasserted}${ANSI.RESET}`;
   }
   return styled;
 }

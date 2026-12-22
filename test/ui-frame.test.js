@@ -119,6 +119,22 @@ describe("renderSidebarRow", () => {
     assert(plain.endsWith(" ".repeat(10)), "padding sits inside the highlight");
   });
 
+  test("highlighted rows close the background before the next column", () => {
+    // Regression for task #191: the row must end with a plain reset, with no
+    // light-gray background still open, or the frame's divider column renders
+    // with the highlight painted behind it.
+    const row = renderSidebarRow({ kind: "file", path: "c.js", text: "├── c.js (+1, -0)", additions: 1, deletions: 0 }, 2, 30, 2);
+    assert(row.endsWith("\x1b[0m"), "row ends with a reset");
+    const tail = row.slice(row.lastIndexOf("\x1b[0m") + 4);
+    assert(!tail.includes("48;5;250"), "no light-gray background after the final reset");
+    assert.strictEqual(tail, "", "row ends immediately after the final reset");
+  });
+
+  test("highlighted dir rows also close the background before the next column", () => {
+    const row = renderSidebarRow({ kind: "dir", path: "src", text: "└── src/" }, 0, 30, 0);
+    assert(row.endsWith("\x1b[0m"), "row ends with a reset");
+  });
+
   test("does not highlight non-matching rows", () => {
     const row = renderSidebarRow({ kind: "file", path: "c.js", text: "├── c.js (+1, -0)" }, 2, 30, 3);
     assert(!row.includes("\x1b[1m"), "not bold");
@@ -205,6 +221,27 @@ describe("renderUiFrame", () => {
     const highlighted = rows.filter((r) => r.includes("\x1b[48;5;250m"));
     assert.strictEqual(highlighted.length, 1, "exactly one sidebar row is highlighted");
     assert(stripAnsi(highlighted[0]).includes("a.js"), "the highlighted row is the a.js file line");
+  });
+
+  test("sidebar highlight does not bleed onto the divider column", () => {
+    // Task #191: the highlighted sidebar row must close its background before
+    // the frame appends the divider, so the divider renders dim-only.
+    setDims(10, 100);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 1, lineCount: 3 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, sidebarFor(modelLines(), 2), state, "fix: bug", null, "myrepo", "main", { sidebarWidth: 30 });
+    });
+    const rows = writes.find((w) => w.includes("line1")).split("\n");
+    const highlighted = rows.filter((r) => r.includes("\x1b[48;5;250m"));
+    assert.strictEqual(highlighted.length, 1, "one highlighted sidebar row");
+    const row = highlighted[0];
+    const dividerIndex = row.indexOf("│");
+    assert(dividerIndex !== -1, "divider present");
+    // The segment between the last reset and the divider is only the divider's
+    // own dim escape — no light-gray background is still open.
+    const segment = row.slice(row.lastIndexOf("\x1b[0m", dividerIndex) + 4, dividerIndex);
+    assert(!segment.includes("48;5;250"), "no light-gray background before the divider");
   });
 
   test("hides the sidebar below 100 columns and shows the hidden marker in the bottom bar", () => {

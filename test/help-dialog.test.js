@@ -167,6 +167,7 @@ describe("formatHelpDialog", () => {
     assert.ok(joined.includes("APP MODE"), "APP MODE header present");
     assert.ok(joined.includes("attach"), "attach row present");
     assert.ok(joined.includes("Launch opencode"), "launch-opencode row present");
+    assert.ok(joined.includes("Open the attach picker (j/k move"), "the updated attach row is present (truncated to the box width)");
     assert.ok(!joined.includes("NAV MODE") && !joined.includes("SELECT MODE"), "other sections are not listed");
   });
 

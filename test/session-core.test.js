@@ -703,3 +703,245 @@ describe("opencode launch", () => {
     assert.strictEqual(session.getScrollState().notice, "Attached to New session");
   });
 });
+
+describe("attached session status poll", () => {
+  // Canned real-shape list payload — the same two sessions the opencode
+  // launch describe uses (top-level, filtered to the temp dir).
+  function listPayload(tmpDir) {
+    return JSON.stringify({
+      data: [
+        { id: "ses_running", title: "Running session", projectID: "p1", time: { created: 1000, updated: 9000 }, location: { directory: tmpDir } },
+        { id: "ses_idle", title: "Idle session", projectID: "p1", time: { created: 1000, updated: 1000 }, location: { directory: tmpDir } },
+      ],
+    });
+  }
+
+  // Recording exec: the picker's list/active calls plus the status poll's
+  // active/permission/form/context-usage calls, all canned. `canned`:
+  // { activePayload, permissionPayload?, formPayload?, measured }.
+  function statusExec(tmpDir, canned, calls) {
+    return async (args) => {
+      const joined = args.join(" ");
+      calls.push(joined);
+      if (joined.includes("/context/usage")) {
+        return JSON.stringify({ data: { window: { measured: canned.measured, limit: 100000 } } });
+      }
+      if (joined.includes("/permission")) return canned.permissionPayload ?? JSON.stringify({ data: [] });
+      if (joined.includes("/form")) return canned.formPayload ?? JSON.stringify({ data: [] });
+      if (joined.includes("/api/session/active")) return canned.activePayload;
+      return listPayload(tmpDir);
+    };
+  }
+
+  // Capture overlay writes: the picker box renders through process.stdout.write
+  // (never the injected fake stdout) — same pattern as the launch describe.
+  function captureOverlay() {
+    const chunks = [];
+    const orig = process.stdout.write;
+    process.stdout.write = (chunk) => { chunks.push(String(chunk)); return true; };
+    return {
+      chunks,
+      restore: () => { process.stdout.write = orig; },
+    };
+  }
+
+  // Bounded poll until `pred` is true (or the budget runs out — the assertion
+  // in the test is what actually fails, this just gives the async chain time).
+  async function waitFor(pred, tries = 100) {
+    for (let i = 0; i < tries; i++) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+  }
+
+  // Open the picker over a fresh session and attach the running session.
+  // Returns the parts the test needs; the caller owns cap.restore().
+  async function attachRunningSession({ activePayload, permissionPayload, formPayload, measured, statusIntervalMs = 60000 }) {
+    const calls = [];
+    const { session, fakes, frames } = await makeSession({
+      ioOverrides: (dir) => ({
+        statusIntervalMs,
+        opencodeExecImpl: statusExec(dir, { activePayload, permissionPayload, formPayload, measured }, calls),
+      }),
+    });
+    await flush();
+    const cap = captureOverlay();
+    await sendKey(fakes, "i"); // nav → app
+    await sendKey(fakes, "a"); // app mode: open the picker
+    await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+    await sendKey(fakes, "\r"); // Enter — attach the preselected session
+    return { session, fakes, frames, cap, calls };
+  }
+
+  test("attach fetches the status immediately — the frame carries an active status and pct", async () => {
+    const { session, frames, cap, calls } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "active", 100);
+      assert.strictEqual(session.getScrollState().attachedTitle, "Running session");
+      assert.strictEqual(session.getScrollState().attachedContextPct, 50);
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.attachedTitle, "Running session");
+      assert.strictEqual(lastFrame.attachedStatus, "active");
+      assert.strictEqual(lastFrame.attachedContextPct, 50);
+      assert.ok(calls.some((c) => c.includes("/context/usage")), "the poll hit context/usage");
+      assert.ok(!calls.some((c) => c.includes("/permission") || c.includes("/form")), "permission/form are skipped for an active session");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("attach fetches the status immediately — the frame carries a pending status and pct", async () => {
+    const { session, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: {} }),
+      permissionPayload: JSON.stringify({ data: [{ id: "req_1" }] }),
+      measured: 25000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "pending", 100);
+      assert.strictEqual(session.getScrollState().attachedTitle, "Running session");
+      assert.strictEqual(session.getScrollState().attachedContextPct, 25);
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.attachedStatus, "pending");
+      assert.strictEqual(lastFrame.attachedContextPct, 25);
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("attach fetches the status immediately — the frame carries an inactive status and pct", async () => {
+    const { session, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: {} }),
+      measured: 10000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "inactive", 100);
+      assert.strictEqual(session.getScrollState().attachedTitle, "Running session");
+      assert.strictEqual(session.getScrollState().attachedContextPct, 10);
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.attachedStatus, "inactive");
+      assert.strictEqual(lastFrame.attachedContextPct, 10);
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("the interval re-polls the status while a session is attached", async () => {
+    const { session, cap, calls } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+      statusIntervalMs: 15,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "active", 100);
+      const usageBefore = calls.filter((c) => c.includes("/context/usage")).length;
+      assert.ok(usageBefore >= 1, "the immediate fetch hit context/usage");
+      // Several ticks — the interval re-fires the same fetch.
+      await waitFor(() => {
+        const n = calls.filter((c) => c.includes("/context/usage")).length;
+        return n >= usageBefore + 2;
+      }, 200);
+      const usageAfter = calls.filter((c) => c.includes("/context/usage")).length;
+      assert.ok(usageAfter >= usageBefore + 2, `the interval re-polled: ${usageBefore} → ${usageAfter}`);
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("the poll re-renders only when the status or the pct changes", async () => {
+    const { session, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+      statusIntervalMs: 15,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "active", 100);
+      const framesBefore = frames.length;
+      // Several ticks of an unchanged payload — no re-render may happen.
+      await new Promise((r) => setTimeout(r, 60));
+      assert.strictEqual(frames.length, framesBefore, "no re-render when the poll's result is unchanged");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("no status fetch fires while no session is attached", async () => {
+    const calls = [];
+    const { fakes, frames } = await makeSession({
+      ioOverrides: (dir) => ({
+        statusIntervalMs: 10,
+        opencodeExecImpl: statusExec(dir, { activePayload: JSON.stringify({ data: {} }), measured: 50000 }, calls),
+      }),
+    });
+    await flush();
+    await flush();
+    const framesBefore = frames.length;
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepStrictEqual(calls, [], "no session-scoped calls happened");
+    assert.strictEqual(frames.length, framesBefore, "no frames rendered while nothing is attached");
+    assert.strictEqual(fakes.stdinDestroyed, false, "the session is still alive");
+  });
+
+  test("no re-render while a dialog is open", async () => {
+    const { session, fakes, frames, cap, calls } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+      statusIntervalMs: 15,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "active", 100);
+
+      // Open the picker over the attached session — the poll must stay inert.
+      await sendKey(fakes, "i"); // nav → app
+      cap.chunks.length = 0;
+      await sendKey(fakes, "a"); // app mode: open the picker
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+      const framesBefore = frames.length;
+      const usageBefore = calls.filter((c) => c.includes("/context/usage")).length;
+      await new Promise((r) => setTimeout(r, 60));
+      assert.strictEqual(frames.length, framesBefore, "the poll never re-rendered while the picker was open");
+      assert.strictEqual(calls.filter((c) => c.includes("/context/usage")).length, usageBefore, "the poll never fetched while the picker was open");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("session replace resets the status and pct, then re-fetches the new session", async () => {
+    const { session, fakes, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "active", 100);
+      assert.strictEqual(session.getScrollState().attachedTitle, "Running session");
+
+      // Replace the running session with the idle one via the picker.
+      await sendKey(fakes, "i"); // nav → app
+      cap.chunks.length = 0;
+      await sendKey(fakes, "a"); // app mode: open the picker
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+      await sendKey(fakes, "j"); // move the selection to the idle session
+      const framesBeforeReplace = frames.length;
+      await sendKey(fakes, "\r"); // attach the idle session
+      await waitFor(() => session.getScrollState().attachedTitle === "Idle session", 100);
+
+      assert.ok(
+        frames.slice(framesBeforeReplace).some(
+          (f) => f.attachedTitle === "Idle session" && f.attachedStatus === null && f.attachedContextPct === null,
+        ),
+        "the reset render carried null status/pct",
+      );
+
+      await waitFor(() => session.getScrollState().attachedStatus === "inactive", 100);
+      assert.strictEqual(session.getScrollState().attachedContextPct, 50, "the new session's pct landed");
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.attachedTitle, "Idle session");
+      assert.strictEqual(lastFrame.attachedStatus, "inactive");
+      assert.strictEqual(lastFrame.attachedContextPct, 50);
+    } finally {
+      cap.restore();
+    }
+  });
+});

@@ -466,6 +466,70 @@ function sanitizeAttachedTitle(value) {
 }
 
 /**
+ * Sanitize the attached-session status for the bottom bar. Only the known
+ * states are kept; anything else (missing, non-string, unknown) returns null
+ * so the segment renders without an icon. Never throws.
+ * @param {unknown} value - Raw attached status.
+ * @returns {"active"|"pending"|"inactive"|null} Known status, or null.
+ */
+function sanitizeAttachedStatus(value) {
+  if (value === "active" || value === "pending" || value === "inactive") return value;
+  return null;
+}
+
+/**
+ * Sanitize the attached-session context percentage for the bottom bar.
+ * Must be a finite integer in 0..100; anything else (missing, non-number,
+ * non-finite, non-integer, out of range) returns null so the tail is omitted.
+ * Never throws.
+ * @param {unknown} value - Raw context percentage.
+ * @returns {number|null} Integer 0..100, or null.
+ */
+function sanitizeAttachedContextPct(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  if (!Number.isInteger(value)) return null;
+  // eslint-disable-next-line no-magic-numbers
+  if (value < 0 || value > 100) return null;
+  return value;
+}
+
+/**
+ * Build the icon prefix for an attached-session segment. The glyph is
+ * wrapped in the state's color and reset with ANSI.RESET, then the segment's
+ * surrounding dim is re-asserted so the title and pct tail render dim.
+ * Returns "" for null/unknown status so the segment renders without an icon.
+ * Never throws.
+ * @param {"active"|"pending"|"inactive"|null} status - Sanitized attached status.
+ * @returns {string} ANSI-carrying icon prefix (no trailing space), or "".
+ */
+function attachedIconFor(status) {
+  if (status === "active") return `${ANSI.FG_GREEN_DEEP}▶${ANSI.RESET}${ANSI.FG_DIM}`;
+  if (status === "pending") return `${ANSI.YELLOW}⏸${ANSI.RESET}${ANSI.FG_DIM}`;
+  if (status === "inactive") return `${ANSI.FG_DIM}⏸${ANSI.RESET}${ANSI.FG_DIM}`;
+  return "";
+}
+
+/**
+ * Build the attached-session segment text (sans the surrounding dim wrap,
+ * which is added by the caller like every other left segment):
+ * `attached: <icon> <title>` with an optional ` · <pct>%` tail appended after
+ * the title. The icon (when present) renders before the title; the pct is
+ * appended only when a valid integer 0..100 is present. The caller omits the
+ * segment entirely when the title is blank, so neither icon nor pct ever
+ * appears without a title. Never throws.
+ * @param {string} title - Sanitized attached title (non-empty).
+ * @param {"active"|"pending"|"inactive"|null} status - Sanitized attached status.
+ * @param {number|null} pct - Sanitized context percentage (0..100) or null.
+ * @returns {string} Segment text.
+ */
+function buildAttachedSegment(title, status, pct) {
+  const icon = attachedIconFor(status);
+  const iconPrefix = icon ? `${icon} ` : "";
+  const pctPart = pct !== null ? ` · ${pct}%` : "";
+  return `attached: ${iconPrefix}${title}${pctPart}`;
+}
+
+/**
  * Normalize the optional sidebar payload into { lines, highlightedIndex, scrollOffset }.
  * A plain array is treated as `{ lines: sidebar }` (highlightedIndex -1, no
  * scroll offset). A missing/non-object/empty payload returns null, which the
@@ -509,6 +573,14 @@ function normalizeSidebarPayload(raw) {
  * - `attachedTitle`: an optional attached-session title (sanitized before display)
  *   shown as an `attached: <title>` segment in the non-search left segment, after
  *   the line segment and before the selection range segment (omitted when null or blank).
+ * - `attachedStatus`: an optional attached-session status ("active" | "pending" |
+ *   "inactive" | null); an icon renders before the title (▶ in FG_GREEN_DEEP for
+ *   active, ⏸ in YELLOW for pending, ⏸ in FG_DIM for inactive). Unknown, missing or
+ *   malformed values render no icon. Never shown without a title.
+ * - `attachedContextPct`: an optional attached-session context percentage (integer
+ *   0..100, or null/undefined); when a valid integer is present a ` · <pct>%` tail is
+ *   appended after the title inside the same segment. Out-of-range, non-integer or
+ *   non-finite values are dropped (no tail). Never shown without a title.
  * - `notice`: an optional transient notice shown right-aligned in the bottom status
  *   bar in place of the "(q to quit)" hint (sanitized before display).
  * - `search`: an optional search argument ({ query, open, error, matches, counter },
@@ -550,7 +622,7 @@ function normalizeSidebarPayload(raw) {
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
  */
 export function renderFrame(content, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
@@ -560,6 +632,8 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
   const mode = typeof (options && options.mode) === "string" ? options.mode : "nav";
   const selection = normalizeSelectionOption(options && options.selection);
   const attachedTitle = sanitizeAttachedTitle(options && options.attachedTitle);
+  const attachedStatus = sanitizeAttachedStatus(options && options.attachedStatus);
+  const attachedContextPct = sanitizeAttachedContextPct(options && options.attachedContextPct);
   const notice = options && options.notice !== undefined && options.notice !== null ? options.notice : null;
   const search = options && options.search !== undefined && options.search !== null ? options.search : null;
   const sidebarPayload = normalizeSidebarPayload(options && options.sidebar);
@@ -725,7 +799,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     const rangeSegment = selection !== null
       ? `${selection.start + 1}–${selection.end + 1} (${selection.end - selection.start + 1} ${selection.end - selection.start + 1 === 1 ? "line" : "lines"})`
       : "";
-    const attachedSegment = attachedTitle ? `attached: ${attachedTitle}` : "";
+    const attachedSegment = attachedTitle ? buildAttachedSegment(attachedTitle, attachedStatus, attachedContextPct) : "";
     let fileSegment = "";
     if (hasSidebar) {
       if (sidebarHidden) {
@@ -829,7 +903,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar in place of the "(q to quit)" hint. Sanitized before display.
  * @param {object|null} [search] - Optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor).
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, dot).
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, dot).
  */
 export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, {
@@ -837,6 +911,8 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     mode: options.mode,
     selection: options.selection,
     attachedTitle: options.attachedTitle,
+    attachedStatus: options.attachedStatus,
+    attachedContextPct: options.attachedContextPct,
     notice,
     search,
     dot: options.dot,
@@ -853,7 +929,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, dot).
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, dot).
  */
 export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, { ...options, sidebar, dot: options.dot });

@@ -77,7 +77,7 @@ export async function runUi(currentDir, relativeTarget, intervalMs, contextLines
       const lines = frame.content.split("\n");
       const filePath = resolveDiffViewFilePath(lines, frame.scrollState.cursor);
       const highlightedIndex = filePath ? findFileLineIndex(model, filePath) : -1;
-      renderUiFrame(frame.content, { lines: model, highlightedIndex, scrollOffset: frame.scrollState.sidebarOffset ?? 0 }, frame.scrollState, frame.commitMessage, frame.summary, frame.folderName, frame.branchName, { wrap: wordWrap, sidebarWidth, search: frame.searchArg, notice: frame.notice, mode: frame.mode, selection: frame.selection, attachedTitle: frame.attachedTitle, dot: frame.dot });
+      renderUiFrame(frame.content, { lines: model, highlightedIndex, scrollOffset: frame.scrollState.sidebarOffset ?? 0 }, frame.scrollState, frame.commitMessage, frame.summary, frame.folderName, frame.branchName, { wrap: wordWrap, sidebarWidth, search: frame.searchArg, notice: frame.notice, mode: frame.mode, selection: frame.selection, attachedTitle: frame.attachedTitle, attachedStatus: frame.attachedStatus, attachedContextPct: frame.attachedContextPct, dot: frame.dot });
     },
   };
 

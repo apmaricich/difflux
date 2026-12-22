@@ -18,7 +18,7 @@ import { createCommitDialog } from "./dialog.js";
 import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
 import { createHelpDialog } from "./help-dialog.js";
 import { openEditor } from "./editor.js";
-import { launchOpencode } from "./opencode.js";
+import { launchOpencode, getSessionStatus } from "./opencode.js";
 import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
 import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
 import { copyText } from "./clipboard.js";
@@ -48,7 +48,7 @@ import {
  * @param {() => number} options.view.mainCols - Main-pane column budget.
  * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs.
  * @param {(ctx: {ignoreFn: Function}) => Promise<{content: string, summary: string, commitMessage: string, branchName: string, sidebarText?: string|null, model?: Array}>} options.view.buildContent - The refresh body; returns the next content + commit/branch/sidebar.
- * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, dot }.
+ * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, dot }.
  * @param {string} options.currentDir - Working directory.
  * @param {string} options.relativeTarget - Target path to watch.
  * @param {number} options.intervalMs - Polling interval (ms).
@@ -56,7 +56,7 @@ import {
  * @param {number} [options.treeIndent=DEFAULT_TREE_INDENT] - Tree connector/indent width (characters).
  * @param {boolean} [options.typewriterCursor=false] - Anchor the cursor near the middle of the visible window.
  * @param {boolean} [options.wordWrap=false] - Wrap lines to the main-pane width instead of panning.
- * @param {object} [options.io] - Test-seam overrides: { stdin?, stdout?, setupRawInput?, watch?, exit?, getNow?, flashIntervalMs?, launchOpencode?, opencodeExecImpl? }. `flashIntervalMs` (number, default 1000) is the cadence at which the header-bar dot toggles — tests inject a small value. `launchOpencode` (defaults to the real helper from src/opencode.js) is the opencode launch seam; `opencodeExecImpl` is passed to the picker and send dialog (undefined means the real CLI fetch).
+ * @param {object} [options.io] - Test-seam overrides: { stdin?, stdout?, setupRawInput?, watch?, exit?, getNow?, flashIntervalMs?, statusIntervalMs?, launchOpencode?, opencodeExecImpl? }. `flashIntervalMs` (number, default 1000) is the cadence at which the header-bar dot toggles — tests inject a small value. `statusIntervalMs` (number, default 5000) is the cadence at which the attached-session status is re-fetched — tests inject a small value. `launchOpencode` (defaults to the real helper from src/opencode.js) is the opencode launch seam; `opencodeExecImpl` is passed to the picker, send dialog and the status poll (undefined means the real CLI fetch).
  * @returns {Promise<{close: () => void, getScrollState: () => object}>} Session handle.
  */
 export async function createSession(options = {}) {
@@ -79,6 +79,8 @@ export async function createSession(options = {}) {
     exit = (code) => process.exit(code),
     getNow = () => Date.now(),
     flashIntervalMs = 1000,
+    // eslint-disable-next-line no-magic-numbers
+    statusIntervalMs = 5000,
     launchOpencode: launchOpencodeFn = launchOpencode,
     opencodeExecImpl,
   } = io;
@@ -132,6 +134,16 @@ export async function createSession(options = {}) {
   // Attached opencode session (in-memory only — never persisted), seeded once
   // per session by the picker's setAttached hook. Shown in the bottom bar.
   let attachedSession = null;
+
+  // Status of the attached session ("active" | "pending" | "inactive", or
+  // null when nothing has resolved yet) and its context-window usage
+  // percentage (integer 0..100, or null). Both reset to null whenever the
+  // attachment is cleared or replaced. Shown in the bottom bar — the picker's
+  // setAttached hook resets them and fires the immediate status fetch.
+  let attachedStatus = null;
+  let attachedContextPct = null;
+  // Guard against overlapping status fetches — a poll must never start twice.
+  let statusPollInFlight = false;
 
   // Launch-after-attach flag: set when the "o" key is pressed in app mode
   // with no attached session — the picker opens first, and the launch fires
@@ -241,6 +253,8 @@ export async function createSession(options = {}) {
       mode,
       selection: selectionRange(selection),
       attachedTitle: attachedSession?.title ?? null,
+      attachedStatus,
+      attachedContextPct,
       dot: dotOn,
     });
     dialog.overlayRender();
@@ -544,6 +558,48 @@ export async function createSession(options = {}) {
     onSuccess: () => returnToNav(),
   });
 
+  // Current attach id, or "" when no session is attached / the id is blank.
+  function currentAttachedId() {
+    if (!attachedSession || typeof attachedSession.id !== "string") return "";
+    return attachedSession.id.trim();
+  }
+
+  // Fetch the attached session's status — used for the immediate fetch on
+  // attach and the interval re-poll. Inert when no session is attached (and
+  // never starts while one is already in flight). Never renders while a
+  // dialog is open, while the editor/opencode child process owns the
+  // terminal, or before the first content lands. Re-renders ONLY when the
+  // status or the pct actually CHANGED vs. the previous frame. A failed
+  // fetch (getSessionStatus throws or the exec errors) leaves the previous
+  // state — never surfaces a notice, never throws, and never rejects an
+  // unhandled promise. A stale response (the attachment changed while the
+  // fetch was in flight) is discarded.
+  async function pollStatus() {
+    const id = currentAttachedId();
+    if (!id) return;
+    if (statusPollInFlight) return;
+    if (childRunning) return;
+    if (dialog.state?.open || picker.state?.open || sendDialog.state?.open || helpDialog.state?.open) return;
+    if (prevContent === null) return;
+    statusPollInFlight = true;
+    try {
+      const result = await getSessionStatus(id, { execImpl: opencodeExecImpl });
+      // Stale response: the attachment changed while the fetch was in flight.
+      if (currentAttachedId() !== id) return;
+      const status = result && (result.status === "active" || result.status === "pending" || result.status === "inactive") ? result.status : null;
+      // eslint-disable-next-line no-magic-numbers
+      const pct = result && Number.isInteger(result.contextPct) && result.contextPct >= 0 && result.contextPct <= 100 ? result.contextPct : null;
+      if (status === attachedStatus && pct === attachedContextPct) return;
+      attachedStatus = status;
+      attachedContextPct = pct;
+      render();
+    } catch {
+      // Ignore — leave the previous state untouched.
+    } finally {
+      statusPollInFlight = false;
+    }
+  }
+
   // The opencode session picker owns the "a" key in app mode (and the
   // "o"-launch flow when no session is attached) and re-fetches on every
   // open. It is disabled (isEnabled false) outside app mode, where "a" is
@@ -556,7 +612,17 @@ export async function createSession(options = {}) {
     render: () => render(),
     isEnabled: () => mode === "app",
     getAttached: () => attachedSession,
-    setAttached: (session) => { attachedSession = session; },
+    setAttached: (session) => {
+      const nextId = session && typeof session.id === "string" ? session.id.trim() : "";
+      const prevId = currentAttachedId();
+      attachedSession = nextId ? session : null;
+      if (nextId !== prevId) {
+        // Unattach or session replace — the previous status is stale.
+        attachedStatus = null;
+        attachedContextPct = null;
+      }
+      if (nextId) pollStatus().catch(() => {});
+    },
     showNotice,
     execImpl: opencodeExecImpl,
     onSuccess: () => {
@@ -626,6 +692,13 @@ export async function createSession(options = {}) {
     const dims = getTerminalDimensions();
     stdout.write(`\x1b[1;1H${formatTopStatusBar(commitMessage, summary, dims.cols, folderName, dotOn)}`);
   }, flashIntervalMs);
+
+  // Status poll for the attached session — re-fetches every statusIntervalMs
+  // while a session is attached. Same guard semantics as the flash timer
+  // (skip the body while a dialog is open / childRunning / no content); the
+  // poll itself is inert when no session is attached and re-renders only on
+  // change. Cleared in close(), the q-quit path and the SIGINT handler.
+  const statusTimer = setInterval(() => { pollStatus().catch(() => {}); }, statusIntervalMs);
 
   // Keyboard handling. Reassignable: each editor or opencode invocation
   // re-creates this closure via setupRawInput() after the child exits, so
@@ -731,6 +804,7 @@ export async function createSession(options = {}) {
       watcher.close();
       clearInterval(pollTimer);
       clearInterval(flashTimer);
+      clearInterval(statusTimer);
       clearTimeout(refreshTimer);
       exit(0);
       return;
@@ -983,6 +1057,7 @@ export async function createSession(options = {}) {
     watcher.close();
     clearInterval(pollTimer);
     clearInterval(flashTimer);
+    clearInterval(statusTimer);
     clearTimeout(refreshTimer);
     exit(0);
   }
@@ -1003,6 +1078,7 @@ export async function createSession(options = {}) {
     process.removeListener("SIGWINCH", handleSigwinch);
     clearInterval(pollTimer);
     clearInterval(flashTimer);
+    clearInterval(statusTimer);
     clearTimeout(refreshTimer);
     clearTimeout(noticeTimer);
     watcher.close();
@@ -1025,6 +1101,8 @@ export async function createSession(options = {}) {
         lineCount: scrollState.lineCount,
       },
       attachedTitle: attachedSession?.title ?? null,
+      attachedStatus,
+      attachedContextPct,
     };
   }
 

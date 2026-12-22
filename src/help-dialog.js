@@ -80,6 +80,7 @@ const MODE_SECTIONS = {
     header: "APP MODE",
     entries: [
       { key: "a", action: "Open the attach picker (j/k move, Enter attach, Esc cancel)" },
+      { key: "o", action: "Launch opencode with the attached session" },
     ],
   },
 };

@@ -1,6 +1,8 @@
 import { describe, test } from "node:test";
 import assert from "node:assert";
-import { parseSessions, listSessions, sendPrompt } from "../src/opencode.js";
+import { EventEmitter } from "node:events";
+import path from "node:path";
+import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode } from "../src/opencode.js";
 
 // A realistic payload in the shape captured from `opencode api get /api/session`:
 // { data: [ ... ] } with top-level sessions (no parentID) and child sessions.
@@ -318,5 +320,167 @@ describe("sendPrompt", () => {
     await assert.rejects(() => sendPrompt("ses_123", "   ", { execImpl }), /Cannot send prompt/);
     await assert.rejects(() => sendPrompt("ses_123", null, { execImpl }), /Cannot send prompt/);
     assert.strictEqual(called, 0, "execImpl is never called for validation failures");
+  });
+});
+
+describe("createOpencodeSession", () => {
+  const DIR = "/tmp/difflux-create-test";
+
+  test("success path — POSTs location only (no title key) and resolves { id, title }", async () => {
+    const calls = [];
+    const execImpl = async (args) => {
+      calls.push(args);
+      return JSON.stringify({ data: { id: "ses_new", title: "New session" } });
+    };
+    const result = await createOpencodeSession({ directory: DIR, execImpl });
+    assert.deepStrictEqual(result, { id: "ses_new", title: "New session" });
+    assert.strictEqual(calls.length, 1);
+    const args = calls[0];
+    assert.deepStrictEqual([...args], [
+      "api", "post", "/api/session",
+      "--data", JSON.stringify({ location: { directory: path.resolve(DIR) } }),
+    ]);
+    const body = JSON.parse(args[4]);
+    assert.deepStrictEqual(body, { location: { directory: path.resolve(DIR) } });
+    assert.ok(!("title" in body), "no title key is sent");
+  });
+
+  test("a bare (non-{data}) response is tolerated", async () => {
+    const calls = [];
+    const execImpl = async (args) => {
+      calls.push(args);
+      return JSON.stringify({ id: "ses_bare", title: "Bare" });
+    };
+    const result = await createOpencodeSession({ directory: DIR, execImpl });
+    assert.deepStrictEqual(result, { id: "ses_bare", title: "Bare" });
+    assert.strictEqual(calls.length, 1);
+  });
+
+  test("a response missing a usable id rejects", async () => {
+    const execImpl = async () => JSON.stringify({ data: { title: "no id" } });
+    await assert.rejects(
+      () => createOpencodeSession({ directory: DIR, execImpl }),
+      (err) => {
+        assert.match(err.message, /response is missing a session id/);
+        return true;
+      },
+    );
+  });
+
+  test("an invalid JSON payload rejects with /invalid payload/", async () => {
+    const execImpl = async () => "definitely not json";
+    await assert.rejects(
+      () => createOpencodeSession({ directory: DIR, execImpl }),
+      (err) => {
+        assert.match(err.message, /invalid payload/);
+        return true;
+      },
+    );
+  });
+
+  test("an exec failure rejects with /Failed to create session/", async () => {
+    const execImpl = async () => { throw new Error("connection refused"); };
+    await assert.rejects(
+      () => createOpencodeSession({ directory: DIR, execImpl }),
+      (err) => {
+        assert.match(err.message, /Failed to create session: connection refused/);
+        return true;
+      },
+    );
+  });
+
+  test("a missing/blank directory rejects without calling execImpl", async () => {
+    let called = 0;
+    const execImpl = async () => { called++; return "{}"; };
+    await assert.rejects(() => createOpencodeSession({ directory: "", execImpl }), /directory is required/);
+    await assert.rejects(() => createOpencodeSession({ directory: "   ", execImpl }), /directory is required/);
+    await assert.rejects(() => createOpencodeSession({ directory: undefined, execImpl }), /directory is required/);
+    await assert.rejects(() => createOpencodeSession({ directory: null, execImpl }), /directory is required/);
+    await assert.rejects(() => createOpencodeSession({ directory: 42, execImpl }), /directory is required/);
+    await assert.rejects(() => createOpencodeSession({ execImpl }), /directory is required/);
+    assert.strictEqual(called, 0, "execImpl is never called for validation failures");
+  });
+
+  test("a missing title falls back to '(untitled)'", async () => {
+    const execImpl = async () => JSON.stringify({ data: { id: "ses_untitled" } });
+    const result = await createOpencodeSession({ directory: DIR, execImpl });
+    assert.deepStrictEqual(result, { id: "ses_untitled", title: "(untitled)" });
+    const execImplBlank = async () => JSON.stringify({ data: { id: "ses_blank", title: "   " } });
+    const blank = await createOpencodeSession({ directory: DIR, execImpl: execImplBlank });
+    assert.deepStrictEqual(blank, { id: "ses_blank", title: "(untitled)" });
+  });
+});
+
+describe("launchOpencode", () => {
+  test("spawns opencode with --session <id>; stdio inherit; cwd is currentDir", async () => {
+    const calls = [];
+    const fakeChild = new EventEmitter();
+    const spawnImpl = (cmd, args, opts) => {
+      calls.push({ cmd, args, opts });
+      return fakeChild;
+    };
+    const promise = launchOpencode(CURRENT_DIR, "ses_abc123", { spawnImpl });
+    // The spawn happens synchronously inside the promise executor.
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].cmd, "opencode");
+    assert.deepStrictEqual([...calls[0].args], ["--session", "ses_abc123"]);
+    assert.strictEqual(calls[0].opts.stdio, "inherit");
+    assert.strictEqual(calls[0].opts.cwd, CURRENT_DIR);
+    fakeChild.emit("close", 0);
+    const code = await promise;
+    assert.strictEqual(code, 0);
+  });
+
+  test("missing / blank / non-string session id rejects without spawning", async () => {
+    let called = 0;
+    const spawnImpl = () => { called++; throw new Error("should not be called"); };
+    await assert.rejects(() => launchOpencode(CURRENT_DIR, undefined, { spawnImpl }), /session id is required/);
+    await assert.rejects(() => launchOpencode(CURRENT_DIR, "  ", { spawnImpl }), /session id is required/);
+    await assert.rejects(() => launchOpencode(CURRENT_DIR, 42, { spawnImpl }), /session id is required/);
+    assert.strictEqual(called, 0, "spawnImpl is never called for validation failures");
+  });
+
+  test("an 'error' event rejects with the error as-is", async () => {
+    const fakeChild = new EventEmitter();
+    const spawnImpl = () => fakeChild;
+    const boom = new Error("boom");
+    const promise = launchOpencode(CURRENT_DIR, "ses_abc123", { spawnImpl });
+    const expectation = assert.rejects(promise, (err) => {
+      assert.strictEqual(err, boom, "the rejection is the child error as-is");
+      assert.match(err.message, /boom/);
+      return true;
+    });
+    fakeChild.emit("error", boom);
+    await expectation;
+  });
+
+  test("a close followed by an error settles once (resolves with the close code)", async () => {
+    const fakeChild = new EventEmitter();
+    const spawnImpl = () => fakeChild;
+    const promise = launchOpencode(CURRENT_DIR, "ses_abc123", { spawnImpl });
+    fakeChild.emit("close", 0);
+    fakeChild.emit("error", new Error("late error"));
+    const code = await promise;
+    assert.strictEqual(code, 0, "resolved with the close code; the later error was ignored");
+  });
+
+  test("a synchronous spawn throw flattens into a rejection", async () => {
+    const spawnImpl = () => { throw new Error("sync boom"); };
+    await assert.rejects(
+      () => launchOpencode(CURRENT_DIR, "ses_abc123", { spawnImpl }),
+      (err) => {
+        assert.match(err.message, /sync boom/);
+        return true;
+      },
+    );
+  });
+
+  test("a close with a null code (signal exit) resolves with null", async () => {
+    const fakeChild = new EventEmitter();
+    const spawnImpl = () => fakeChild;
+    const promise = launchOpencode(CURRENT_DIR, "ses_abc123", { spawnImpl });
+    fakeChild.emit("close", null);
+    const code = await promise;
+    assert.strictEqual(code, null);
   });
 });

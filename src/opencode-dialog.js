@@ -15,7 +15,7 @@
 import { ANSI } from "./constants.js";
 import { sanitizeForTerminal } from "./format.js";
 import { getTerminalDimensions, lineVisibleWidth, truncateLineToWidth, padLineToWidth } from "./terminal.js";
-import { listSessions, sendPrompt } from "./opencode.js";
+import { listSessions, sendPrompt, createOpencodeSession } from "./opencode.js";
 import { copyText } from "./clipboard.js";
 
 /** Width cap of the picker box. */
@@ -45,18 +45,20 @@ const BOX_FIXED_ROWS = 5;
  *
  * Rules:
  * - Closed: all keys ignored (returns { open: false, action: "none" }) — the
- *   factory opens the dialog on "a", not this function.
- * - Loading: all keys ignored except Esc (cancel).
- * - Error: Esc (cancel), Enter (retry), everything else ignored.
+ *   factory opens the dialog on "a" or "o", not this function.
+ * - Loading or creating: all keys ignored except Esc (cancel).
+ * - Error: Esc (cancel), Enter (retry — re-create after a failed create, or
+ *   re-fetch after a failed list fetch), everything else ignored.
  * - Ready: j/k/arrow-up/down (move sessionIndex, clamped), Enter (attach),
+ *   "n" (create a new session — the factory fires the create flow),
  *   Esc (cancel), everything else ignored.
  *
- * @param {{open: boolean, loading: boolean, sessions: Array<{id: string, title: string, updated: number, running: boolean}>, sessionIndex: number, error: string|null, attached: {id: string, title: string}|null}} state - Current state.
+ * @param {{open: boolean, loading: boolean, creating: boolean, sessions: Array<{id: string, title: string, updated: number, running: boolean}>, sessionIndex: number, error: string|null, attached: {id: string, title: string}|null}} state - Current state.
  * @param {string} key - Raw key string.
- * @returns {{open: boolean, loading: boolean, sessions: Array, sessionIndex: number, error: string|null, attached: {id: string, title: string}|null, action: "none"|"cancel"|"retry"|"move"|"attach"}}
+ * @returns {{open: boolean, loading: boolean, creating: boolean, sessions: Array, sessionIndex: number, error: string|null, attached: {id: string, title: string}|null, action: "none"|"cancel"|"retry"|"move"|"attach"|"create"}}
  */
 export function applyOpencodeKey(state, key) {
-  const s = state ?? { open: false, loading: false, sessions: [], sessionIndex: 0, error: null, attached: null };
+  const s = state ?? { open: false, loading: false, creating: false, sessions: [], sessionIndex: 0, error: null, attached: null };
 
   if (!s.open) {
     return { open: false, action: "none" };
@@ -65,10 +67,10 @@ export function applyOpencodeKey(state, key) {
   // Esc and its common alternate forms: cancel, clearing the state.
   const isEsc = key === "\x1b" || key === "\x1b[3~" || key === "\x1b[27;2u";
 
-  // While loading, only Esc cancels.
-  if (s.loading) {
+  // While loading or creating, only Esc cancels.
+  if (s.loading || s.creating) {
     if (isEsc) {
-      return { ...s, open: false, loading: false, sessions: [], sessionIndex: 0, error: null, attached: null, action: "cancel" };
+      return { ...s, open: false, loading: false, creating: false, sessions: [], sessionIndex: 0, error: null, attached: null, action: "cancel" };
     }
     return { ...s, action: "none" };
   }
@@ -76,7 +78,7 @@ export function applyOpencodeKey(state, key) {
   // While in error, only Esc cancels and Enter retries.
   if (s.error) {
     if (isEsc) {
-      return { ...s, open: false, error: null, sessions: [], sessionIndex: 0, attached: null, action: "cancel" };
+      return { ...s, open: false, creating: false, error: null, sessions: [], sessionIndex: 0, attached: null, action: "cancel" };
     }
     if (key === "\r" || key === "\n") {
       return { ...s, action: "retry" };
@@ -84,9 +86,14 @@ export function applyOpencodeKey(state, key) {
     return { ...s, action: "none" };
   }
 
+  // While ready, "n" creates a new session — checked before the other ready-state branches (j/k/Enter/Esc unchanged).
+  if (key === "n") {
+    return { ...s, action: "create" };
+  }
+
   // While ready: Esc cancels, Enter attaches, movement keys move the index.
   if (isEsc) {
-    return { ...s, open: false, sessions: [], sessionIndex: 0, error: null, attached: null, action: "cancel" };
+    return { ...s, open: false, creating: false, sessions: [], sessionIndex: 0, error: null, attached: null, action: "cancel" };
   }
   if (key === "\r" || key === "\n") {
     const hasSession = Array.isArray(s.sessions) && s.sessions.length > 0 && s.sessionIndex >= 0 && s.sessionIndex < s.sessions.length;
@@ -158,6 +165,7 @@ function truncateTitle(text, width) {
  * @param {Array<{id: string, title: string, updated: number, running: boolean}>} [options.sessions] - Sessions to list.
  * @param {number} [options.sessionIndex=0] - Selected session index (clamped to the list).
  * @param {boolean} [options.loading=false] - Whether sessions are loading.
+ * @param {boolean} [options.creating=false] - Whether a new-session create is in flight (mirrors loading: one dim "Creating a session…" row and the "Esc to cancel" hint).
  * @param {string|null} [options.error=null] - Error message to render (takes precedence over the list).
  * @param {{id: string, title: string}|null} [options.attached=null] - The attached session (renders the ● marker).
  * @param {number} [options.cols=80] - Terminal width in columns.
@@ -167,12 +175,13 @@ function truncateTitle(text, width) {
 export function formatOpencodeDialog(rawOpts = {}) {
   try {
     const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
-    const { sessions, sessionIndex, loading = false, error = null, attached = null, cols = 80, rows = 24 } = opts; // eslint-disable-line no-magic-numbers
+    const { sessions, sessionIndex, loading = false, creating = false, error = null, attached = null, cols = 80, rows = 24 } = opts; // eslint-disable-line no-magic-numbers
     const colsN = Number.isFinite(Number(cols)) ? Math.floor(Number(cols)) : 80; // eslint-disable-line no-magic-numbers
     const rowsN = Number.isFinite(Number(rows)) ? Math.floor(Number(rows)) : 24; // eslint-disable-line no-magic-numbers
 
     const safeError = error !== null && error !== undefined ? sanitizeForTerminal(String(error)).replace(/[\r\n]+/g, " ").trim() : "";
     const isLoading = Boolean(loading) && !safeError;
+    const isCreating = Boolean(creating) && !safeError;
     const isError = Boolean(safeError);
 
     // Defensive session list: ids required, anything malformed dropped.
@@ -197,8 +206,8 @@ export function formatOpencodeDialog(rawOpts = {}) {
     // The session area shows one dim status row while loading/empty, the
     // red error row while in error, or the session rows when ready.
     const sessionAreaRows = [];
-    if (isLoading) {
-      sessionAreaRows.push({ text: "Loading sessions…", kind: "dim" });
+    if (isLoading || isCreating) {
+      sessionAreaRows.push({ text: isCreating ? "Creating a session…" : "Loading sessions…", kind: "dim" });
     } else if (isError) {
       // The error row is rendered in the blank/error slot below; no sessions.
       // The session area is empty.
@@ -226,7 +235,7 @@ export function formatOpencodeDialog(rawOpts = {}) {
 
     // Hint row: dim key bindings that match the current state.
     let hintText;
-    if (isLoading) {
+    if (isLoading || isCreating) {
       hintText = "Esc to cancel";
     } else if (isError) {
       hintText = "Enter to retry · Esc to cancel";
@@ -246,7 +255,7 @@ export function formatOpencodeDialog(rawOpts = {}) {
     const bottomBorder = truncateLineToWidth(border("╰", "╯"), width);
 
     // The selected session row is the cursor row: rendered in reverse video.
-    const cursorRowIndex = isError || isLoading || valid.length === 0 ? 2 : 2 + index; // eslint-disable-line no-magic-numbers
+    const cursorRowIndex = isError || isLoading || isCreating || valid.length === 0 ? 2 : 2 + index; // eslint-disable-line no-magic-numbers
 
     const rawLines = [
       padLineToWidth(topBorder, width),
@@ -305,6 +314,9 @@ export function formatOpencodeDialog(rawOpts = {}) {
     // left edge (1-indexed: left + 1) plus the border glyph and the following
     // space (2 columns), plus the visible width of the truncated row content.
     const cursorRowContent = (() => {
+      if (isCreating) {
+        return "";
+      }
       if (isError || isLoading || valid.length === 0) {
         const row = sessionAreaRows[0];
         return row && row.kind === "dim" ? row.text : "";
@@ -376,27 +388,30 @@ export function renderOpencodeDialog(opts = {}) {
  * to draw the frame and then call `overlayRender()`), never via a direct
  * full-screen redraw.
  *
- * The attached session is snapshotted from `getAttached()` on every open
- * (and retry) and is used to render the attached marker in the list. The
- * picker re-fetches sessions on every open and never reads the commit dialog
- * or staging state.
+ * The dialog opens on "a" or "o" — the picker is mode-agnostic; the caller
+ * gates the mode via `isEnabled`. The attached session is snapshotted from
+ * `getAttached()` on every open (and retry) and is used to render the
+ * attached marker in the list. The picker re-fetches sessions on every open
+ * and never reads the commit dialog or staging state.
  *
  * @param {object} options - Factory options.
  * @param {string} options.currentDir - Working directory (client-side filter).
  * @param {() => void} options.render - The caller's full render (frame + overlay).
  * @param {() => boolean} options.isEnabled - Whether the picker may open (app mode only).
  * @param {() => {id: string, title: string}|null} options.getAttached - Current attached session (snapshotted on open).
- * @param {(session: {id: string, title: string}|null) => void} options.setAttached - Attach hook called on Enter.
+ * @param {(session: {id: string, title: string}|null) => void} options.setAttached - Attach hook called on Enter (or on a successful "n" create).
  * @param {(text: string) => void} options.showNotice - Bottom-bar notice hook.
  * @param {(args: string[]) => Promise<string>} [options.execImpl] - Injectable exec for tests.
- * @param {() => void} [options.onSuccess] - Optional hook fired once an attach succeeds (after the attached session is set and the notice is shown). May be omitted.
- * @returns {{handleKey: (key: string) => Promise<boolean>, overlayRender: () => void, state: {open: boolean, loading: boolean, sessions: Array, sessionIndex: number, error: string|null, attached: {id: string, title: string}|null}}}
+ * @param {() => void} [options.onSuccess] - Optional hook fired once an attach or create succeeds (after the attached session is set and the notice is shown). May be omitted.
+ * @param {() => void} [options.onCancel] - Optional hook fired once the dialog is cancelled (Esc) while open. May be omitted.
+ * @returns {{handleKey: (key: string) => Promise<boolean>, overlayRender: () => void, state: {open: boolean, loading: boolean, creating: boolean, sessions: Array, sessionIndex: number, error: string|null, attached: {id: string, title: string}|null}}}
  */
-export function createOpencodePicker({ currentDir, render, isEnabled, getAttached, setAttached, showNotice, execImpl, onSuccess } = {}) {
+export function createOpencodePicker({ currentDir, render, isEnabled, getAttached, setAttached, showNotice, execImpl, onSuccess, onCancel } = {}) {
   const doRender = typeof render === "function" ? render : () => {};
   const doShowNotice = typeof showNotice === "function" ? showNotice : () => {};
   const doSetAttached = typeof setAttached === "function" ? setAttached : () => {};
   const doOnSuccess = typeof onSuccess === "function" ? onSuccess : () => {};
+  const doOnCancel = typeof onCancel === "function" ? onCancel : () => {};
   const getAttachedSnapshot = () => {
     try {
       if (typeof getAttached !== "function") return null;
@@ -410,7 +425,12 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
     return null;
   };
 
-  let state = { open: false, loading: false, sessions: [], sessionIndex: 0, error: null, attached: null };
+  let state = { open: false, loading: false, creating: false, sessions: [], sessionIndex: 0, error: null, attached: null };
+
+  // Set when the last action was a failed create — the retry branch re-runs
+  // the create (not the list fetch) when this is true. Reset on every fresh
+  // open and on Esc-cancel. Never read outside the retry/create paths.
+  let lastFailedCreate = false;
 
   // Fetch sessions and update the state. Never throws.
   async function fetchSessions() {
@@ -432,30 +452,62 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
         const runningIdx = list.findIndex((s) => s && s.running);
         if (runningIdx >= 0) sessionIndex = runningIdx;
       }
-      state = { open: true, loading: false, sessions: list, sessionIndex, error: null, attached };
+      state = { open: true, loading: false, creating: false, sessions: list, sessionIndex, error: null, attached };
     } catch (err) {
       if (!state.open) return;
       const message = err && typeof err.message === "string" && err.message ? err.message : "Unknown error";
-      state = { open: true, loading: false, sessions: [], sessionIndex: 0, error: message, attached: getAttachedSnapshot() };
+      state = { open: true, loading: false, creating: false, sessions: [], sessionIndex: 0, error: message, attached: getAttachedSnapshot() };
     }
     doRender();
   }
 
   // Open (or refresh) the dialog: loading state + fetch in-flight. Never throws.
   function openDialog() {
-    state = { open: true, loading: true, sessions: [], sessionIndex: 0, error: null, attached: getAttachedSnapshot() };
+    lastFailedCreate = false;
+    state = { open: true, loading: true, creating: false, sessions: [], sessionIndex: 0, error: null, attached: getAttachedSnapshot() };
     doRender();
     // Fire-and-forget: the fetch updates the state when it lands.
     fetchSessions();
+  }
+
+  // Create a new (untitled) session via the opencode CLI and attach it on
+  // success — the dialog closes and onSuccess fires, exactly like a normal
+  // attach. On failure the dialog stays open in the error state (the caller
+  // retries the create via Enter). Fire-and-forget: the factory does NOT
+  // await the create. Never throws.
+  async function runCreate() {
+    state = { ...state, creating: true, loading: false, error: null };
+    doRender();
+    let newSession;
+    try {
+      newSession = await createOpencodeSession({ directory: currentDir, execImpl });
+    } catch (err) {
+      if (!state.open || !state.creating) return; // cancelled mid-flight — ignore the late failure
+      const message = err && typeof err.message === "string" && err.message ? err.message : "Failed to create session";
+      lastFailedCreate = true;
+      state = { ...state, creating: false, error: message };
+      doRender();
+      return;
+    }
+    if (!state.open || !state.creating) return; // cancelled mid-flight — ignore the late response
+    state = { open: false, loading: false, creating: false, sessions: [], sessionIndex: 0, error: null, attached: null };
+    doSetAttached({ id: newSession.id, title: newSession.title });
+    doShowNotice(`Attached to ${newSession.title}`);
+    try {
+      doOnSuccess();
+    } catch {
+      // A throwing hook never breaks the dialog.
+    }
+    doRender();
   }
 
   async function handleKey(key) {
     try {
       const keyStr = typeof key === "string" ? key : "";
 
-      // Closed: only "a" opens the dialog — and only when enabled (app mode).
+      // Closed: only "a" or "o" open the dialog — and only when enabled (app mode).
       if (!state.open) {
-        if (keyStr !== "a") return false;
+        if (keyStr !== "a" && keyStr !== "o") return false;
         if (typeof isEnabled !== "function" || !isEnabled()) return false;
         openDialog();
         return true;
@@ -463,15 +515,32 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
 
       const next = applyOpencodeKey(state, keyStr);
       if (next.action === "cancel") {
-        state = { open: false, loading: false, sessions: [], sessionIndex: 0, error: null, attached: null };
+        lastFailedCreate = false;
+        state = { open: false, loading: false, creating: false, sessions: [], sessionIndex: 0, error: null, attached: null };
         doRender();
+        try {
+          doOnCancel();
+        } catch {
+          // A throwing hook never breaks the dialog.
+        }
         return true;
       }
       if (next.action === "retry") {
+        if (lastFailedCreate) {
+          // The error is from a failed create — re-create, not re-fetch.
+          runCreate();
+          return true;
+        }
         // Re-fetch the session list.
-        state = { open: true, loading: true, sessions: [], sessionIndex: 0, error: null, attached: getAttachedSnapshot() };
+        state = { open: true, loading: true, creating: false, sessions: [], sessionIndex: 0, error: null, attached: getAttachedSnapshot() };
         doRender();
         fetchSessions();
+        return true;
+      }
+      if (next.action === "create") {
+        // Create a new session and attach it — fire-and-forget (the factory
+        // does not await the create).
+        runCreate();
         return true;
       }
       if (next.action === "move") {
@@ -481,7 +550,7 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
       }
       if (next.action === "attach") {
         const session = Array.isArray(state.sessions) ? state.sessions[state.sessionIndex] : undefined;
-        state = { open: false, loading: false, sessions: [], sessionIndex: 0, error: null, attached: null };
+        state = { open: false, loading: false, creating: false, sessions: [], sessionIndex: 0, error: null, attached: null };
         if (session) {
           doSetAttached({ id: session.id, title: typeof session.title === "string" && session.title.trim() ? session.title : "(untitled)" });
           doShowNotice(`Attached to ${typeof session.title === "string" && session.title.trim() ? session.title : "(untitled)"}`);
@@ -530,6 +599,7 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
         sessions: state.sessions,
         sessionIndex: state.sessionIndex,
         loading: state.loading,
+        creating: state.creating,
         error: state.error,
         attached: state.attached,
         cols: dims.cols,
@@ -544,7 +614,7 @@ export function createOpencodePicker({ currentDir, render, isEnabled, getAttache
     handleKey,
     overlayRender,
     get state() {
-      return { ...state };
+      return { ...state, creating: state.creating };
     },
   };
 }

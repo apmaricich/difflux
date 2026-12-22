@@ -14,7 +14,7 @@
  */
 
 import path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 
 /** Fetch limit used for the CLI call; the CLI does not reliably honor it, so we filter and trim client-side. */
 const FETCH_LIMIT = 50;
@@ -276,5 +276,126 @@ export async function sendPrompt(sessionId, text, { execImpl } = {}) {
   } catch (err) {
     const detail = err && typeof err.message === "string" && err.message ? err.message : "unknown error";
     throw new Error(`Failed to send prompt: ${detail}`, { cause: err });
+  }
+}
+
+/**
+ * Create a new session at a directory via the opencode CLI.
+ *
+ * POSTs `/api/session` with a JSON body `{ "location": { "directory": <abs path> } }`
+ * (the CLI takes the body via `--data`, so the JSON rides as a single argv
+ * element). No title is sent — the session is created untitled. A failing CLI
+ * rejects with a clean Error carrying the stderr detail; a payload that is
+ * not valid JSON rejects with a clean Error; a response without a usable
+ * session id rejects with a clean Error. Never throws synchronously and never
+ * leaves the returned promise unsettled — every failure mode is flattened
+ * into a rejection for the caller to handle.
+ *
+ * @param {{directory?: string, execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
+ * @returns {Promise<{id: string, title: string}>} Resolves with the created session ({ id, title }); title falls back to "(untitled)" when the response carries none.
+ */
+export async function createOpencodeSession({ directory, execImpl } = {}) {
+  try {
+    const trimmed = typeof directory === "string" ? directory.trim() : "";
+    if (!trimmed) {
+      throw new Error("Cannot create session: directory is required");
+    }
+    const exec = typeof execImpl === "function" ? execImpl : defaultExec;
+    const args = [
+      "api", "post", "/api/session",
+      "--data", JSON.stringify({ location: { directory: path.resolve(trimmed) } }),
+    ];
+    let stdout;
+    try {
+      stdout = await exec(args);
+    } catch (err) {
+      const detail = err && typeof err.message === "string" && err.message ? err.message : "unknown error";
+      throw new Error(`Failed to create session: ${detail}`, { cause: err });
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(typeof stdout === "string" ? stdout : "");
+    } catch (err) {
+      const detail = err && typeof err.message === "string" && err.message ? err.message : "invalid payload";
+      throw new Error(`Failed to create session: invalid payload (${detail})`, { cause: err });
+    }
+    // Tolerate both the documented shape ({ data: { id, ... } }) and a bare session object.
+    const record = parsed && typeof parsed === "object" && parsed.data && typeof parsed.data === "object" ? parsed.data : parsed;
+    if (!record || typeof record !== "object" || Array.isArray(record)) {
+      throw new Error("Failed to create session: response is missing a session id");
+    }
+    const id = typeof record.id === "string" ? record.id.trim() : "";
+    if (!id) {
+      throw new Error("Failed to create session: response is missing a session id");
+    }
+    const rawTitle = typeof record.title === "string" ? record.title.trim() : "";
+    const title = rawTitle || "(untitled)";
+    return { id, title };
+  } catch (err) {
+    // Flatten every failure mode into a rejection — never throw synchronously.
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}
+
+/**
+ * Launch the opencode CLI attached to a session.
+ *
+ * Spawns `opencode --session <sessionId>` in the foreground (stdio:
+ * "inherit", never detached) with the child's working directory set to
+ * currentDir. Resolves with the child exit code on "close" (null when the
+ * child exits by signal); rejects with the Error on "error" (e.g. a missing
+ * opencode binary); a synchronous spawn failure (broken spawnImpl or bad
+ * argv) is flattened into a rejection as well. The session id is trimmed
+ * before use; a missing, non-string, or blank/whitespace-only id rejects
+ * with a clean Error without spawning.
+ *
+ * Never detached: the child inherits the difflux process's stdio and exits
+ * with the same terminal session. Never throws synchronously and never
+ * leaves the returned promise unsettled — every failure mode is flattened
+ * into a rejection for the caller to handle, and the promise settles at most
+ * once (a "close" followed by an "error" must not double-settle).
+ *
+ * @param {string} currentDir - Working directory for the child (cwd); passed
+ * through unconditionally — undefined is fine.
+ * @param {string} sessionId - Non-empty session id.
+ * @param {{spawnImpl?: (cmd: string, args: string[], opts: object) => object}} [options] - Options; spawnImpl is injectable for tests.
+ * @returns {Promise<number|null>} Resolves with the child exit code (null when the child exited by signal).
+ */
+export async function launchOpencode(currentDir, sessionId, { spawnImpl } = {}) {
+  try {
+    const id = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!id) {
+      throw new Error("launchOpencode: session id is required");
+    }
+    const spawnFn = typeof spawnImpl === "function" ? spawnImpl : spawn;
+    return await new Promise((resolve, reject) => {
+      let settled = false;
+      const settle = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        fn(value);
+      };
+      let child;
+      try {
+        child = spawnFn("opencode", ["--session", id], { stdio: "inherit", cwd: currentDir });
+      } catch (err) {
+        // Synchronous spawn failure (invalid options/args or a broken
+        // spawnImpl): flatten it into a rejection so the caller always gets
+        // a settled promise.
+        settle(reject, err instanceof Error ? err : new Error(String(err)));
+        return;
+      }
+      child.on("close", (code) => {
+        settle(resolve, code);
+      });
+      child.on("error", (err) => {
+        settle(reject, err instanceof Error ? err : new Error(String(err)));
+      });
+    });
+  } catch (err) {
+    // Flatten every failure mode into a rejection — never throw synchronously
+    // out of the async function (it would still reject, but this keeps the
+    // shape explicit and uniform) and never leave the promise unsettled.
+    throw err instanceof Error ? err : new Error(String(err));
   }
 }

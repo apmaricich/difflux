@@ -113,7 +113,7 @@ describe("contentRowCount", () => {
   test("counts the rows of each mode (headers + blank separator included)", () => {
     assert.strictEqual(contentRowCount("nav"), 17); // shared header+6 rows + blank + mode header + 8 entries
     assert.strictEqual(contentRowCount("select"), 13); // shared header+6 rows + blank + mode header + 4 entries
-    assert.strictEqual(contentRowCount("app"), 10); // shared header+6 rows + blank + mode header + 1 entry
+    assert.strictEqual(contentRowCount("app"), 11); // shared header+6 rows + blank + mode header + 2 entries
   });
 
   test("unknown modes fall back to nav", () => {
@@ -166,6 +166,7 @@ describe("formatHelpDialog", () => {
     const joined = visible(dialog.rawLines.join("\n"));
     assert.ok(joined.includes("APP MODE"), "APP MODE header present");
     assert.ok(joined.includes("attach"), "attach row present");
+    assert.ok(joined.includes("Launch opencode"), "launch-opencode row present");
     assert.ok(!joined.includes("NAV MODE") && !joined.includes("SELECT MODE"), "other sections are not listed");
   });
 

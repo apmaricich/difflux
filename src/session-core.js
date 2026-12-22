@@ -18,6 +18,7 @@ import { createCommitDialog } from "./dialog.js";
 import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
 import { createHelpDialog } from "./help-dialog.js";
 import { openEditor } from "./editor.js";
+import { launchOpencode } from "./opencode.js";
 import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
 import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
 import { copyText } from "./clipboard.js";
@@ -55,7 +56,7 @@ import {
  * @param {number} [options.treeIndent=DEFAULT_TREE_INDENT] - Tree connector/indent width (characters).
  * @param {boolean} [options.typewriterCursor=false] - Anchor the cursor near the middle of the visible window.
  * @param {boolean} [options.wordWrap=false] - Wrap lines to the main-pane width instead of panning.
- * @param {object} [options.io] - Test-seam overrides: { stdin?, stdout?, setupRawInput?, watch?, exit?, getNow?, flashIntervalMs? }. `flashIntervalMs` (number, default 1000) is the cadence at which the header-bar dot toggles — tests inject a small value.
+ * @param {object} [options.io] - Test-seam overrides: { stdin?, stdout?, setupRawInput?, watch?, exit?, getNow?, flashIntervalMs?, launchOpencode?, opencodeExecImpl? }. `flashIntervalMs` (number, default 1000) is the cadence at which the header-bar dot toggles — tests inject a small value. `launchOpencode` (defaults to the real helper from src/opencode.js) is the opencode launch seam; `opencodeExecImpl` is passed to the picker and send dialog (undefined means the real CLI fetch).
  * @returns {Promise<{close: () => void, getScrollState: () => object}>} Session handle.
  */
 export async function createSession(options = {}) {
@@ -78,6 +79,8 @@ export async function createSession(options = {}) {
     exit = (code) => process.exit(code),
     getNow = () => Date.now(),
     flashIntervalMs = 1000,
+    launchOpencode: launchOpencodeFn = launchOpencode,
+    opencodeExecImpl,
   } = io;
 
   const folderName = path.basename(currentDir) || ".";
@@ -130,6 +133,12 @@ export async function createSession(options = {}) {
   // per session by the picker's setAttached hook. Shown in the bottom bar.
   let attachedSession = null;
 
+  // Launch-after-attach flag: set when the "o" key is pressed in app mode
+  // with no attached session — the picker opens first, and the launch fires
+  // from the picker's onSuccess hook once the user attaches (Enter). Cleared
+  // by the picker's onCancel hook (Esc cancel).
+  let launchAfterAttach = false;
+
   // Apply a mode transition. Entering select mode anchors the selection at
   // the current cursor; entering nav/app mode (or setting nav/app) clears
   // the selection. Returns the current selection.
@@ -157,16 +166,16 @@ export async function createSession(options = {}) {
   let dotOn = true;
 
   // Transient bottom-bar notice shown after a staging action (`a` / `A`) or
-  // an editor launch failure. Cleared by the timer below; never cleared by
-  // content refreshes.
+  // an editor or opencode launch failure. Cleared by the timer below; never
+  // cleared by content refreshes.
   let notice = null;
   let noticeTimer = null;
 
-  // While the editor is open the difflux process yields the terminal: render
-  // paths and SIGINT are no-ops, and stdin is paused by restoreTerminal. The
-  // flag is set synchronously when the editor is launched and cleared in the
-  // finally block of the launch helper.
-  let editorRunning = false;
+  // While the editor or opencode child process is open the difflux process yields
+  // the terminal: render paths and SIGINT are no-ops, and stdin is paused by
+  // restoreTerminal. The flag is set synchronously when the child is launched
+  // and cleared in the finally block of the launch helper.
+  let childRunning = false;
 
   const scrollState = {
     scrollOffset: 0,
@@ -209,8 +218,8 @@ export async function createSession(options = {}) {
 
   // Render the current content, no-op if nothing has been rendered yet.
   function render() {
-    // The editor owns the terminal while it is open — nothing may render.
-    if (editorRunning) return;
+    // The editor or opencode child process owns the terminal while it is open — nothing may render.
+    if (childRunning) return;
     if (prevContent === null) {
       dialog.overlayRender();
       picker.overlayRender();
@@ -395,9 +404,9 @@ export async function createSession(options = {}) {
     // Everything else is inert in select mode (Shift+J/K, m/s, pan keys, ...).
   }
 
-  // Reassignable: each editor invocation re-creates this closure via the
-  // raw-input seam after the editor exits, so every quit / SIGINT path
-  // always calls the current cleanup.
+  // Reassignable: each editor or opencode invocation re-creates this closure
+  // via the raw-input seam after the child exits, so every quit / SIGINT
+  // path always calls the current cleanup.
   let restoreTerminal;
 
   // Open the file under the cursor in the editor. Suspends watch mode: the
@@ -426,12 +435,50 @@ export async function createSession(options = {}) {
     } finally {
       // Re-enter raw mode, re-hide the cursor, and clear the guard regardless of the outcome.
       restoreTerminal = rawInput();
-      editorRunning = false;
+      childRunning = false;
       stdout.write("\x1b[?25l");
     }
     // On success there is no notice — silent resume with a refresh + redraw.
     if (editorError !== null) {
       showNotice(`Failed to launch editor: ${editorError}`);
+    }
+    scheduleRefresh();
+    render();
+  }
+
+  // Open opencode attached to the given session, with the same lifecycle as
+  // the editor flow: show the real cursor, hand the terminal back to the
+  // child in cooked mode, then re-enter raw mode and re-hide the cursor.
+  // Never throws: launch failures become a transient notice. Returns to nav
+  // mode unconditionally when the launch completes (success or failure — the
+  // user chose return-to-nav for both), then schedules a refresh + redraw.
+  async function openOpencodeInWatch(sessionId) {
+    let launchError = null;
+    try {
+      try {
+        // The child owns the terminal — the real cursor must be visible.
+        stdout.write("\x1b[?25h");
+        // Hand the terminal back so the child gets a cooked tty.
+        restoreTerminal();
+      } catch (err) {
+        launchError = (err && err.message) || "spawn failed";
+      }
+      if (launchError === null) {
+        try {
+          await launchOpencodeFn(currentDir, sessionId);
+        } catch (err) {
+          launchError = (err && err.message) || "spawn failed";
+        }
+      }
+    } finally {
+      // Re-enter raw mode, re-hide the cursor, and clear the guard regardless of the outcome.
+      restoreTerminal = rawInput();
+      childRunning = false;
+      stdout.write("\x1b[?25l");
+    }
+    returnToNav();
+    if (launchError !== null) {
+      showNotice(`Failed to launch opencode: ${launchError}`);
     }
     scheduleRefresh();
     render();
@@ -466,9 +513,9 @@ export async function createSession(options = {}) {
 
         // Detect changes
         if (content !== prevContent || summary !== prevSummary || commitMessage !== prevCommitMessage || branchName !== prevBranchName || sidebarText !== prevSidebarText) {
-          // The editor owns the terminal while it is open — skip the redraw;
-          // the after-editor refresh picks up the change.
-          if (editorRunning) return;
+          // The editor or opencode child process owns the terminal while it
+          // is open — skip the redraw; the after-launch refresh picks up the change.
+          if (childRunning) return;
           prevContent = content;
           prevSummary = summary;
           prevCommitMessage = commitMessage;
@@ -497,9 +544,13 @@ export async function createSession(options = {}) {
     onSuccess: () => returnToNav(),
   });
 
-  // The opencode session picker owns the "a" key in app mode and re-fetches
-  // on every open. It is disabled (isEnabled false) outside app mode, where
-  // "a" is inert.
+  // The opencode session picker owns the "a" key in app mode (and the
+  // "o"-launch flow when no session is attached) and re-fetches on every
+  // open. It is disabled (isEnabled false) outside app mode, where "a" is
+  // inert. onSuccess is extended for the "o" flow: when the picker was
+  // opened by the o-launch interception (launchAfterAttach), the attached
+  // session is launched immediately after the attach; any other attach
+  // (the plain "a" flow) just returns to nav mode.
   const picker = createOpencodePicker({
     currentDir,
     render: () => render(),
@@ -507,7 +558,20 @@ export async function createSession(options = {}) {
     getAttached: () => attachedSession,
     setAttached: (session) => { attachedSession = session; },
     showNotice,
-    onSuccess: () => returnToNav(),
+    execImpl: opencodeExecImpl,
+    onSuccess: () => {
+      if (launchAfterAttach) {
+        launchAfterAttach = false;
+        const id = attachedSession && typeof attachedSession.id === "string" ? attachedSession.id : null;
+        if (id) {
+          childRunning = true;
+          openOpencodeInWatch(id).catch(() => {});
+        }
+      } else {
+        returnToNav();
+      }
+    },
+    onCancel: () => { launchAfterAttach = false; },
   });
 
   // The send dialog owns the "m" key (text flow in nav mode — opens without
@@ -530,6 +594,7 @@ export async function createSession(options = {}) {
     getAttached: () => attachedSession,
     getSelectionText: () => selectionTextForSend(),
     showNotice,
+    execImpl: opencodeExecImpl,
     onSuccess: () => returnToNav(),
   });
 
@@ -555,28 +620,28 @@ export async function createSession(options = {}) {
   // Cleared in close(), the q-quit path and the SIGINT handler.
   const flashTimer = setInterval(() => {
     dotOn = !dotOn;
-    if (editorRunning) return;
+    if (childRunning) return;
     if (dialog.state?.open || picker.state?.open || sendDialog.state?.open || helpDialog.state?.open) return;
     if (prevContent === null) return;
     const dims = getTerminalDimensions();
     stdout.write(`\x1b[1;1H${formatTopStatusBar(commitMessage, summary, dims.cols, folderName, dotOn)}`);
   }, flashIntervalMs);
 
-  // Keyboard handling. Reassignable: each editor invocation re-creates this
-  // closure via setupRawInput() after the editor exits, so every quit /
-  // SIGINT path always calls the current cleanup.
+  // Keyboard handling. Reassignable: each editor or opencode invocation
+  // re-creates this closure via setupRawInput() after the child exits, so
+  // every quit / SIGINT path always calls the current cleanup.
   restoreTerminal = rawInput();
 
   // The session owns the hidden steady state: hide the real cursor so the
-  // frame's top bar shows only the drawn dot, and dialogs / the editor show
-  // it when they own the terminal.
+  // frame's top bar shows only the drawn dot, and dialogs / the editor or
+  // opencode child process show it when they own the terminal.
   stdout.write("\x1b[?25l");
 
   const stdinHandler = async (data) => {
-    // While the editor is open nothing is processed — the editor owns the
-    // terminal, and a queued event must never reach the quit/commit/staging
-    // handlers even if the pause misses it.
-    if (editorRunning) return;
+    // While the editor or opencode child process is open nothing is
+    // processed — the child owns the terminal, and a queued event must never
+    // reach the quit/commit/staging handlers even if the pause misses it.
+    if (childRunning) return;
     const key = data.toString();
 
     // Search: while the prompt is open it owns every key — route before the
@@ -603,12 +668,34 @@ export async function createSession(options = {}) {
 
     // Opencode session picker owns all keys while it is open — route before
     // the search/quit/mode-switch/per-mode routing so no key is swallowed.
-    if (await picker.handleKey(key)) return;
+    // "o" does NOT go through this route: the o-launch interception below
+    // (placed after the help dialog and before the search block) owns it,
+    // so an attached session launches opencode instead of opening the picker.
+    if (key !== "o" && await picker.handleKey(key)) return;
 
     // Help dialog owns all keys while it is open — and opens on "?". It is
     // routed after the send/commit/picker blocks so a "?" typed while one of
     // those owns the keyboard goes to them instead.
     if (await helpDialog.handleKey(key)) return;
+
+    // App mode: "o" launches opencode with the attached session. With no
+    // session attached, the attach picker opens and the launch happens after
+    // the user attaches — the launchAfterAttach flag is consumed by the
+    // picker's onSuccess (cleared by its onCancel). The guard leaves "o" to
+    // the picker while the picker is open.
+    if (mode === "app" && key === "o" && !childRunning && !picker.state?.open) {
+      const attachedId = attachedSession && typeof attachedSession.id === "string" && attachedSession.id.trim() ? attachedSession.id.trim() : null;
+      if (attachedId) {
+        childRunning = true;
+        await openOpencodeInWatch(attachedId);
+        return;
+      }
+      launchAfterAttach = true;
+      if (await picker.handleKey("o")) return;
+      // The picker refused — clear the flag.
+      launchAfterAttach = false;
+      return;
+    }
 
     // Search (closed): "/" opens the prompt (inert in app mode) and Escape
     // variants clear the search (and render so the highlight drops
@@ -722,15 +809,15 @@ export async function createSession(options = {}) {
       return;
     }
 
-    // e: open the file under the cursor in the editor. editorRunning is set
+    // e: open the file under the cursor in the editor. childRunning is set
     // synchronously (before any await) so this branch can never re-enter.
     if (key === "e") {
-      if (editorRunning) return;
-      editorRunning = true;
+      if (childRunning) return;
+      childRunning = true;
       const lines = prevContent ? prevContent.split("\n") : [];
       const target = resolveEditorTarget(lines, scrollState.cursor, { isTree: view.isTree, indent: treeIndent });
       if (!target) {
-        editorRunning = false;
+        childRunning = false;
         showNotice("No file under cursor");
         return;
       }
@@ -887,9 +974,10 @@ export async function createSession(options = {}) {
   // SIGINT: restore the terminal, close the watcher, clear timers, exit.
   // Named refs so close() can remove them.
   function handleSigint() {
-    // The editor owns the signal while it is open (e.g. Ctrl+C aborts the
-    // edit) — difflux must not kill itself out from under the editor.
-    if (editorRunning) return;
+    // The editor or opencode child process owns the signal while it is
+    // open (e.g. Ctrl+C aborts the launch) — difflux must not kill itself
+    // out from under the child.
+    if (childRunning) return;
     stdout.write("\x1b[?25h");
     restoreTerminal();
     watcher.close();

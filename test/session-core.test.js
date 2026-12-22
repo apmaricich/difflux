@@ -73,6 +73,11 @@ async function makeSession({ ioOverrides = {} } = {}) {
   const tmpDir = mkdtempSync(join(tmpdir(), "difflux-session-test-"));
   tmpDirs.push(tmpDir);
 
+  // `ioOverrides` may be a plain object or a `(tmpDir) => object` factory so
+  // a test can build canned payloads against the exact directory the session
+  // runs in (the picker filters sessions client-side to that directory).
+  const resolvedOverrides = typeof ioOverrides === "function" ? ioOverrides(tmpDir) : ioOverrides;
+
   const frames = [];
 
   // Mutable canned state — the adapter reads it on every buildContent call,
@@ -131,7 +136,7 @@ async function makeSession({ ioOverrides = {} } = {}) {
     watch: () => watcher,
     exit: (code) => { fakes.exitCode = code; },
     getNow,
-    ...ioOverrides,
+    ...resolvedOverrides,
   };
 
   const session = await createSession({
@@ -151,6 +156,7 @@ async function makeSession({ ioOverrides = {} } = {}) {
     view,
     triggerRefresh: () => watcher.emit("change"),
     flush: () => flush(),
+    tmpDir,
   };
 }
 
@@ -466,5 +472,234 @@ describe("help dialog", () => {
     } finally {
       cap.restore();
     }
+  });
+});
+
+describe("opencode launch", () => {
+  // Canned real-shape payloads — top-level sessions whose location.directory
+  // is the temp dir the picker filters to (same pattern as
+  // test/opencode-dialog.test.js). The running session is preselected (the
+  // picker picks the running one).
+  function listPayload(tmpDir) {
+    return JSON.stringify({
+      data: [
+        { id: "ses_running", title: "Running session", projectID: "p1", time: { created: 1000, updated: 9000 }, location: { directory: tmpDir } },
+        { id: "ses_idle", title: "Idle session", projectID: "p1", time: { created: 1000, updated: 1000 }, location: { directory: tmpDir } },
+      ],
+    });
+  }
+  const ACTIVE_PAYLOAD = JSON.stringify({ data: { ses_running: { type: "running" } } });
+  const okExec = (tmpDir) => async (args) => (args[2] === "/api/session/active" ? ACTIVE_PAYLOAD : listPayload(tmpDir));
+
+  // Canned create payload — a valid created-session response for the same temp dir.
+  function createPayload(tmpDir) {
+    return JSON.stringify({
+      data: {
+        id: "ses_new",
+        title: "New session",
+        time: { created: 1000, updated: 1000 },
+        location: { directory: tmpDir, projectID: "p1" },
+      },
+    });
+  }
+  // Exec that also dispatches the create call (POST /api/session) — anything
+  // else goes to the list/active path.
+  const okExecWithCreate = (tmpDir) => async (args) => {
+    if (args[2] === "/api/session" && args[1] === "post") return createPayload(tmpDir);
+    if (args[2] === "/api/session/active") return ACTIVE_PAYLOAD;
+    return listPayload(tmpDir);
+  };
+
+  // Capture overlay writes: the picker box renders through process.stdout.write
+  // (never the injected fake stdout) — same pattern as the help-dialog describe.
+  function captureOverlay() {
+    const chunks = [];
+    const orig = process.stdout.write;
+    process.stdout.write = (chunk) => { chunks.push(String(chunk)); return true; };
+    return {
+      chunks,
+      restore: () => { process.stdout.write = orig; },
+    };
+  }
+
+  // Bounded poll until `pred` is true (or the budget runs out — the assertion
+  // in the test is what actually fails, this just gives the async chain time).
+  async function waitFor(pred, tries = 100) {
+    for (let i = 0; i < tries; i++) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+  }
+
+  test("attached session: pressing o launches opencode with that session, then returns to nav", async () => {
+    const launchCalls = [];
+    const { session, fakes, tmpDir } = await makeSession({
+      ioOverrides: (dir) => ({
+        launchOpencode: async (dirArg, sessionId) => { launchCalls.push({ dir: dirArg, sessionId }); },
+        opencodeExecImpl: okExec(dir),
+      }),
+    });
+    await flush();
+
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "i"); // nav → app
+      await sendKey(fakes, "a"); // app mode: open the picker
+      await waitFor(() => cap.chunks.join("").includes("Running session"));
+      await sendKey(fakes, "\r"); // Enter — attach the running session
+      // Attach → returnToNav (the normal "a"-flow success).
+      await waitFor(() => session.getScrollState().mode === "nav");
+
+      await sendKey(fakes, "i"); // nav → app, session still attached
+      await sendKey(fakes, "o"); // launch opencode with the attached session
+      await waitFor(() => launchCalls.length === 1);
+    } finally {
+      cap.restore();
+    }
+
+    assert.deepStrictEqual(launchCalls, [{ dir: tmpDir, sessionId: "ses_running" }]);
+    assert.strictEqual(session.getScrollState().mode, "nav");
+  });
+
+  test("o with no session attached: picker opens, attach on Enter launches the picked session, then returns to nav", async () => {
+    const launchCalls = [];
+    const { session, fakes, tmpDir } = await makeSession({
+      ioOverrides: (dir) => ({
+        launchOpencode: async (dirArg, sessionId) => { launchCalls.push({ dir: dirArg, sessionId }); },
+        opencodeExecImpl: okExec(dir),
+      }),
+    });
+    await flush();
+
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "i"); // nav → app
+      await sendKey(fakes, "o"); // app mode, nothing attached → the picker opens
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+      assert.ok(cap.chunks.join("").includes("Opencode Sessions"), "the picker box rendered");
+
+      await sendKey(fakes, "\r"); // Enter — attach the preselected (running) session
+      await waitFor(() => launchCalls.length === 1, 100);
+    } finally {
+      cap.restore();
+    }
+
+    assert.deepStrictEqual(launchCalls, [{ dir: tmpDir, sessionId: "ses_running" }]);
+    assert.strictEqual(session.getScrollState().mode, "nav");
+    assert.strictEqual(session.getScrollState().notice, "Attached to Running session");
+  });
+
+  test("o with no session attached, Esc cancels the picker: no launch fires and the flag is cleared", async () => {
+    const launchCalls = [];
+    const { session, fakes } = await makeSession({
+      ioOverrides: (dir) => ({
+        launchOpencode: async (dirArg, sessionId) => { launchCalls.push({ dir: dirArg, sessionId }); },
+        opencodeExecImpl: okExec(dir),
+      }),
+    });
+    await flush();
+
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "i"); // nav → app
+      await sendKey(fakes, "o"); // no session → the picker opens
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+
+      await sendKey(fakes, "\x1b"); // Esc — cancel the picker, no launch
+      await waitFor(() => cap.chunks.join("").includes("Running session"));
+      assert.deepStrictEqual(launchCalls, [], "no launch fired on Esc cancel");
+
+      // Drive another attach through the normal "a" flow — the pending launch
+      // flag must have been consumed by the cancel, so it does NOT launch.
+      await sendKey(fakes, "a"); // app mode: open the picker again
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+      await sendKey(fakes, "\r"); // Enter — attach the running session
+      await waitFor(() => session.getScrollState().mode === "nav");
+    } finally {
+      cap.restore();
+    }
+
+    assert.deepStrictEqual(launchCalls, [], "the cleared flag must not leak into the a-flow");
+    assert.strictEqual(session.getScrollState().mode, "nav", "the attach returns to nav");
+  });
+
+  test("a failed launch shows the failure notice and returns to nav", async () => {
+    const { session, fakes } = await makeSession({
+      ioOverrides: (dir) => ({
+        launchOpencode: async () => { throw new Error("boom"); },
+        opencodeExecImpl: okExec(dir),
+      }),
+    });
+    await flush();
+
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "i"); // nav → app
+      await sendKey(fakes, "o"); // no session → the picker opens
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+
+      await sendKey(fakes, "\r"); // Enter — attach → the launch fires and fails
+      await waitFor(() => session.getScrollState().notice !== null, 100);
+    } finally {
+      cap.restore();
+    }
+
+    assert.strictEqual(session.getScrollState().mode, "nav", "the session returns to nav after the failed launch");
+    const notice = session.getScrollState().notice ?? "";
+    assert.ok(notice.includes("Failed to launch opencode"), `notice shows the failure: ${notice}`);
+  });
+
+  test("n creates a session and launches it via the o-flow", async () => {
+    const launchCalls = [];
+    const { session, fakes, tmpDir } = await makeSession({
+      ioOverrides: (dir) => ({
+        launchOpencode: async (dirArg, sessionId) => { launchCalls.push({ dir: dirArg, sessionId }); },
+        opencodeExecImpl: okExecWithCreate(dir),
+      }),
+    });
+    await flush();
+
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "i"); // nav → app
+      await sendKey(fakes, "o"); // app mode, nothing attached → the picker opens
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+
+      await sendKey(fakes, "n"); // create the new session → attach + launch
+      await waitFor(() => launchCalls.length === 1, 100);
+    } finally {
+      cap.restore();
+    }
+
+    assert.deepStrictEqual(launchCalls, [{ dir: tmpDir, sessionId: "ses_new" }], "the created session is launched");
+    assert.strictEqual(session.getScrollState().mode, "nav");
+    assert.strictEqual(session.getScrollState().notice, "Attached to New session");
+  });
+
+  test("n creates a session in the a-flow attaches without launching", async () => {
+    const launchCalls = [];
+    const { session, fakes } = await makeSession({
+      ioOverrides: (dir) => ({
+        launchOpencode: async (dirArg, sessionId) => { launchCalls.push({ dir: dirArg, sessionId }); },
+        opencodeExecImpl: okExecWithCreate(dir),
+      }),
+    });
+    await flush();
+
+    const cap = captureOverlay();
+    try {
+      await sendKey(fakes, "i"); // nav → app
+      await sendKey(fakes, "a"); // app mode: open the picker
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+
+      await sendKey(fakes, "n"); // create the new session → attach (no launch in the a-flow)
+      await waitFor(() => session.getScrollState().mode === "nav", 100);
+    } finally {
+      cap.restore();
+    }
+
+    assert.deepStrictEqual(launchCalls, [], "no launch in the a-flow");
+    assert.strictEqual(session.getScrollState().mode, "nav");
+    assert.strictEqual(session.getScrollState().notice, "Attached to New session");
   });
 });

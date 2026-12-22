@@ -129,6 +129,17 @@ describe("formatOpencodeDialog", () => {
     assert(row.includes("\x1b[2m"), "loading row is dim");
   });
 
+  test("creating renders the 'Creating a session…' dim row, the 'Esc to cancel' hint and never throws", () => {
+    const dialog = formatOpencodeDialog({ sessions: [], sessionIndex: 0, creating: true, cols: 80, rows: 24 });
+    const row = dialog.rawLines[2];
+    assert(VISIBLE(row).includes("Creating a session…"), `creating row: ${VISIBLE(row)}`);
+    assert(row.includes("\x1b[2m"), "creating row is dim");
+    assert.strictEqual(dialog.cursorRowIndex, 2, "the dim row is the cursor row");
+    const hintRow = dialog.rawLines[dialog.rawLines.length - 2];
+    assert(VISIBLE(hintRow).includes("Esc to cancel"), `cancel hint: ${VISIBLE(hintRow)}`);
+    assert(dialog.rawLines.length > 0, "renders without throwing");
+  });
+
   test("empty sessions render a dim empty row", () => {
     const dialog = formatOpencodeDialog({ sessions: [], sessionIndex: 0, cols: 80, rows: 24 });
     const row = dialog.rawLines[2];
@@ -233,6 +244,46 @@ describe("applyOpencodeKey", () => {
   });
 });
 
+describe("applyOpencodeKey — create (n)", () => {
+  const ready = () => ({ open: true, loading: false, creating: false, sessions: makeSessions(), sessionIndex: 0, error: null, attached: null });
+
+  test("ready: 'n' yields create (checked before the other ready-state branches)", () => {
+    const result = applyOpencodeKey(ready(), "n");
+    assert.strictEqual(result.action, "create");
+    assert.strictEqual(result.open, true);
+  });
+
+  test("loading/creating: 'n' is inert; only Esc cancels (fully-normalized closed state)", () => {
+    const loading = { open: true, loading: true, creating: false, sessions: [], sessionIndex: 0, error: null, attached: null };
+    assert.strictEqual(applyOpencodeKey(loading, "n").action, "none");
+    const creating = { open: true, loading: false, creating: true, sessions: makeSessions(), sessionIndex: 1, error: null, attached: null };
+    assert.strictEqual(applyOpencodeKey(creating, "n").action, "none");
+    const cancel = applyOpencodeKey(creating, "\x1b");
+    assert.strictEqual(cancel.action, "cancel");
+    assert.strictEqual(cancel.open, false);
+    assert.strictEqual(cancel.creating, false, "fully-normalized closed state");
+    assert.strictEqual(cancel.loading, false);
+    assert.deepStrictEqual(cancel.sessions, []);
+    assert.strictEqual(cancel.error, null);
+    assert.strictEqual(cancel.attached, null);
+  });
+
+  test("error: 'n' is inert (Esc cancels, Enter retries)", () => {
+    const errState = { open: true, loading: false, creating: false, sessions: [], sessionIndex: 0, error: "boom", attached: null };
+    assert.strictEqual(applyOpencodeKey(errState, "n").action, "none");
+    assert.strictEqual(applyOpencodeKey(errState, "n").creating, false, "n never flips the creating flag");
+    assert.strictEqual(applyOpencodeKey(errState, "\r").action, "retry");
+    assert.strictEqual(applyOpencodeKey(errState, "\x1b").action, "cancel");
+  });
+
+  test("ready: j/k/Enter/Esc behavior is unchanged", () => {
+    const result = applyOpencodeKey(ready(), "\r");
+    assert.strictEqual(result.action, "attach");
+    assert.strictEqual(applyOpencodeKey(ready(), "j").action, "move");
+    assert.strictEqual(applyOpencodeKey(ready(), "\x1b").action, "cancel");
+  });
+});
+
 describe("createOpencodePicker", () => {
   const DIR = "/tmp/difflux-picker-test";
 
@@ -254,7 +305,7 @@ describe("createOpencodePicker", () => {
     }
   };
 
-  function makePicker({ execImpl, isEnabled = () => true, getAttached = () => null, onSuccess = null }) {
+  function makePicker({ execImpl, isEnabled = () => true, getAttached = () => null, onSuccess = null, onCancel = null }) {
     const spy = { calls: [], renderCount: 0, attachCalls: [], notices: [] };
     const picker = createOpencodePicker({
       currentDir: DIR,
@@ -264,10 +315,11 @@ describe("createOpencodePicker", () => {
       setAttached: (s) => { spy.attachCalls.push(s); },
       showNotice: (m) => { spy.notices.push(m); },
       execImpl: async (args) => {
-        spy.calls.push(args[2]);
+        spy.calls.push([...args]);
         return execImpl(args);
       },
       ...(onSuccess ? { onSuccess } : {}),
+      ...(onCancel ? { onCancel } : {}),
     });
     return { picker, spy };
   }
@@ -385,6 +437,94 @@ describe("createOpencodePicker", () => {
     assert.strictEqual(successCount, 0, "onSuccess must not fire");
   });
 
+  test("opens on 'o' when enabled; captures loading, sessions and running-first selection", async () => {
+    const { picker, spy } = makePicker({ execImpl: okExec });
+    assert.strictEqual(await picker.handleKey("o"), true);
+    assert.strictEqual(picker.state.loading, true, "opens in loading state");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(picker.state.open, true);
+    assert.strictEqual(picker.state.error, null);
+    assert.strictEqual(picker.state.sessions.length, 2);
+    assert.strictEqual(picker.state.sessions[picker.state.sessionIndex].id, "ses_running", "running session is preselected");
+    assert(spy.renderCount > 0, "render spy was called");
+  });
+
+  test("'o' is ignored and the dialog stays closed when isEnabled() is false", async () => {
+    const { picker, spy } = makePicker({ execImpl: okExec, isEnabled: () => false });
+    assert.strictEqual(await picker.handleKey("o"), false, "key is not owned");
+    assert.strictEqual(picker.state.open, false);
+    assert.strictEqual(picker.state.loading, false);
+    assert.deepStrictEqual(spy.calls, [], "no fetch was fired");
+  });
+
+  test("'x' is ignored by the picker", async () => {
+    const { picker, spy } = makePicker({ execImpl: okExec });
+    assert.strictEqual(await picker.handleKey("x"), false, "key is not owned");
+    assert.strictEqual(picker.state.open, false);
+    assert.strictEqual(picker.state.loading, false);
+    assert.deepStrictEqual(spy.calls, [], "no fetch was fired");
+  });
+
+  test("onCancel fires once on Esc-cancel (in loading state)", async () => {
+    let cancelCount = 0;
+    const { picker } = makePicker({ execImpl: okExec, onCancel: () => { cancelCount++; } });
+    assert.strictEqual(await picker.handleKey("o"), true);
+    assert.strictEqual(picker.state.loading, true, "opens in loading state");
+    assert.strictEqual(await picker.handleKey("\x1b"), true);
+    assert.strictEqual(picker.state.open, false);
+    assert.strictEqual(cancelCount, 1, "onCancel fired once");
+  });
+
+  test("onCancel fires once on Esc-cancel (ready state)", async () => {
+    let cancelCount = 0;
+    const { picker } = makePicker({ execImpl: okExec, onCancel: () => { cancelCount++; } });
+    await picker.handleKey("o");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("\x1b"), true);
+    assert.strictEqual(picker.state.open, false);
+    assert.strictEqual(cancelCount, 1, "onCancel fired once");
+  });
+
+  test("onCancel does not fire on attach", async () => {
+    let cancelCount = 0;
+    const { picker } = makePicker({ execImpl: okExec, onCancel: () => { cancelCount++; } });
+    await picker.handleKey("o");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("\r"), true);
+    assert.strictEqual(picker.state.open, false, "dialog closes on attach");
+    assert.strictEqual(cancelCount, 0, "onCancel must not fire");
+  });
+
+  test("onCancel does not fire on retry after a fetch failure", async () => {
+    let cancelCount = 0;
+    let listCalls = 0;
+    const exec = async (args) => {
+      if (args[2] === "/api/session/active") return ACTIVE_PAYLOAD;
+      listCalls++;
+      if (listCalls === 1) throw new Error("opencode CLI exploded");
+      return LIST_PAYLOAD;
+    };
+    const { picker } = makePicker({ execImpl: exec, onCancel: () => { cancelCount++; } });
+    await picker.handleKey("o");
+    await settle(() => !picker.state.loading && !!picker.state.error);
+    assert.strictEqual(listCalls, 1, "first fetch failed");
+    assert.strictEqual(await picker.handleKey("\r"), true);
+    assert.strictEqual(picker.state.loading, true, "retry flips to loading");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(picker.state.sessions.length, 2, "the second fetch happened");
+    assert.strictEqual(cancelCount, 0, "onCancel must not fire");
+  });
+
+  test("onCancel does not fire on move", async () => {
+    let cancelCount = 0;
+    const { picker } = makePicker({ execImpl: okExec, onCancel: () => { cancelCount++; } });
+    await picker.handleKey("o");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("j"), true);
+    assert.strictEqual(picker.state.sessionIndex, 1, "the move was applied");
+    assert.strictEqual(cancelCount, 0, "onCancel must not fire");
+  });
+
   test("a failing CLI sets a clean error state; overlayRender never throws", async () => {
     const failingExec = async () => { throw new Error("opencode CLI exploded"); };
     const { picker, spy } = makePicker({ execImpl: failingExec });
@@ -402,6 +542,140 @@ describe("createOpencodePicker", () => {
       process.stdout.write = orig;
     }
     assert.strictEqual(spy.attachCalls.length, 0, "no attach on failure");
+  });
+
+  // Canned create payload — a valid created-session response.
+  const CREATE_PAYLOAD = JSON.stringify({ data: { id: "ses_new", title: "New session" } });
+  // Fake exec that dispatches on args[1]: POST → create, GET active → active
+  // payload, anything else → the list payload.
+  const makeCreateExec = ({ onCreate } = {}) => async (args) => {
+    if (args[1] === "post" && args[2] === "/api/session") {
+      return onCreate ? onCreate(args) : CREATE_PAYLOAD;
+    }
+    if (args[2] === "/api/session/active") return ACTIVE_PAYLOAD;
+    return LIST_PAYLOAD;
+  };
+
+  test("n creates a new session and attaches it", async () => {
+    const exec = makeCreateExec();
+    let successCount = 0;
+    const { picker, spy } = makePicker({ execImpl: exec, onSuccess: () => { successCount++; } });
+    await picker.handleKey("a");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("n"), true);
+    assert.strictEqual(picker.state.creating, true, "the create is in flight");
+    await settle(() => !picker.state.creating && picker.state.open === false);
+    assert.strictEqual(picker.state.open, false, "the dialog closes on a successful create");
+    assert.strictEqual(picker.state.creating, false, "creating returns to false");
+    assert.deepStrictEqual(spy.attachCalls, [{ id: "ses_new", title: "New session" }], "the new session was attached");
+    assert(spy.notices.includes("Attached to New session"), `notice: ${spy.notices}`);
+    assert.strictEqual(successCount, 1, "onSuccess fired once");
+  });
+
+  test("n while loading is inert", async () => {
+    const { picker, spy } = makePicker({ execImpl: okExec });
+    await picker.handleKey("a");
+    assert.strictEqual(picker.state.loading, true, "opens in loading state");
+    assert.strictEqual(await picker.handleKey("n"), true, "n is owned but inert");
+    assert.strictEqual(picker.state.loading, true, "still loading");
+    assert.strictEqual(picker.state.creating, false, "creating stays false while loading");
+    await settle(() => !picker.state.loading);
+    assert.strictEqual(picker.state.creating, false, "creating stays false after the load settles");
+    assert.deepStrictEqual(spy.calls.filter((c) => c[1] === "post"), [], "no create was fired");
+  });
+
+  test("Esc during creation cancels — the late response is ignored", async () => {
+    let resolveCreate;
+    let createFired = 0;
+    const exec = async (args) => {
+      if (args[1] === "post" && args[2] === "/api/session") {
+        createFired++;
+        return new Promise((resolve) => {
+          resolveCreate = () => resolve(CREATE_PAYLOAD);
+        });
+      }
+      if (args[2] === "/api/session/active") return ACTIVE_PAYLOAD;
+      return LIST_PAYLOAD;
+    };
+    let cancelCount = 0;
+    let successCount = 0;
+    const { picker, spy } = makePicker({
+      execImpl: exec,
+      onCancel: () => { cancelCount++; },
+      onSuccess: () => { successCount++; },
+    });
+    await picker.handleKey("a");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("n"), true);
+    assert.strictEqual(picker.state.creating, true, "creation in flight");
+    assert.strictEqual(await picker.handleKey("\x1b"), true);
+    assert.strictEqual(picker.state.open, false, "Esc cancels the picker");
+    assert.strictEqual(cancelCount, 1, "onCancel fired once");
+    // Resolve the gated create — the late response must be ignored.
+    resolveCreate();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepStrictEqual(spy.attachCalls, [], "attach never fires on a late response");
+    assert.strictEqual(successCount, 0, "onSuccess never fires on a late response");
+    assert.strictEqual(createFired, 1, "the create was fired once");
+  });
+
+  test("a failed create shows the error and Enter retries the creation", async () => {
+    let createCalls = 0;
+    const exec = makeCreateExec({
+      onCreate: async () => {
+        createCalls++;
+        if (createCalls === 1) throw new Error("create boom");
+        return CREATE_PAYLOAD;
+      },
+    });
+    let successCount = 0;
+    const { picker, spy } = makePicker({ execImpl: exec, onSuccess: () => { successCount++; } });
+    await picker.handleKey("a");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    assert.strictEqual(await picker.handleKey("n"), true);
+    await settle(() => !picker.state.creating);
+    assert.strictEqual(createCalls, 1, "the create was fired");
+    assert.strictEqual(picker.state.open, true, "the dialog stays open in the error state");
+    assert.strictEqual(picker.state.creating, false, "creating returns to false");
+    assert(picker.state.error && picker.state.error.includes("create boom"), `clean error: ${picker.state.error}`);
+    assert.deepStrictEqual(spy.attachCalls, [], "no attach on failure");
+    // The sessions list is cleared by the error state (the error branch hides it).
+    const writes = [];
+    const orig = process.stdout.write;
+    process.stdout.write = (chunk) => { writes.push(String(chunk)); return true; };
+    try {
+      picker.overlayRender();
+    } finally {
+      process.stdout.write = orig;
+    }
+    const rendered = writes.join("");
+    assert(!rendered.includes("Running session"), "the error state hides the session list");
+    assert(rendered.includes("create boom"), "the error row renders");
+    // Enter retries the creation — the fake create now succeeds.
+    assert.strictEqual(await picker.handleKey("\r"), true);
+    assert.strictEqual(picker.state.creating, true, "retry re-enters creation");
+    assert.strictEqual(picker.state.error, null, "retry clears the error");
+    await settle(() => !picker.state.creating && picker.state.open === false);
+    assert.strictEqual(createCalls, 2, "the retry re-ran the create");
+    assert.deepStrictEqual(spy.attachCalls, [{ id: "ses_new", title: "New session" }], "the retried create attached the new session");
+    assert(spy.notices.includes("Attached to New session"), `notice: ${spy.notices}`);
+    assert.strictEqual(successCount, 1, "onSuccess fired exactly once");
+  });
+
+  test("n in the error state is inert", async () => {
+    const exec = makeCreateExec({
+      onCreate: async () => { throw new Error("create boom"); },
+    });
+    const { picker } = makePicker({ execImpl: exec });
+    await picker.handleKey("a");
+    await settle(() => !picker.state.loading && !picker.state.error);
+    await picker.handleKey("n");
+    await settle(() => !picker.state.creating);
+    assert(picker.state.error && picker.state.error.includes("create boom"), `clean error: ${picker.state.error}`);
+    assert.strictEqual(await picker.handleKey("n"), true, "n is owned but inert in the error state");
+    assert.strictEqual(picker.state.creating, false, "n never flips the creating flag");
+    assert.strictEqual(picker.state.open, true, "the dialog stays open");
+    assert(picker.state.error && picker.state.error.includes("create boom"), "the error stays");
   });
 });
 

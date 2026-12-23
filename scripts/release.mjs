@@ -13,7 +13,7 @@
  *   4. site copy — copy the 8 assets into the site repo (copy-only)
  *   5. notes draft — from `git log` since the last tag (or --notes-file)
  *   6. confirmation — print the plan and ask for go-ahead
- *   7. commit → merge --ff-only → tag → push → gh release create → npm publish
+ *   7. commit → merge --ff-only → annotated tag → push (main, tag) → gh release create → npm publish
  *   8. verify — npm view difflux version must match; print the release URL
  *
  * --dry-run prints the full plan and exits 0 without touching anything.
@@ -592,8 +592,8 @@ function printConfirmationBlock(ctx, notes) {
   info(`new version: ${ctx.newVersion} (bumped from ${ctx.currentVersion})`);
   info(`files to commit: ${changedLines}`);
   info(`branch: ${ctx.branch} → fast-forward merge into ${BRANCH_DEFAULT}`);
-  info(`tag: ${ctx.newVersion}  push: origin ${BRANCH_DEFAULT} --follow-tags`);
-  info(`release: gh release create ${ctx.newVersion} --title ${ctx.newVersion} --notes-file ${notes.notesFile} --latest`);
+  info(`tag: ${ctx.newVersion} (annotated)  push: origin ${BRANCH_DEFAULT}, then refs/tags/${ctx.newVersion}`);
+  info(`release: gh release create ${ctx.newVersion} --title ${ctx.newVersion} --notes-file ${notes.notesFile} --verify-tag --latest`);
   info("publish: npm publish");
   if (notes.draftFilePath !== null) {
     info(`notes: draft written to ${notes.draftFilePath}`);
@@ -625,21 +625,31 @@ function destructiveChain(ctx, notes) {
   }
   info(`fast-forwarded ${BRANCH_DEFAULT} → ${ctx.branch}`);
 
-  const tag = runInherit("git", ["tag", ctx.newVersion]);
+  const tag = runInherit("git", ["tag", "-a", ctx.newVersion, "-m", `${COMMIT_MESSAGE_PREFIX}${ctx.newVersion}`]);
   if (tag.status !== 0) {
     fail("git tag failed — the merge happened but the tag could not be created");
   }
   info(`tagged ${ctx.newVersion} on ${BRANCH_DEFAULT}`);
 
-  const push = runInherit("git", ["push", "origin", BRANCH_DEFAULT, "--follow-tags"]);
-  if (push.status !== 0) {
-    fail("git push failed — the tag is local but not pushed; fix the push and re-run");
+  // Push main first, then the tag explicitly. --follow-tags silently skips
+  // lightweight tags, so the tag is pushed by ref name either way. Nothing is
+  // force-pushed: if a ref is rejected, the message tells you exactly which one
+  // and what remains — never re-run the script (it would bump the version).
+  const pushMain = runInherit("git", ["push", "origin", `refs/heads/${BRANCH_DEFAULT}`]);
+  if (pushMain.status !== 0) {
+    fail(`git push origin refs/heads/${BRANCH_DEFAULT} failed — the commit is on ${BRANCH_DEFAULT} and the tag is local. Fix the main push and finish the remaining steps manually (tag push, gh release create, npm publish). Do NOT re-run the script — it would bump the version and trip the preflight guards.`);
   }
-  info(`pushed ${BRANCH_DEFAULT} (+ tags) to origin`);
+  info(`pushed ${BRANCH_DEFAULT} to origin`);
 
-  const release = runInherit("gh", ["release", "create", ctx.newVersion, "--title", ctx.newVersion, "--notes-file", notes.notesFile, "--latest"]);
+  const pushTag = runInherit("git", ["push", "origin", `refs/tags/${ctx.newVersion}`]);
+  if (pushTag.status !== 0) {
+    fail(`git push origin refs/tags/${ctx.newVersion} failed — ${BRANCH_DEFAULT} was pushed but the tag is not on the remote. Fix the tag push manually (git push origin refs/tags/${ctx.newVersion}) and finish the remaining steps (gh release create, npm publish). If the remote already has a tag at a different commit, resolve it deliberately — never force-push. Do NOT re-run the script (it would bump the version).`);
+  }
+  info(`pushed ${ctx.newVersion} to origin`);
+
+  const release = runInherit("gh", ["release", "create", ctx.newVersion, "--title", ctx.newVersion, "--notes-file", notes.notesFile, "--verify-tag", "--latest"]);
   if (release.status !== 0) {
-    fail(`gh release create ${ctx.newVersion} failed — the commit, merge, tag and push already happened; review and create the release manually`);
+    fail(`gh release create ${ctx.newVersion} failed — the commit, merge, tag and push already happened; verify the tag exists on the remote and create the release manually`);
   }
   info(`release ${ctx.newVersion} created`);
 
@@ -804,9 +814,9 @@ function printDryRunPlan(ctx) {
   const artifactNames = artifactList().map((artifact) => artifact.src);
   info(`files to commit: package.json, package-lock.json, the regenerated demo assets (only those that change — ${artifactNames.length} artifacts: ${artifactNames.map((src) => path.basename(src)).join(", ")})`);
   info(`branch: ${ctx.branch || "(unknown)"} → fast-forward merge into ${BRANCH_DEFAULT}`);
-  info(`tag: ${ctx.newVersion}`);
-  info(`push: origin ${BRANCH_DEFAULT} --follow-tags`);
-  info(`release: gh release create ${ctx.newVersion} --title ${ctx.newVersion} --notes-file <notes> --latest`);
+  info(`tag: ${ctx.newVersion} (annotated)`);
+  info(`push: origin ${BRANCH_DEFAULT}, then refs/tags/${ctx.newVersion}`);
+  info(`release: gh release create ${ctx.newVersion} --title ${ctx.newVersion} --notes-file <notes> --verify-tag --latest`);
   info("publish: npm publish");
   info("confirmation prompt: skipped in dry-run");
 
@@ -814,9 +824,10 @@ function printDryRunPlan(ctx) {
   info("git add package.json package-lock.json docs/screenshots");
   info(`git commit -m "${COMMIT_MESSAGE_PREFIX}${ctx.newVersion}"`);
   info(`git checkout ${BRANCH_DEFAULT} && git merge --ff-only ${ctx.branch || "<release-branch>"}`);
-  info(`git tag ${ctx.newVersion}`);
-  info(`git push origin ${BRANCH_DEFAULT} --follow-tags`);
-  info(`gh release create ${ctx.newVersion} --title ${ctx.newVersion} --notes-file <notes> --latest`);
+  info(`git tag -a ${ctx.newVersion} -m "${COMMIT_MESSAGE_PREFIX}${ctx.newVersion}"`);
+  info(`git push origin refs/heads/${BRANCH_DEFAULT}`);
+  info(`git push origin refs/tags/${ctx.newVersion}`);
+  info(`gh release create ${ctx.newVersion} --title ${ctx.newVersion} --notes-file <notes> --verify-tag --latest`);
   info("npm publish");
 
   stepHeader(PHASE_VERIFY, "verify (would run — never in dry-run)");

@@ -60,6 +60,36 @@ The default build is local-only: it installs dependencies, runs `npm run lint` a
 
 That runs the same build steps and then `npm install -g .`, placing `difflux` on your `PATH`.
 
+## Release
+
+Releases are automated as a guarded local script:
+
+```bash
+npm run release -- <patch|minor|major>
+```
+
+The version argument is required (`patch`, `minor` or `major`). Flags:
+
+| Flag | Description |
+| --- | --- |
+| `--skip-screenshots` | Skip the vhs demo-recording step |
+| `--yes` | Skip the confirmation prompts (unattended) |
+| `--notes-file <path>` | Use the file as the release notes, overriding the auto-generated ones |
+| `--dry-run` | Print the full plan and exit 0 without touching anything (read-only; notes draft printed inline) |
+
+Step by step:
+
+1. **Preflight guards** — clean working tree (offending paths printed), not on `main`, `main` an ancestor of HEAD, a latest tag exists, package.json not ahead of the latest tag, the new version unused locally and remotely, lint and tests green, `gh` and `npm` authenticated, vhs present (unless `--skip-screenshots`), and the site repo found (`KB3WRY_SITE_DIR` override); a best-effort `git fetch --tags origin` runs first (warn-and-continue on failure).
+2. **Version bump** — `npm version` updates `package.json` and `package-lock.json` (no commit, no tag).
+3. **Demo assets** — regenerate the demo GIFs/PNGs via `docs/screenshots/run-demo.sh` (unless `--skip-screenshots`).
+4. **Site assets** — copy the 8 demo assets into the kb3wry.net site repo (`~/Code/kb3wry.net/difflux/screenshots/`, override via `KB3WRY_SITE_DIR`) — copy-only, no commit in the site repo.
+5. **Release notes** — draft from `git log` since the last tag (or from `--notes-file`).
+6. **Confirmation** — review the notes and the new version interactively (skipped with `--yes`).
+7. **Destructive chain** — commit the release branch (`git add` + `git commit`), fast-forward merge into `main`, tag and push, `gh release create` and `npm publish`.
+8. **Verify + summary** — `npm view difflux version` must match the new version; the release URL is printed (from `gh release view`).
+
+Steps 1–5 are local and reversible, with the site copy (step 4) the one step that writes outside the difflux repo (8 files into the kb3wry.net site repo — copy-only, no commit in the site repo). Everything destructive — commit, merge, tag, push, the GitHub release and `npm publish` — runs only after your confirmation (or with `--yes`). The release is a manual act: nothing is published without your go-ahead. The underlying npm publish mechanics (`prepack` rebuild, `prepublishOnly` lint + test) are described in [Releasing](#releasing).
+
 ## Typical workflow
 
 Difflux is built for reviewing changes made by an AI agent. The tour:
@@ -316,6 +346,8 @@ Add the plugin to your OpenCode server config (`~/.config/opencode/opencode.json
 Restart OpenCode after installing or configuring. The plugin resolves the CLI at runtime — first from the repository checkout next to the plugin (when running from source or the npm package), then from the `difflux` command on your `PATH` (installed via `npm install -g difflux` or `./build.sh --global`). No machine-specific paths are hardcoded.
 
 ## Releasing
+
+Releases are driven by the automated flow described in [Release](#release); this section covers the underlying npm publish mechanics (`prepack`, `prepublishOnly`).
 
 Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/difflux). The version lives in `package.json`.
 

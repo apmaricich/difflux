@@ -1,4 +1,4 @@
-# Difflux
+# Difflux <img src="https://raw.githubusercontent.com/apmaricich/difflux/main/docs/icon-difflux.gif" alt="Difflux icon" width="42" height="42" />
 
 > A clear, live view of changes made in a Git repository—especially changes created by AI agents.
 

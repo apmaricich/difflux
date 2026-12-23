@@ -217,6 +217,50 @@ describe("formatTopStatusBar", () => {
     const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
     assert(plain.startsWith(" ●"), "The dot prefix survives the truncation");
   });
+
+  describe("deep background invariant", () => {
+    const BG_DEEP = "\x1b[48;2;22;26;36m";
+    const RESET = "\x1b[0m";
+
+    test("re-asserts the deep background after the dot, wordmark and message (dot on)", () => {
+      const bar = formatTopStatusBar("fix: bug", null, null, "myrepo");
+      assert(bar.includes(`●${RESET}${BG_DEEP}`), "Dot close must re-assert the deep background");
+      assert(bar.includes(`difflux${RESET}${BG_DEEP}`), "Wordmark close must re-assert the deep background");
+      assert(bar.includes(`myrepo: fix: bug${RESET}${BG_DEEP}`), "Message close must re-assert the deep background");
+    });
+
+    test("re-asserts the deep background after the wordmark and message (dot off)", () => {
+      const bar = formatTopStatusBar("fix: bug", null, null, "myrepo", false);
+      assert(bar.includes(`difflux${RESET}${BG_DEEP}`), "Wordmark close must re-assert the deep background");
+      assert(bar.includes(`myrepo: fix: bug${RESET}${BG_DEEP}`), "Message close must re-assert the deep background");
+    });
+
+    test("re-asserts the deep background after the inline summary (no maxWidth)", () => {
+      const bar = formatTopStatusBar("msg", "2 files changed, +3 -2", null, "myrepo");
+      assert(bar.includes(`2 files changed, +3 -2${RESET}${BG_DEEP}`), "Summary close must re-assert the deep background");
+    });
+
+    test("re-asserts the deep background after the right-aligned summary (maxWidth)", () => {
+      const bar = formatTopStatusBar("msg", "1 file changed, +1 -0", 60, "myrepo");
+      assert(bar.includes(`1 file changed, +1 -0${RESET}${BG_DEEP}`), "Summary close must re-assert the deep background");
+    });
+
+    test("renders the truncation ellipsis on the deep background", () => {
+      const bar = formatTopStatusBar("a very long commit message that will not fit", "9 files changed, +100 -40", 40, "myrepo");
+      assert(bar.includes(`${RESET}${BG_DEEP}…`), "Ellipsis must be emitted on the deep background");
+    });
+
+    test("keeps the deep background through the gap and to the end of the bar", () => {
+      for (const [summary, maxWidth] of [["1 file changed, +1 -0", 60], [null, 60]]) {
+        const bar = formatTopStatusBar("msg", summary, maxWidth, "myrepo");
+        assert(bar.endsWith(`${BG_DEEP}${RESET}`), "Bar must end on the deep background");
+        const plain = bar.replace(/\x1b\[[0-9;]*m/g, "");
+        assert(plain.length === maxWidth, "Bar is padded to the full width");
+        assert(plain.startsWith(" ●"), "Bar still starts with the dot column");
+        if (summary) assert(plain.endsWith(summary), "Summary still right-aligned");
+      }
+    });
+  });
 });
 
 describe("truncateLineToWidth", () => {
@@ -420,6 +464,73 @@ describe("renderWatchFrame footer", () => {
     assert(plain.includes("line 1/2"), "Should include the cursor line segment");
     assert(plain.endsWith("(q to quit)"), "(q to quit) hint should stay right-aligned");
     assert(plain.length <= 80, "Should fit within 80 columns");
+  });
+
+  describe("deep background invariant", () => {
+    const BG_DEEP = "\x1b[48;2;22;26;36m";
+    const RESET = "\x1b[0m";
+
+    test("re-asserts the deep background after the mode tag and every dim segment", () => {
+      process.env.COLUMNS = "80";
+      for (const [mode, tag] of [["nav", "[NAV]"], ["select", "[SEL]"], ["app", "[APP]"]]) {
+        const state = { scrollOffset: 0, cursor: 0 };
+        const writes = captureWrites(() => {
+          renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo", "main", null, null, { mode });
+        });
+        const bar = bottomBarFrom(writes, 10);
+        assert(bar.includes(`${tag}${RESET}${BG_DEEP}`), `${mode} tag close must re-assert the deep background`);
+        assert(bar.includes(`main${RESET}${BG_DEEP}`), `${mode} branch segment close must re-assert the deep background`);
+        assert(bar.includes(`line 1/2${RESET}${BG_DEEP}`), `${mode} line segment close must re-assert the deep background`);
+        assert(bar.endsWith(`${BG_DEEP}${RESET}`), `${mode} bar ends on the deep background`);
+      }
+    });
+
+    test("re-asserts the deep background after the search prompt segments", () => {
+      process.env.COLUMNS = "80";
+      const state = { scrollOffset: 0, cursor: 0 };
+      const search = { query: "line", open: true, error: null, counter: "1/2", matches: [] };
+      const writes = captureWrites(() => {
+        renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo", "main", null, search, { mode: "nav" });
+      });
+      const bar = bottomBarFrom(writes, 10);
+      assert(bar.includes(`/line${RESET}${BG_DEEP}`), "Query close must re-assert the deep background");
+      assert(bar.includes("█"), "Open prompt shows the block cursor");
+      assert(bar.includes(`█${RESET}${BG_DEEP}`), "Block cursor close must re-assert the deep background");
+      assert(bar.includes(`1/2${RESET}${BG_DEEP}`), "Counter close must re-assert the deep background");
+    });
+
+    test("renders the red error and block cursor on the deep background", () => {
+      process.env.COLUMNS = "80";
+      const state = { scrollOffset: 0, cursor: 0 };
+      const search = { query: "(", open: true, error: "unterminated group", counter: "0/0", matches: [] };
+      const writes = captureWrites(() => {
+        renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo", "main", null, search, { mode: "nav" });
+      });
+      const bar = bottomBarFrom(writes, 10);
+      assert(bar.includes(`Invalid regex: unterminated group${RESET}${BG_DEEP}`), "Error segment must re-assert the deep background");
+      assert(bar.includes(`█${RESET}${BG_DEEP}`), "Block cursor close must re-assert the deep background");
+    });
+
+    test("renders the truncation ellipsis on the deep background", () => {
+      process.env.COLUMNS = "20";
+      const state = { scrollOffset: 0, cursor: 0 };
+      const writes = captureWrites(() => {
+        renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo", "feature-branch-name", null, null, { mode: "nav" });
+      });
+      const bar = bottomBarFrom(writes, 10);
+      assert(bar.includes(`${RESET}${BG_DEEP}…`), "Ellipsis must be emitted on the deep background");
+    });
+
+    test("search prompt truncated: ellipsis and gap render on the deep background", () => {
+      process.env.COLUMNS = "30";
+      const state = { scrollOffset: 0, cursor: 0 };
+      const search = { query: "a-very-long-search-query", open: true, error: null, counter: "1/2", matches: [] };
+      const writes = captureWrites(() => {
+        renderWatchFrame("line1\nline2", state, "fix: bug", null, "myrepo", "main", null, search, { mode: "nav" });
+      });
+      const bar = bottomBarFrom(writes, 10);
+      assert(bar.includes(`${RESET}${BG_DEEP}\x1b[2m…`), "Search ellipsis is dim on the deep background");
+    });
   });
 });
 

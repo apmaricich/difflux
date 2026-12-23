@@ -247,10 +247,11 @@ describe("renderUiFrame attachedTitle", () => {
 
 // Literal escape sequences for the exact-ANSI assertions below. These are
 // the same sequences constants.js exports as ANSI.FG_GREEN_DEEP / ANSI.YELLOW
-// / ANSI.FG_DIM / ANSI.RESET / ANSI.BOLD / ANSI.FG_TEXT.
+// / ANSI.FG_DIM / ANSI.RESET / ANSI.BOLD / ANSI.FG_TEXT / ANSI.BG_DEEP.
 const GREEN_DEEP = "\x1b[38;2;63;185;80m";
 const AMBER = "\x1b[33m";
 const DIM = "\x1b[38;2;139;148;158m";
+const BG_DEEP = "\x1b[48;2;22;26;36m";
 const ANSI_RESET = "\x1b[0m";
 
 describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
@@ -267,7 +268,7 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
     const plain = stripAnsi(bar);
     assert(plain.includes("attached: ▶ My Session"), `active icon and title: ${plain}`);
     assert.strictEqual(
-      bar.includes(`${DIM} · attached: ${GREEN_DEEP}▶${ANSI_RESET}${DIM} My Session${ANSI_RESET}`),
+      bar.includes(`${DIM} · attached: ${GREEN_DEEP}▶${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
       true,
       `green ▶ icon with dim title: ${bar}`,
     );
@@ -286,7 +287,7 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
     const plain = stripAnsi(bar);
     assert(plain.includes("attached: ⏸ My Session"), `pending icon and title: ${plain}`);
     assert.strictEqual(
-      bar.includes(`${DIM} · attached: ${AMBER}⏸${ANSI_RESET}${DIM} My Session${ANSI_RESET}`),
+      bar.includes(`${DIM} · attached: ${AMBER}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
       true,
       `amber ⏸ icon with dim title: ${bar}`,
     );
@@ -305,7 +306,7 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
     const plain = stripAnsi(bar);
     assert(plain.includes("attached: ⏸ My Session"), `inactive icon and title: ${plain}`);
     assert.strictEqual(
-      bar.includes(`${DIM} · attached: ${DIM}⏸${ANSI_RESET}${DIM} My Session${ANSI_RESET}`),
+      bar.includes(`${DIM} · attached: ${DIM}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
       true,
       `dim ⏸ icon with dim title: ${bar}`,
     );
@@ -434,7 +435,7 @@ describe("renderUiFrame attachedStatus/attachedContextPct", () => {
     const plain = stripAnsi(bar);
     assert(plain.includes("attached: ▶ My Session"), `active icon and title: ${plain}`);
     assert.strictEqual(
-      bar.includes(`${DIM} · attached: ${GREEN_DEEP}▶${ANSI_RESET}${DIM} My Session${ANSI_RESET}`),
+      bar.includes(`${DIM} · attached: ${GREEN_DEEP}▶${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
       true,
       `green ▶ icon with dim title: ${bar}`,
     );
@@ -455,7 +456,7 @@ describe("renderUiFrame attachedStatus/attachedContextPct", () => {
       const plain = stripAnsi(bar);
       assert(plain.includes("attached: ⏸ My Session"), `${status}: ${plain}`);
       assert.strictEqual(
-        bar.includes(`attached: ${iconEscape}⏸${ANSI_RESET}${DIM} My Session${ANSI_RESET}`),
+        bar.includes(`attached: ${iconEscape}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
         true,
         `${status} icon ANSI: ${bar}`,
       );

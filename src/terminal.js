@@ -8,6 +8,16 @@ import { sanitizeForTerminal } from "./format.js";
 import { buildRowModel, clipSpansToRow, cursorRowFor } from "./wordwrap.js";
 
 /**
+ * The shared segment close used by the top and bottom status bars: it
+ * resets the current SGR state and immediately re-asserts the deep
+ * background (#161a24). A bare ANSI.RESET would wipe the background that the
+ * bars wrap themselves in, so every inner reset across the two bars must go
+ * through this — the bars otherwise fall back to the terminal's default
+ * background from the first segment onward.
+ */
+const BAR_SEG_CLOSE = `${ANSI.RESET}${ANSI.BG_DEEP}`;
+
+/**
  * Get terminal dimensions, falling back to environment variables and defaults.
  * @returns {{rows: number, cols: number}} Terminal dimensions.
  */
@@ -41,7 +51,9 @@ export function getTerminalDimensions() {
  * column, the bold "difflux" wordmark, then ` · <folder name>: <commit message>`
  * — and the diff summary (file/total counts) right-aligned, so the two never
  * bleed together. The whole bar sits on the site's deep background (#161a24)
- * and is padded to maxWidth. Left-edge-priority truncation keeps the dot
+ * and is padded to maxWidth; every segment re-asserts the deep background
+ * after its SGR close so no part of the bar falls back to the terminal's
+ * default background. Left-edge-priority truncation keeps the dot
  * prefix and truncates the commit message first — the summary wins.
  * @param {string} commitMessage - The most recent commit message.
  * @param {string} [summary] - Optional diff summary (e.g. "3 files changed, +86 -101").
@@ -56,12 +68,12 @@ export function formatTopStatusBar(commitMessage, summary = null, maxWidth = nul
   const folderText = folderName ? sanitizeForTerminal(folderName) : "";
   // Explicit false turns the dot off; a missing or non-boolean value keeps it on.
   const dotOn = dot !== false;
-  const dotCol = dotOn ? `${ANSI.FG_GREEN_DEEP}${ANSI.BOLD}●${ANSI.RESET}` : " ";
-  const leftBase = ` ${dotCol} ${ANSI.FG_TEXT}${ANSI.BOLD}difflux${ANSI.RESET}${ANSI.FG_DIM} · ${folderText}: ${message}${ANSI.RESET}`;
+  const dotCol = dotOn ? `${ANSI.FG_GREEN_DEEP}${ANSI.BOLD}●${BAR_SEG_CLOSE}` : " ";
+  const leftBase = ` ${dotCol} ${ANSI.FG_TEXT}${ANSI.BOLD}difflux${BAR_SEG_CLOSE}${ANSI.FG_DIM} · ${folderText}: ${message}${BAR_SEG_CLOSE}`;
 
   if (!maxWidth) {
     const content = summaryText
-      ? `${leftBase}${ANSI.FG_DIM} · ${summaryText}${ANSI.RESET}`
+      ? `${leftBase}${ANSI.FG_DIM} · ${summaryText}${BAR_SEG_CLOSE}`
       : leftBase;
     return `${ANSI.BG_DEEP}${content}${ANSI.RESET}`;
   }
@@ -81,11 +93,11 @@ export function formatTopStatusBar(commitMessage, summary = null, maxWidth = nul
     // room for the summary, keeping at least one gap column between the two.
     const leftBudget = Math.max(0, max - right.length - 1);
     if (lineVisibleWidth(left) > leftBudget) {
-      left = truncateRightWithEllipsis(left, leftBudget);
+      left = truncateRightWithEllipsis(left, leftBudget, ANSI.BG_DEEP);
     }
   }
 
-  const rightStyled = `${ANSI.FG_DIM}${right}${ANSI.RESET}`;
+  const rightStyled = `${ANSI.FG_DIM}${right}${BAR_SEG_CLOSE}`;
   const visible = `${left}${" ".repeat(Math.max(0, max - lineVisibleWidth(left) - lineVisibleWidth(rightStyled)))}${rightStyled}`;
   const visibleWidth = lineVisibleWidth(visible);
   const padded = visibleWidth < max ? `${visible}${" ".repeat(max - visibleWidth)}` : visible;
@@ -403,8 +415,9 @@ function normalizeSelectionOption(raw) {
  * Truncate an ANSI-carrying line to a maximum visible width, keeping the
  * left edge and appending an ellipsis. Escape sequences are carried verbatim;
  * when truncation cuts the line, any open SGR state is closed with a reset
- * and the surrounding DIM is re-asserted so the ellipsis and what follows
- * (gap, right-aligned text) do not inherit the truncated text's styling.
+ * and the surrounding DIM and the deep background are re-asserted so the
+ * ellipsis and what follows (gap, right-aligned text) do not inherit the
+ * truncated text's styling or background.
  * Used for the search prompt segment, which may carry ANSI escapes (block
  * cursor, red error) — the plain-text/left-truncation path in
  * renderFrame keeps its existing exact behavior.
@@ -432,9 +445,10 @@ function truncateLeftWithEllipsis(text, width) {
     i += 1;
   }
   // Close any open SGR left by the truncated text (bold/red on the prompt),
-  // re-assert the surrounding DIM so the ellipsis and the right-aligned text
-  // do not inherit the truncated segment's styling, then append the ellipsis.
-  parts.push(ANSI.RESET, ANSI.DIM, "…");
+  // re-assert the deep background and the surrounding DIM so the ellipsis and
+  // the right-aligned text do not inherit the truncated segment's styling or
+  // background, then append the ellipsis.
+  parts.push(ANSI.RESET, ANSI.BG_DEEP, ANSI.DIM, "…");
   return parts.join("");
 }
 
@@ -495,17 +509,18 @@ function sanitizeAttachedContextPct(value) {
 
 /**
  * Build the icon prefix for an attached-session segment. The glyph is
- * wrapped in the state's color and reset with ANSI.RESET, then the segment's
- * surrounding dim is re-asserted so the title and pct tail render dim.
+ * wrapped in the state's color and closed with BAR_SEG_CLOSE (reset + re-assert
+ * the deep background), then the segment's surrounding dim is re-asserted so
+ * the title and pct tail render dim on the deep background.
  * Returns "" for null/unknown status so the segment renders without an icon.
  * Never throws.
  * @param {"active"|"pending"|"inactive"|null} status - Sanitized attached status.
  * @returns {string} ANSI-carrying icon prefix (no trailing space), or "".
  */
 function attachedIconFor(status) {
-  if (status === "active") return `${ANSI.FG_GREEN_DEEP}▶${ANSI.RESET}${ANSI.FG_DIM}`;
-  if (status === "pending") return `${ANSI.YELLOW}⏸${ANSI.RESET}${ANSI.FG_DIM}`;
-  if (status === "inactive") return `${ANSI.FG_DIM}⏸${ANSI.RESET}${ANSI.FG_DIM}`;
+  if (status === "active") return `${ANSI.FG_GREEN_DEEP}▶${BAR_SEG_CLOSE}${ANSI.FG_DIM}`;
+  if (status === "pending") return `${ANSI.YELLOW}⏸${BAR_SEG_CLOSE}${ANSI.FG_DIM}`;
+  if (status === "inactive") return `${ANSI.FG_DIM}⏸${BAR_SEG_CLOSE}${ANSI.FG_DIM}`;
   return "";
 }
 
@@ -603,6 +618,11 @@ function normalizeSidebarPayload(raw) {
  * - `sidebarWidth` (default 30): the requested sidebar width in columns, clamped via
  *   effectiveSidebarWidth (the sidebar is hidden below 100 columns and clamped so the
  *   main pane always keeps at least 40 columns).
+ *
+ * Both bars sit on the deep background (#161a24): every inner segment close
+ * re-asserts it (via BAR_SEG_CLOSE), so no part of the bar — the mode tag,
+ * the dim segments, the gap, the right-aligned hint or the padding — falls
+ * back to the terminal's default background.
  *
  * Unified semantics (ui-style guards everywhere): `visibleRows = Math.max(1, dims.rows -
  * STATUS_BAR_ROWS)`; the cursor is clamped defensively (missing/non-finite → 0, then
@@ -778,19 +798,19 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     // The search prompt is the active control — it renders in bright text,
     // keeping the bold block cursor and the red error as today. The counter
     // and line position are the supporting segments and stay dim.
-    leftText = `${ANSI.FG_TEXT}/${safeQuery}${ANSI.RESET}`;
+    leftText = `${ANSI.FG_TEXT}/${safeQuery}${BAR_SEG_CLOSE}`;
     if (search.open && search.error) {
       const safeError = sanitizeForTerminal(search.error).replace(/[\r\n]+/g, " ").trim();
-      leftText += `${ANSI.BOLD}█${ANSI.RESET}  `;
-      leftText += `${ANSI.RED}Invalid regex: ${safeError}${ANSI.RESET}`;
+      leftText += `${ANSI.BOLD}█${BAR_SEG_CLOSE}  `;
+      leftText += `${ANSI.RED}Invalid regex: ${safeError}${BAR_SEG_CLOSE}`;
     } else {
       if (search.open) {
-        leftText += `${ANSI.BOLD}█${ANSI.RESET}`;
+        leftText += `${ANSI.BOLD}█${BAR_SEG_CLOSE}`;
       }
       const safeCounter = sanitizeForTerminal(String(search.counter ?? "0/0")).replace(/[\r\n]+/g, " ").trim();
-      leftText += `${ANSI.FG_DIM}  ${safeCounter}${ANSI.RESET}`;
+      leftText += `${ANSI.FG_DIM}  ${safeCounter}${BAR_SEG_CLOSE}`;
       if (cursor !== null) {
-        leftText += `${ANSI.FG_DIM} · line ${cursor + 1}/${totalLines}${ANSI.RESET}`;
+        leftText += `${ANSI.FG_DIM} · line ${cursor + 1}/${totalLines}${BAR_SEG_CLOSE}`;
       }
     }
   } else {
@@ -814,10 +834,10 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     const panIndicator = !wrap && maxHOffset > 0 ? `H ${hScrollOffset}/${maxHOffset}` : "";
     // The mode tag is the active control (bold bright text); every other
     // left-side segment stays dim.
-    leftText = `${ANSI.BOLD}${ANSI.FG_TEXT}${modeTagFor(mode)}${ANSI.RESET}`;
+    leftText = `${ANSI.BOLD}${ANSI.FG_TEXT}${modeTagFor(mode)}${BAR_SEG_CLOSE}`;
     for (const segment of [branch, lineSegment, attachedSegment, rangeSegment, fileSegment, panIndicator]) {
       if (!segment) continue;
-      leftText += `${ANSI.FG_DIM} · ${segment}${ANSI.RESET}`;
+      leftText += `${ANSI.FG_DIM} · ${segment}${BAR_SEG_CLOSE}`;
     }
   }
 
@@ -837,7 +857,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
       // visible width instead of raw string length.
       left = truncateLeftWithEllipsis(left, leftBudget);
     } else if (lineVisibleWidth(left) > leftBudget) {
-      left = truncateRightWithEllipsis(left, leftBudget);
+      left = truncateRightWithEllipsis(left, leftBudget, ANSI.BG_DEEP);
     }
   }
 
@@ -845,7 +865,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
   // is measured by visible width. The right-aligned text stays dim and the
   // bar is wrapped in the deep background, padded out to the full width
   // inside the wrap.
-  const rightStyled = `${ANSI.FG_DIM}${right}${ANSI.RESET}`;
+  const rightStyled = `${ANSI.FG_DIM}${right}${BAR_SEG_CLOSE}`;
   const gap = Math.max(0, maxWidth - lineVisibleWidth(left) - lineVisibleWidth(rightStyled));
   const assembled = `${left}${" ".repeat(gap)}${rightStyled}`;
   const padded = lineVisibleWidth(assembled) < maxWidth
@@ -1005,12 +1025,14 @@ const DEFAULT_SIDEBAR_WIDTH = 30;
  * Truncate an ANSI-carrying line to a maximum visible width, keeping the
  * left edge and appending an ellipsis. Escape sequences are carried verbatim;
  * when truncation cuts the line, any open SGR state is closed with a reset
- * and the ellipsis is appended as a plain character.
+ * and the ellipsis is appended after an optional fill re-assert (`reassert`),
+ * so the ellipsis renders on the same background the rest of the line carries.
  * @param {string} line - Line to truncate (may contain ANSI SGR sequences).
  * @param {number} cols - Maximum visible width in columns (including the ellipsis).
+ * @param {string} [reassert=""] - SGR sequences re-asserted before the ellipsis.
  * @returns {string} Truncated line.
  */
-function truncateRightWithEllipsis(line, cols) {
+function truncateRightWithEllipsis(line, cols, reassert = "") {
   if (!line || cols <= 0) return "";
   if (lineVisibleWidth(line) <= cols) return line;
   const parts = [];
@@ -1028,7 +1050,7 @@ function truncateRightWithEllipsis(line, cols) {
     visible += 1;
     i += 1;
   }
-  parts.push(ANSI.RESET, "…");
+  parts.push(ANSI.RESET, reassert, "…");
   return parts.join("");
 }
 

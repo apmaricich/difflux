@@ -176,3 +176,29 @@ export function resolveSiteDir(env = process.env) {
   // Never reduce a path to empty (e.g. a bare "/" override).
   return stripped === "" ? expanded : stripped;
 }
+
+/**
+ * Strip ANSI SGR escape sequences (e.g. color codes) from captured output.
+ * Never throws — non-string input is treated as empty.
+ * @param {string} [text] - Captured output.
+ * @returns {string} Plain text with ANSI escapes removed.
+ */
+export function stripAnsi(text) {
+  return String(text ?? "").replace(/\u001b\[[0-9;]*m/g, "");
+}
+
+/**
+ * Extract the staged version from an npm publish failure, if this is the
+ * known "Cannot publish over previously staged version" race (npm holds a
+ * newly uploaded version in a temporary staged state while it malware-scans
+ * it). The returned version is exactly what npm reported — it may or may not
+ * match the version being published (the caller decides).
+ * @param {string} [output] - Captured npm publish output (stdout + stderr).
+ * @returns {string|null} The staged version, or null when the failure is a
+ *   different error (or the output carries no parseable staged version).
+ */
+export function stagedVersionFromOutput(output) {
+  const clean = stripAnsi(output);
+  const match = clean.match(/Cannot publish over previously staged version\s*"([^"]+)"/i);
+  return match ? match[1] : null;
+}

@@ -14,6 +14,7 @@
  *   5. notes draft — from `git log` since the last tag (or --notes-file)
  *   6. confirmation — print the plan and ask for go-ahead
  *   7. commit → merge --ff-only → annotated tag → push (main, tag) → gh release create → npm publish
+ *      (a 409 "Cannot publish over previously staged version" — npm's malware-scan state — is verified against the registry, never re-published)
  *   8. verify — npm view difflux version must match; print the release URL
  *
  * --dry-run prints the full plan and exits 0 without touching anything.
@@ -22,7 +23,7 @@
  * 2 = usage error.
  */
 
-import { spawnSync, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -41,6 +42,7 @@ import {
   draftNotes,
   artifactList,
   resolveSiteDir,
+  stagedVersionFromOutput,
 } from "./lib/release-core.mjs";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -67,6 +69,8 @@ const YES_FLAG = "--yes";
 const NOTES_FILE_FLAG = "--notes-file";
 const DRY_RUN_FLAG = "--dry-run";
 const HELP_FLAG = "--help";
+const STAGED_VERIFY_TIMEOUT_MS = 5 * 60 * 1000; // eslint-disable-line no-magic-numbers
+const STAGED_VERIFY_INTERVAL_MS = 15 * 1000; // eslint-disable-line no-magic-numbers
 
 const USAGE = `Usage: node scripts/release.mjs <patch|minor|major> [flags]
 
@@ -141,6 +145,75 @@ function probe(cmd, args) {
   });
   if (result.error) return null;
   return result.status;
+}
+
+/** Wait for the given number of milliseconds. */
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** True when the exact version is already served by the registry. */
+function viewVersion(version) {
+  try {
+    const out = execFileSync("npm", ["view", `difflux@${version}`, "version"], {
+      cwd: REPO_ROOT,
+      env: process.env,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return out.trim() === version ? out.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Spawn `npm publish` with live-streamed, captured stdio. The process output
+ * is written through to the terminal as it arrives (same as runInherit,
+ * minus TTY detection so npm prints plain output) and also returned for
+ * inspection. Never throws on a non-zero exit.
+ */
+function runPublish() {
+  return new Promise((resolve, reject) => {
+    const child = spawn("npm", ["publish"], {
+      cwd: REPO_ROOT,
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk.toString();
+      process.stdout.write(chunk);
+    });
+    child.stderr.on("data", (chunk) => {
+      output += chunk.toString();
+      process.stderr.write(chunk);
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ status: code ?? 1, output }));
+  });
+}
+
+/**
+ * Wait for a version that npm reported as staged (malware-scan state) to
+ * become visible in the registry. Prints a verify message and returns a
+ * summary of the outcome — never re-publishes, never fails the release.
+ */
+async function verifyStagedPublish(version) {
+  const started = Date.now();
+  info(`npm publish reported a staged upload — waiting for difflux@${version} to appear in the registry (up to 5 min)…`);
+  while (Date.now() - started < STAGED_VERIFY_TIMEOUT_MS) {
+    if (viewVersion(version) === version) {
+      const elapsed = Math.round((Date.now() - started) / 1000);
+      info(`verify: difflux@${version} is visible (after ~${elapsed}s) — release chain is complete, not re-published`);
+      return { state: "published" };
+    }
+    const remaining = STAGED_VERIFY_TIMEOUT_MS - (Date.now() - started);
+    if (remaining <= 0) break;
+    await sleep(Math.min(STAGED_VERIFY_INTERVAL_MS, remaining));
+  }
+  info(`verify: difflux@${version} is still pending after 5 min — the registry is still scanning the upload, not re-published`);
+  return { state: "pending" };
 }
 
 function stepHeader(n, label) {
@@ -602,7 +675,7 @@ function printConfirmationBlock(ctx, notes) {
   }
 }
 
-function destructiveChain(ctx, notes) {
+async function destructiveChain(ctx, notes) {
   stepHeader(PHASE_CHAIN, "destructive chain");
 
   const add = runInherit("git", ["add", "package.json", "package-lock.json", "docs/screenshots"]);
@@ -653,14 +726,22 @@ function destructiveChain(ctx, notes) {
   }
   info(`release ${ctx.newVersion} created`);
 
-  const publish = runInherit("npm", ["publish"]);
-  if (publish.status !== 0) {
-    fail("npm publish failed — the commit, merge, tag, push and release already happened; review the publish state before re-running");
+  const publish = await runPublish();
+  if (publish.status === 0) {
+    info("npm publish complete");
+    return { state: "published" };
   }
-  info("npm publish complete");
+  const stagedVersion = stagedVersionFromOutput(publish.output);
+  if (stagedVersion !== null && stagedVersion === ctx.newVersion) {
+    // npm holds a newly uploaded version in a temporary staged state while it
+    // malware-scans it; the 409 is not a failure. Verify the version lands and
+    // continue the release instead of failing — never re-publish over the scan.
+    return await verifyStagedPublish(stagedVersion);
+  }
+  fail("npm publish failed — the commit, merge, tag, push and release already happened; review the publish state before re-running");
 }
 
-function verifyAndSummarize(ctx) {
+function verifyAndSummarize(ctx, publishState) {
   stepHeader(PHASE_VERIFY, "verify");
 
   let commitHash = "(unknown)";
@@ -693,8 +774,15 @@ function verifyAndSummarize(ctx) {
   } else {
     info("release: (unavailable — gh release view failed)");
   }
-  info(`npm:    ${published ?? "(unknown)"}${published === ctx.newVersion ? " (matches)" : ""}`);
   info(`site:   copied ${artifactList().length} assets → ${path.join(ctx.siteDir, "difflux", "screenshots")}`);
+
+  if (publishState?.state === "pending") {
+    info(`npm:    (pending scan — difflux@${ctx.newVersion} not yet visible on the registry)`);
+    warning(`verify incomplete — the release chain is complete, but npm is still scanning the upload. Do NOT re-run this script; check \`npm view difflux@${ctx.newVersion}\` and \`npm stage list difflux\` once it publishes.`);
+    return;
+  }
+
+  info(`npm:    ${published ?? "(unknown)"}${published === ctx.newVersion ? " (matches)" : ""}`);
 
   if (published !== null && published !== ctx.newVersion) {
     process.stderr.write(`[release] error: publish likely went wrong — npm view reports "${published}", expected "${ctx.newVersion}". The release already happened (commit, merge, tag, push, GitHub release) — do NOT silently swallow this; inspect the release and npm before retrying.\n`);
@@ -898,8 +986,8 @@ async function main() {
     return;
   }
 
-  destructiveChain(ctx, notes);
-  verifyAndSummarize(ctx);
+  const publishState = await destructiveChain(ctx, notes);
+  verifyAndSummarize(ctx, publishState);
 }
 
 function printError(err) {

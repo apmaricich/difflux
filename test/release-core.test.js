@@ -7,6 +7,8 @@ import {
   draftNotes,
   artifactList,
   resolveSiteDir,
+  stripAnsi,
+  stagedVersionFromOutput,
 } from "../scripts/lib/release-core.mjs";
 
 describe("parseVersion", () => {
@@ -246,5 +248,43 @@ describe("resolveSiteDir", () => {
     const dir = resolveSiteDir(null);
     assert.ok(typeof dir === "string" && dir !== "");
     assert.ok(dir.endsWith("/Code/kb3wry.net"));
+  });
+});
+
+describe("stripAnsi", () => {
+  test("removes SGR color escape sequences", () => {
+    assert.strictEqual(stripAnsi("\u001b[32mgreen\u001b[0m plain"), "green plain");
+    assert.strictEqual(stripAnsi("\u001b[1;31mbold red\u001b[0m"), "bold red");
+    assert.strictEqual(stripAnsi("\u001b[38;5;220morange\u001b[0m"), "orange");
+  });
+
+  test("leaves plain text and unrelated content untouched", () => {
+    assert.strictEqual(stripAnsi("plain output"), "plain output");
+    assert.strictEqual(stripAnsi(""), "");
+    assert.strictEqual(stripAnsi(undefined), "");
+    assert.strictEqual(stripAnsi(null), "");
+    assert.strictEqual(stripAnsi(42), "42");
+  });
+});
+
+describe("stagedVersionFromOutput", () => {
+  test("extracts the staged version from the 409 failure output", () => {
+    const output = "npm error 409 Conflict - PUT https://registry.npmjs.org/difflux - Cannot publish over previously staged version \"0.2.3\".\n";
+    assert.strictEqual(stagedVersionFromOutput(output), "0.2.3");
+  });
+
+  test("is case-insensitive and tolerates ANSI codes", () => {
+    const output = "\u001b[31mnpm error\u001b[0m 409 Conflict - PUT https://registry.npmjs.org/difflux - Cannot publish over previously staged version \"1.0.0\".\n";
+    assert.strictEqual(stagedVersionFromOutput(output), "1.0.0");
+    const mixed = "cannot publish over previously staged version \"0.0.1-rc.1\"";
+    assert.strictEqual(stagedVersionFromOutput(mixed), "0.0.1-rc.1");
+  });
+
+  test("returns null for other publish failures", () => {
+    assert.strictEqual(stagedVersionFromOutput("npm error 401 Unauthorized\n"), null);
+    assert.strictEqual(stagedVersionFromOutput("npm error 409 Conflict - PUT https://registry.npmjs.org/difflux - some other reason\n"), null);
+    assert.strictEqual(stagedVersionFromOutput(""), null);
+    assert.strictEqual(stagedVersionFromOutput(undefined), null);
+    assert.strictEqual(stagedVersionFromOutput(null), null);
   });
 });

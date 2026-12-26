@@ -37,6 +37,7 @@ import {
   logicalLineForRow,
   resolveDiffViewFilePath,
   treeFilePathAt,
+  resolveSelectionFile,
   resolveEditorTarget,
   normalizeScrollState,
 } from "./session-helpers.js";
@@ -672,7 +673,8 @@ export async function createSession(options = {}) {
     const lines = prevContent ? prevContent.split("\n") : [];
     const text = selectionText(lines, range);
     if (!text || text.trim() === "") return null;
-    return { text, lineCount: range.end - range.start + 1 };
+    const file = resolveSelectionFile(lines, range, view.isTree, treeIndent) ?? null;
+    return { text, lineCount: range.end - range.start + 1, file };
   }
   const sendDialog = createSendDialog({
     currentDir,

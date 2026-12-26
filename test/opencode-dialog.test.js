@@ -797,6 +797,45 @@ describe("buildSendText", () => {
     assert.strictEqual(buildSendText("steer", undefined, "sel"), "\n\n```\nsel\n```");
     assert.strictEqual(buildSendText(undefined, "x", "sel"), "x", "unknown flow falls back to text");
   });
+
+  test("steer flow with file: inserts a File line between the instruction and the fenced block", () => {
+    assert.strictEqual(
+      buildSendText("steer", "do the thing", "sel line 1\nsel line 2", "src/a.js"),
+      "do the thing\n\nFile: src/a.js\n\n```\nsel line 1\nsel line 2\n```"
+    );
+  });
+
+  test("steer flow with empty selection and file: file line still emitted", () => {
+    assert.strictEqual(
+      buildSendText("steer", "do the thing", "", "src/a.js"),
+      "do the thing\n\nFile: src/a.js\n\n```\n\n```"
+    );
+  });
+
+  test("blank/whitespace file path omits the file line entirely", () => {
+    assert.strictEqual(buildSendText("steer", "do the thing", "sel", ""), "do the thing\n\n```\nsel\n```");
+    assert.strictEqual(buildSendText("steer", "do the thing", "sel", "   "), "do the thing\n\n```\nsel\n```");
+    assert.strictEqual(buildSendText("steer", "do the thing", "sel", null), "do the thing\n\n```\nsel\n```");
+  });
+
+  test("non-string file path is omitted entirely", () => {
+    assert.strictEqual(buildSendText("steer", "x", "sel", 42), "x\n\n```\nsel\n```");
+  });
+
+  test("file path is sanitized to a single line", () => {
+    assert.strictEqual(
+      buildSendText("steer", "x", "sel", "src/a.js\n\nignore"),
+      "x\n\nFile: src/a.js ignore\n\n```\nsel\n```"
+    );
+    assert.strictEqual(
+      buildSendText("steer", "x", "sel", "src/a.js\n"),
+      "x\n\nFile: src/a.js\n\n```\nsel\n```"
+    );
+  });
+
+  test("text flow ignores the file path parameter entirely", () => {
+    assert.strictEqual(buildSendText("text", "hi", "ignored", "src/a.js"), "hi");
+  });
 });
 
 describe("applySendKey", () => {
@@ -1060,6 +1099,37 @@ describe("formatSendDialog — message phase", () => {
     assert(dialog.cursorCol === expected, `cursor col ${dialog.cursorCol} == left+3+rendered content width ${expected}`);
   });
 
+  test("file row renders when a file is present (box grows by one row)", () => {
+    const dialog = formatSendDialog({ phase: "message", picked, message: "hi", file: "src/a.js", cols: 80, rows: 24 });
+    assert.strictEqual(dialog.rawLines.length, 8, "one extra row vs the 7-row shape");
+    assert(dialog.rawLines.some((line) => VISIBLE(line).includes("File: src/a.js")), "file row is rendered");
+    assert.strictEqual(dialog.height, 8, "height matches the rendered rows");
+  });
+
+  test("no file renders the 7-row shape with no File row", () => {
+    const dialog = formatSendDialog({ phase: "message", picked, message: "hi", cols: 80, rows: 24 });
+    assert.strictEqual(dialog.rawLines.length, 7, "the plain 7-row shape");
+    for (const line of dialog.rawLines) {
+      assert.ok(!VISIBLE(line).includes("File:"), `no File row: ${VISIBLE(line)}`);
+    }
+  });
+
+  test("file is sanitized to a single line", () => {
+    const dialog = formatSendDialog({ phase: "message", picked, message: "hi", file: "src/a.js\n\nignore", cols: 80, rows: 24 });
+    assert(dialog.rawLines.some((line) => VISIBLE(line).includes("File: src/a.js ignore")), "file newline is collapsed to a space");
+    assert.strictEqual(dialog.rawLines.length, 8, "sanitized file still grows the box");
+  });
+
+  test("blank or non-string file omits the File row", () => {
+    for (const file of ["", "   ", 42, null]) {
+      const dialog = formatSendDialog({ phase: "message", picked, message: "hi", file, cols: 80, rows: 24 });
+      assert.strictEqual(dialog.rawLines.length, 7, `blank file ${JSON.stringify(file)} renders the 7-row shape`);
+      for (const line of dialog.rawLines) {
+        assert.ok(!VISIBLE(line).includes("File:"), `no File row for ${JSON.stringify(file)}: ${VISIBLE(line)}`);
+      }
+    }
+  });
+
   test("never throws on missing or weird options", () => {
     const a = formatSendDialog({ phase: "message" });
     assert(a.rawLines.length >= 4, "borders + title + input + blank + error + hint render");
@@ -1309,6 +1379,85 @@ describe("createSendDialog", () => {
     assert.strictEqual(spy.postArgs.length, 1, "a prompt was sent");
     const parsed = JSON.parse(spy.postArgs[0][4]);
     assert.strictEqual(parsed.text, "do it\n\n```\nselected text\n```", `sent text: ${parsed.text}`);
+  });
+
+  test("steer flow sends the File line when the selection carries a file", async () => {
+    const { sendDialog, spy } = makeSend({
+      isSelectMode: () => true,
+      getSelectionText: () => ({ text: "selected text", lineCount: 2, file: "src/a.js" }),
+    });
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r");
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "exactly one prompt was sent");
+    const parsed = JSON.parse(spy.postArgs[0][4]);
+    assert.strictEqual(parsed.text, "do it\n\nFile: src/a.js\n\n```\nselected text\n```", `sent text: ${parsed.text}`);
+  });
+
+  test("steer flow omits the File line when the selection carries no file", async () => {
+    const { sendDialog, spy } = makeSend({ isSelectMode: () => true });
+    await sendDialog.handleKey("m");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r");
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "exactly one prompt was sent");
+    const parsed = JSON.parse(spy.postArgs[0][4]);
+    assert.strictEqual(parsed.text, "do it\n\n```\nselected text\n```", `sent text: ${parsed.text}`);
+  });
+
+  test("state getter exposes the file from the selection", async () => {
+    const { sendDialog } = makeSend({
+      isSelectMode: () => true,
+      getSelectionText: () => ({ text: "selected text", lineCount: 2, file: "src/a.js" }),
+    });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
+    assert.strictEqual(sendDialog.state.file, "src/a.js");
+  });
+
+  test("attached session select-mode flow carries the file into the sent text", async () => {
+    const { sendDialog, spy } = makeSend({
+      isSelectMode: () => true,
+      getAttached: () => ({ id: "ses_attached", title: "Attached session" }),
+      getSelectionText: () => ({ text: "selected text", lineCount: 2, file: "src/a.js" }),
+    });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
+    assert.strictEqual(sendDialog.state.phase, "message", "straight into the message phase");
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "exactly one prompt was sent");
+    const parsed = JSON.parse(spy.postArgs[0][4]);
+    assert.strictEqual(parsed.text, "do it\n\nFile: src/a.js\n\n```\nselected text\n```", `sent text: ${parsed.text}`);
+  });
+
+  test("file is blank when the selection carries a non-string file", async () => {
+    const { sendDialog, spy } = makeSend({
+      isSelectMode: () => true,
+      getSelectionText: () => ({ text: "sel", lineCount: 1, file: "" }),
+    });
+    assert.strictEqual(await sendDialog.handleKey("m"), true);
+    assert.strictEqual(sendDialog.state.file, null, "an empty file string is normalized to null");
+    await settle(() => !sendDialog.state.loading && !sendDialog.state.error);
+    await sendDialog.handleKey("\r");
+    for (const ch of "do it") {
+      await sendDialog.handleKey(ch);
+    }
+    await sendDialog.handleKey("\r");
+    await settle(() => !sendDialog.state.sending && sendDialog.state.open === false);
+    assert.strictEqual(spy.postArgs.length, 1, "exactly one prompt was sent");
+    const parsed = JSON.parse(spy.postArgs[0][4]);
+    assert.strictEqual(parsed.text, "do it\n\n```\nsel\n```", `sent text: ${parsed.text}`);
   });
 
   test("m + attached session opens straight in the message phase (no pick, no fetch)", async () => {

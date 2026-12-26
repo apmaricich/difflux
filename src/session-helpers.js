@@ -392,6 +392,41 @@ export function treeFilePathAt(lines, cursor, indent = DEFAULT_TREE_INDENT) {
   }
 }
 
+/**
+ * Resolve the file a selection came from: the file whose content the
+ * selection's START line (the line the selection began on) falls under.
+ * Diff view (isTree falsy): resolveDiffViewFilePath(lines, startIdx) — the
+ * file whose `● <path> (+N, -M)` header sits at-or-above the start line.
+ * Tree view (isTree truthy): treeFilePathAt(lines, startIdx, indent)?.path
+ * — the file line (or collapsed staged line) at the start line; non-file
+ * lines yield undefined naturally. A stale or malformed range yields
+ * undefined. Both start/end are floored to integers and clamped into
+ * [0, lines.length - 1] before the validity check; if the clamped start is
+ * still greater than the clamped end, undefined is returned. Never throws.
+ * @param {string[]} lines - Content lines (never mutated).
+ * @param {{start: number, end: number}} range - The selection range; values are coerced via Number() and floored/clamped.
+ * @param {boolean} [isTree=false] - When true, resolve the tree-view shape; otherwise the diff-view shape.
+ * @param {number} [indent=3] - Tree connector/indent width (characters).
+ * @returns {string|undefined} Repo-relative path, or undefined when unresolvable.
+ */
+export function resolveSelectionFile(lines, range, isTree = false, indent = DEFAULT_TREE_INDENT) {
+  try {
+    if (!Array.isArray(lines) || lines.length === 0) return undefined;
+    if (range === null || typeof range !== "object") return undefined;
+    const rawStart = Number(range.start);
+    const rawEnd = Number(range.end);
+    if (!Number.isFinite(rawStart) || !Number.isFinite(rawEnd)) return undefined;
+    const start = Math.min(Math.max(0, Math.floor(rawStart)), lines.length - 1);
+    const end = Math.min(Math.max(0, Math.floor(rawEnd)), lines.length - 1);
+    if (start > end) return undefined;
+    if (isTree) {
+      return treeFilePathAt(lines, start, indent)?.path;
+    }
+    return resolveDiffViewFilePath(lines, start);
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * Parse one gutter-side token as a line number. A run of digits yields the

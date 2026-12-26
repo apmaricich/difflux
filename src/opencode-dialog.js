@@ -758,19 +758,27 @@ export function applySendKey(state, key) {
  * - "text" (nav-mode m): the instruction verbatim (the caller passes the
  *   already sanitized, single-line instruction).
  * - "steer" (select-mode m): the instruction followed by a fenced code block
- *   carrying the ANSI-stripped selection (no language tag).
+ *   carrying the ANSI-stripped selection (no language tag). When a file path
+ *   is usable after sanitizing, a "File: <path>" line is inserted between the
+ *   instruction and the fenced block; otherwise the file line is omitted.
  *
  * Pure and never throws.
  *
  * @param {"text"|"steer"} flow - Flow discriminator (nav-mode m → "text", select-mode m → "steer").
  * @param {string} instruction - Sanitized single-line instruction.
  * @param {string} selectionText - ANSI-stripped selection text (may be empty).
+ * @param {string} [filePath] - Repo-relative path of the file the selection came from; omitted/blank when unknown.
  * @returns {string} The text to send.
  */
-export function buildSendText(flow, instruction, selectionText) {
+export function buildSendText(flow, instruction, selectionText, filePath) {
   const instr = typeof instruction === "string" ? instruction : "";
   if (flow === "steer") {
     const sel = typeof selectionText === "string" ? selectionText : "";
+    const rawFile = typeof filePath === "string" ? filePath : "";
+    const file = sanitizeForTerminal(String(rawFile)).replace(/[\r\n]+/g, " ").trim();
+    if (file) {
+      return `${instr}\n\nFile: ${file}\n\n\`\`\`\n${sel}\n\`\`\``;
+    }
     return `${instr}\n\n\`\`\`\n${sel}\n\`\`\``;
   }
   return instr;
@@ -972,24 +980,26 @@ function formatSendPickPhase({ sessions, sessionIndex, loading = false, error = 
 
 /**
  * Format the message phase of the send dialog. Mirrors the commit dialog's
- * box (rounded single-line borders, 7 rows, min(64, cols-4), at least 24):
- * bold centered "Send to <title>" title (head-truncated with ellipsis),
- * single-line input row rendering the typed message (tail-truncated with
- * ellipsis, plus a block cursor, or the dim sending note), blank/error slot
- * (red "Error: <msg>"), hint row, and the block
- * geometry clamped to the terminal. The real cursor is positioned just past
- * the rendered input content (absolute 1-indexed).
- * @param {object} args - Inputs: message, error, sending, picked, cols, rows.
+ * box (rounded single-line borders, 7 rows — 8 when a file is present,
+ * min(64, cols-4), at least 24): bold centered "Send to <title>" title
+ * (head-truncated with ellipsis), single-line input row rendering the typed
+ * message (tail-truncated with ellipsis, plus a block cursor, or the dim
+ * sending note), an optional dim "File: <path>" row (between the input row
+ * and the blank/error slot), blank/error slot (red "Error: <msg>"), hint
+ * row, and the block geometry clamped to the terminal. The real cursor is
+ * positioned just past the rendered input content (absolute 1-indexed).
+ * @param {object} args - Inputs: message, error, sending, picked, file, cols, rows.
  * @returns {object} The box descriptor.
  */
-function formatSendMessagePhase({ message, error, sending = false, picked = null, cols, rows }) {
+function formatSendMessagePhase({ message, error, sending = false, picked = null, file = null, cols, rows }) {
   const safeMessage = sanitizeForTerminal(String(message ?? "")).replace(/[\r\n]+/g, " ").trim();
   const safeError = error ? sanitizeForTerminal(String(error)).replace(/[\r\n]+/g, " ").trim() : "";
+  const safeFile = typeof file === "string" && file.trim() ? sanitizeForTerminal(file).replace(/[\r\n]+/g, " ").trim() : "";
   const isSending = Boolean(sending) && !safeError;
 
   const width = sendBoxWidth(cols);
   const innerWidth = Math.max(0, width - BOX_CHROME);
-  const height = SEND_BOX_HEIGHT;
+  const height = SEND_BOX_HEIGHT + (safeFile ? 1 : 0);
 
   const { top, left } = centerBox(cols, rows, width, height);
 
@@ -1037,15 +1047,25 @@ function formatSendMessagePhase({ message, error, sending = false, picked = null
   const topBorder = truncateLineToWidth(`${ANSI.DIM}╭${"─".repeat(Math.max(0, width - 2))}╮${ANSI.RESET}`, width); // eslint-disable-line no-magic-numbers
   const bottomBorder = truncateLineToWidth(`${ANSI.DIM}╰${"─".repeat(Math.max(0, width - 2))}╯${ANSI.RESET}`, width); // eslint-disable-line no-magic-numbers
 
+  // File row: dim "File: <path>", padded/truncated like the other rows.
+  // Rendered between the input row and the blank/error slot; the blank row
+  // is pushed down when a file is present (7-row shape otherwise).
+  const fileContent = safeFile ? `${ANSI.DIM}File: ${safeFile}${ANSI.RESET}` : "";
+
   const rawLines = [
     padLineToWidth(topBorder, width),
     `${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth(truncateLineToWidth(titleContent, innerWidth), innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`,
     `${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth(truncateLineToWidth(inputContent, innerWidth), innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`,
+  ];
+  if (safeFile) {
+    rawLines.push(`${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth(truncateLineToWidth(fileContent, innerWidth), innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`);
+  }
+  rawLines.push(
     `${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth("", innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`,
     `${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth(truncateLineToWidth(errorContent, innerWidth), innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`,
     `${ANSI.DIM}│${ANSI.RESET} ${padLineToWidth(truncateLineToWidth(hintContent, innerWidth), innerWidth)} ${ANSI.DIM}│${ANSI.RESET}`,
     padLineToWidth(bottomBorder, width),
-  ];
+  );
 
   // Absolute 1-indexed column the cursor lands on the input row (index 2) —
   // the box's left edge (1-indexed: left + 1) plus the border glyph and the
@@ -1081,7 +1101,8 @@ function formatSendMessagePhase({ message, error, sending = false, picked = null
  *
  * Message phase (phase === "message"): commit-dialog-style box — bold centered
  * "Send to <picked title>" title, single-line input row rendering the typed
- * message (plain, clipped at the box width), blank/error slot, dim hint row,
+ * message (plain, clipped at the box width), an optional dim "File: <path>"
+ * row (when rawOpts.file is usable), blank/error slot, dim hint row,
  * rounded single-line borders. cursorCol is the absolute 1-indexed column at
  * the end of the rendered input; cursorRowIndex is the input row index (2).
  *
@@ -1096,6 +1117,7 @@ function formatSendMessagePhase({ message, error, sending = false, picked = null
  * @param {string} [rawOpts.message=""] - Typed message (message).
  * @param {{id: string, title: string}|null} [rawOpts.attached=null] - Attached marker (pick).
  * @param {{id: string, title: string}|null} [rawOpts.picked=null] - Picked session (message).
+ * @param {string|null} [rawOpts.file=null] - Repo-relative path of the file the selection came from (message).
  * @param {number} [rawOpts.cols=80] - Terminal width in columns.
  * @param {number} [rawOpts.rows=24] - Terminal height in rows.
  * @returns {{lines: number, width: number, height: number, top: number, left: number, rawLines: string[], cursorCol: number, cursorRowIndex: number}}
@@ -1113,6 +1135,7 @@ export function formatSendDialog(rawOpts = {}) {
       sending = false,
       attached = null,
       picked = null,
+      file = null,
       cols = 80, // eslint-disable-line no-magic-numbers
       rows = 24, // eslint-disable-line no-magic-numbers
     } = opts;
@@ -1120,7 +1143,7 @@ export function formatSendDialog(rawOpts = {}) {
     const rowsN = Number.isFinite(Number(rows)) ? Math.floor(Number(rows)) : 24; // eslint-disable-line no-magic-numbers
 
     if (phase === "message") {
-      return formatSendMessagePhase({ message, error, sending, picked, cols: colsN, rows: rowsN });
+      return formatSendMessagePhase({ message, error, sending, picked, file, cols: colsN, rows: rowsN });
     }
     return formatSendPickPhase({ sessions, sessionIndex, loading, error, attached, cols: colsN, rows: rowsN });
   } catch {
@@ -1187,6 +1210,7 @@ const INITIAL_SEND_STATE = {
   picked: null,
   flow: "text",
   selectionText: "",
+  file: null,
 };
 
 function freshSendState() {
@@ -1197,7 +1221,7 @@ function freshSendState() {
  * Create and manage the send dialog's session state.
  *
  * Owns the send dialog state (open/phase/loading/sessions/sessionIndex/error/
- * message/sending/attached/picked/flow/selectionText) and every interaction
+ * message/sending/attached/picked/flow/selectionText/file) and every interaction
  * with the dialog: the key handler, the fetch-on-open lifecycle and the overlay
  * rendering. The caller owns the full-screen render: this factory renders via
  * the injected `render` (which is expected to draw the frame and then call
@@ -1229,7 +1253,7 @@ function freshSendState() {
  * @param {() => boolean} options.isEnabled - Whether the "m" flow may open (nav + select modes; no selection required).
  * @param {() => boolean} [options.isSelectMode] - Whether the select-mode behavior may open (select mode only). Defaults to false (nav behavior).
  * @param {() => {id: string, title: string}|null} options.getAttached - Current attached session (snapshotted on open).
- * @param {() => {text: string, lineCount: number}|null} options.getSelectionText - Injected hook: { text, lineCount } or null (used by the select-mode "m" flow only).
+ * @param {() => {text: string, lineCount: number, file?: string|null}|null} options.getSelectionText - Injected hook: { text, lineCount, file? } or null (used by the select-mode "m" flow only). `file` is the repo-relative path of the file the selection came from (omitted/blank when unknown) — it is included in the state and passed to the steer-flow sent text.
  * @param {(text: string) => void} options.showNotice - Bottom-bar notice hook.
  * @param {(args: string[]) => Promise<string>} [options.execImpl] - Injectable exec for tests.
  * @param {(text: string) => Promise<{ok: boolean, error?: string}>} [options.copyImpl] - Injectable clipboard hook (defaults to the real copyText; used by the select-mode "m" flow only).
@@ -1292,8 +1316,10 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
   // Open the dialog. When `picked` is provided (an attached session), the
   // dialog opens straight in the message phase with that session pre-picked —
   // no pick phase, no session list, no fetch. Otherwise the dialog opens in
-  // the pick phase with a loading state + fetch in-flight. Never throws.
-  function openDialog({ flow, selectionText, picked }) {
+  // the pick phase with a loading state + fetch in-flight. Either way, `file`
+  // (the repo-relative path the selection came from, or null when unknown) is
+  // carried in the state and rendered/sent with the flow. Never throws.
+  function openDialog({ flow, selectionText, picked, file }) {
     if (picked) {
       state = {
         open: true,
@@ -1308,6 +1334,7 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
         picked,
         flow,
         selectionText,
+        file: file ?? null,
       };
       doRender();
       return;
@@ -1325,6 +1352,7 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
       picked: null,
       flow,
       selectionText,
+      file: file ?? null,
     };
     doRender();
     // Fire-and-forget: the fetch updates the state when it lands.
@@ -1374,7 +1402,8 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
 
           const count = Number.isFinite(Number(sel.lineCount)) ? Math.floor(Number(sel.lineCount)) : 0;
           doShowNotice(`Copied ${count} line${count === 1 ? "" : "s"}`);
-          openDialog({ flow: "steer", selectionText: sel.text, picked: attached });
+          const file = sel && typeof sel.file === "string" && sel.file.trim() ? sel.file : null;
+          openDialog({ flow: "steer", selectionText: sel.text, picked: attached, file });
           return true;
         }
 
@@ -1434,12 +1463,13 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
         const sendId = state.picked.id;
         const flow = state.flow;
         const selectionText = state.selectionText;
+        const file = state.file;
 
         state = { ...state, sending: true, error: null };
         doRender();
         let failure = null;
         try {
-          await sendPrompt(sendId, buildSendText(flow, trimmed, selectionText), { execImpl });
+          await sendPrompt(sendId, buildSendText(flow, trimmed, selectionText, file), { execImpl });
         } catch (err) {
           failure = err;
         }
@@ -1514,6 +1544,7 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
         sending: state.sending,
         attached: state.attached,
         picked: state.picked,
+        file: state.file,
         cols: dims.cols,
         rows: dims.rows,
       });
@@ -1539,6 +1570,7 @@ export function createSendDialog({ currentDir, render, isEnabled, isSelectMode, 
         picked: state.picked ? { ...state.picked } : null,
         flow: state.flow,
         selectionText: state.selectionText,
+        file: state.file ?? null,
       };
     },
   };

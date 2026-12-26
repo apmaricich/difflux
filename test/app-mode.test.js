@@ -80,8 +80,8 @@ describe("renderWatchFrame attachedTitle", () => {
     assert(plain.includes("main"), "the branch is shown");
     assert(plain.includes("line 3/4"), "the line segment is shown");
     assert(plain.includes("2–3 (2 lines)"), "the selection range segment is shown");
-    assert(!plain.includes("attached:"), "the attached segment is out of the footer");
-    assert(bannerPlain.includes("attached: My Session"), "the attached segment is shown in the banner row");
+    assert(!plain.includes("My Session"), "the attached segment is out of the footer");
+    assert(bannerPlain.includes("My Session"), "the attached segment is shown in the banner row");
     const lineIdx = plain.indexOf("line 3/4");
     const rangeIdx = plain.indexOf("2–3 (2 lines)");
     assert(lineIdx !== -1 && rangeIdx !== -1, "all segments present");
@@ -98,9 +98,9 @@ describe("renderWatchFrame attachedTitle", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("[APP] · main · line 1/2"), `exact footer left segment: ${plain}`);
-    assert(!plain.includes("attached:"), "no attached segment in the footer");
+    assert(!plain.includes("My Session"), "no attached segment in the footer");
     const bannerPlain = stripAnsi(bannerFrom(writes, 10));
-    assert(bannerPlain.includes("attached: My Session"), `attached segment in the banner: ${bannerPlain}`);
+    assert(bannerPlain.includes("My Session"), `attached segment in the banner: ${bannerPlain}`);
   });
 
   test("omitted when attachedTitle is null, absent, or blank", () => {
@@ -112,7 +112,7 @@ describe("renderWatchFrame attachedTitle", () => {
         renderWatchFrame(content, { scrollOffset: 0, cursor: 0 }, "fix: bug", null, "myrepo", "main", null, null, options);
       });
       const plain = stripAnsi(bottomBarFrom(writes, 10));
-      assert(!plain.includes("attached:"), `no attached segment for ${JSON.stringify(attachedTitle)}: ${plain}`);
+      assert(!plain.includes("My Session"), `no attached segment for ${JSON.stringify(attachedTitle)}: ${plain}`);
       assert(bannerFrom(writes, 10) === null, `no banner row for ${JSON.stringify(attachedTitle)}`);
     }
   });
@@ -134,10 +134,10 @@ describe("renderWatchFrame attachedTitle", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("/foo"), "the search prompt is shown");
-    assert(!plain.includes("attached:"), "the attached segment is dropped from the footer while the prompt is active");
+    assert(!plain.includes("My Session"), "the attached segment is dropped from the footer while the prompt is active");
     assert(!plain.includes("[APP]"), "the mode tag is dropped while the prompt is active");
     const bannerPlain = stripAnsi(bannerFrom(writes, 10));
-    assert(bannerPlain.includes("attached: My Session"), "the attached segment stays in the banner row while the prompt is active");
+    assert(bannerPlain.includes("My Session"), "the attached segment stays in the banner row while the prompt is active");
   });
 
   test("attachedTitle is sanitized and blank input is omitted", () => {
@@ -150,7 +150,7 @@ describe("renderWatchFrame attachedTitle", () => {
       });
     });
     const bannerPlain = stripAnsi(bannerFrom(writes, 10));
-    assert(bannerPlain.includes("attached: Ew red title with a newline"), `sanitized title: ${bannerPlain}`);
+    assert(bannerPlain.includes("Ew red title with a newline"), `sanitized title: ${bannerPlain}`);
     assert(!bannerPlain.includes("\x1b") && !bannerPlain.includes("\x07"), "escapes and control chars are stripped");
     // A title that sanitizes to nothing is omitted entirely.
     const writes2 = captureWrites(() => {
@@ -161,7 +161,7 @@ describe("renderWatchFrame attachedTitle", () => {
     });
     assert(bannerFrom(writes2, 10) === null, "blank-after-sanitize title is omitted");
     const plain2 = stripAnsi(bottomBarFrom(writes2, 10));
-    assert(!plain2.includes("attached:"), "blank-after-sanitize title is omitted from the footer");
+    assert(!plain2.includes("My Session"), "blank-after-sanitize title is omitted from the footer");
   });
 });
 
@@ -184,8 +184,8 @@ describe("renderUiFrame attachedTitle", () => {
     assert(plain.includes("main"), "the branch is shown");
     assert(plain.includes("line 3/4"), "the line segment is shown");
     assert(plain.includes("2–3 (2 lines)"), "the selection range segment is shown");
-    assert(!plain.includes("attached:"), "the attached segment is out of the footer");
-    assert(bannerPlain.includes("attached: My Session"), "the attached segment is shown in the banner row");
+    assert(!plain.includes("My Session"), "the attached segment is out of the footer");
+    assert(bannerPlain.includes("My Session"), "the attached segment is shown in the banner row");
     const lineIdx = plain.indexOf("line 3/4");
     const rangeIdx = plain.indexOf("2–3 (2 lines)");
     assert(lineIdx !== -1 && rangeIdx !== -1, "all segments present");
@@ -203,9 +203,9 @@ describe("renderUiFrame attachedTitle", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("[APP] · main · line 1/2"), `exact footer left segment: ${plain}`);
-    assert(!plain.includes("attached:"), "no attached segment in the footer");
+    assert(!plain.includes("My Session"), "no attached segment in the footer");
     const bannerPlain = stripAnsi(bannerFrom(writes, 10));
-    assert(bannerPlain.includes("attached: My Session"), `attached segment in the banner: ${bannerPlain}`);
+    assert(bannerPlain.includes("My Session"), `attached segment in the banner: ${bannerPlain}`);
   });
 
   test("omitted when attachedTitle is null, absent, or blank", () => {
@@ -218,7 +218,7 @@ describe("renderUiFrame attachedTitle", () => {
         renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", options);
       });
       const plain = stripAnsi(bottomBarFrom(writes, 10));
-      assert(!plain.includes("attached:"), `no attached segment for ${JSON.stringify(attachedTitle)}: ${plain}`);
+      assert(!plain.includes("My Session"), `no attached segment for ${JSON.stringify(attachedTitle)}: ${plain}`);
       assert(bannerFrom(writes, 10) === null, `no banner row for ${JSON.stringify(attachedTitle)}`);
     }
   });
@@ -242,10 +242,10 @@ describe("renderUiFrame attachedTitle", () => {
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("/foo"), "the search prompt is shown");
-    assert(!plain.includes("attached:"), "the attached segment is dropped from the footer while the prompt is active");
+    assert(!plain.includes("My Session"), "the attached segment is dropped from the footer while the prompt is active");
     assert(!plain.includes("[APP]"), "the mode tag is dropped while the prompt is active");
     const bannerPlain = stripAnsi(bannerFrom(writes, 10));
-    assert(bannerPlain.includes("attached: My Session"), "the attached segment stays in the banner row while the prompt is active");
+    assert(bannerPlain.includes("My Session"), "the attached segment stays in the banner row while the prompt is active");
   });
 
   test("attachedTitle is sanitized and blank input is omitted", () => {
@@ -259,7 +259,7 @@ describe("renderUiFrame attachedTitle", () => {
       });
     });
     const bannerPlain = stripAnsi(bannerFrom(writes, 10));
-    assert(bannerPlain.includes("attached: Ew red title with a newline"), `sanitized title: ${bannerPlain}`);
+    assert(bannerPlain.includes("Ew red title with a newline"), `sanitized title: ${bannerPlain}`);
     assert(!bannerPlain.includes("\x1b") && !bannerPlain.includes("\x07"), "escapes and control chars are stripped");
     const writes2 = captureWrites(() => {
       renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", {
@@ -269,7 +269,7 @@ describe("renderUiFrame attachedTitle", () => {
     });
     assert(bannerFrom(writes2, 10) === null, "blank-after-sanitize title is omitted");
     const plain2 = stripAnsi(bottomBarFrom(writes2, 10));
-    assert(!plain2.includes("attached:"), "blank-after-sanitize title is omitted from the footer");
+    assert(!plain2.includes("My Session"), "blank-after-sanitize title is omitted from the footer");
   });
 });
 
@@ -293,12 +293,12 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
       });
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
-    assert(!plain.includes("attached:"), "the attached segment is out of the footer");
+    assert(!plain.includes("My Session"), "the attached segment is out of the footer");
     const banner = bannerFrom(writes, 10);
     const bannerPlain = stripAnsi(banner);
-    assert(bannerPlain.includes("attached: ▶ My Session"), `active icon and title: ${bannerPlain}`);
+    assert(bannerPlain.includes("▶ My Session"), `active icon and title: ${bannerPlain}`);
     assert.strictEqual(
-      banner.includes(`${DIM}attached: ${GREEN_DEEP}▶${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
+      banner.includes(`${DIM}${GREEN_DEEP}▶${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
       true,
       `green ▶ icon with dim title: ${banner}`,
     );
@@ -314,12 +314,12 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
       });
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
-    assert(!plain.includes("attached:"), "the attached segment is out of the footer");
+    assert(!plain.includes("My Session"), "the attached segment is out of the footer");
     const banner = bannerFrom(writes, 10);
     const bannerPlain = stripAnsi(banner);
-    assert(bannerPlain.includes("attached: ⏸ My Session"), `pending icon and title: ${bannerPlain}`);
+    assert(bannerPlain.includes("⏸ My Session"), `pending icon and title: ${bannerPlain}`);
     assert.strictEqual(
-      banner.includes(`${DIM}attached: ${AMBER}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
+      banner.includes(`${DIM}${AMBER}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
       true,
       `amber ⏸ icon with dim title: ${banner}`,
     );
@@ -335,12 +335,12 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
       });
     });
     const plain = stripAnsi(bottomBarFrom(writes, 10));
-    assert(!plain.includes("attached:"), "the attached segment is out of the footer");
+    assert(!plain.includes("My Session"), "the attached segment is out of the footer");
     const banner = bannerFrom(writes, 10);
     const bannerPlain = stripAnsi(banner);
-    assert(bannerPlain.includes("attached: ⏸ My Session"), `inactive icon and title: ${bannerPlain}`);
+    assert(bannerPlain.includes("⏸ My Session"), `inactive icon and title: ${bannerPlain}`);
     assert.strictEqual(
-      banner.includes(`${DIM}attached: ${DIM}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
+      banner.includes(`${DIM}${DIM}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
       true,
       `dim ⏸ icon with dim title: ${banner}`,
     );
@@ -357,12 +357,12 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
     });
     const banner = bannerFrom(writes, 10);
     const bannerPlain = stripAnsi(banner);
-    assert(bannerPlain.includes("attached: My Session"), `title-only segment: ${bannerPlain}`);
+    assert(bannerPlain.includes("My Session"), `title-only segment: ${bannerPlain}`);
     assert(!bannerPlain.includes("▶") && !bannerPlain.includes("⏸"), "no icon glyph in the plain text");
     assert(!banner.includes(GREEN_DEEP), "no green icon ANSI");
     assert(!banner.includes(AMBER), "no amber icon ANSI");
     assert.strictEqual(
-      banner.includes(`${DIM}attached: My Session${ANSI_RESET}`),
+      banner.includes(`${DIM}My Session${ANSI_RESET}`),
       true,
       `title-only segment carries no icon ANSI: ${banner}`,
     );
@@ -380,7 +380,7 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
       });
       const banner = bannerFrom(writes, 10);
       const bannerPlain = stripAnsi(banner);
-      assert(bannerPlain.includes("attached: My Session"), `unknown status ${JSON.stringify(status)}: ${bannerPlain}`);
+      assert(bannerPlain.includes("My Session"), `unknown status ${JSON.stringify(status)}: ${bannerPlain}`);
       assert(!bannerPlain.includes("▶") && !bannerPlain.includes("⏸"), `no icon for ${JSON.stringify(status)}`);
       assert(!banner.includes(GREEN_DEEP) && !banner.includes(AMBER), `no icon ANSI for ${JSON.stringify(status)}`);
     }
@@ -400,14 +400,14 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
       const banner = bannerFrom(writes, 10);
       const bannerPlain = stripAnsi(banner);
       if (status === "active") {
-        assert(bannerPlain.includes("attached: ▶ My Session · 51%"), `icon + pct: ${bannerPlain}`);
+        assert(bannerPlain.includes("▶ My Session · 51%"), `icon + pct: ${bannerPlain}`);
         assert.strictEqual(
           banner.includes(`${DIM} My Session · 51%${ANSI_RESET}`),
           true,
           `pct tail stays dim: ${banner}`,
         );
       } else {
-        assert(bannerPlain.includes("attached: My Session · 51%"), `pct tail: ${bannerPlain}`);
+        assert(bannerPlain.includes("My Session · 51%"), `pct tail: ${bannerPlain}`);
       }
     }
   });
@@ -425,7 +425,7 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
       });
       const banner = bannerFrom(writes, 10);
       const bannerPlain = stripAnsi(banner);
-      assert(bannerPlain.includes("attached: ▶ My Session"), `icon still rendered for ${JSON.stringify(pct)}: ${bannerPlain}`);
+      assert(bannerPlain.includes("▶ My Session"), `icon still rendered for ${JSON.stringify(pct)}: ${bannerPlain}`);
       assert(!bannerPlain.includes("%"), `no pct tail for ${JSON.stringify(pct)}: ${bannerPlain}`);
       assert(!banner.includes("%"), `no pct tail in the raw banner for ${JSON.stringify(pct)}`);
     }
@@ -450,9 +450,9 @@ describe("renderWatchFrame attachedStatus/attachedContextPct", () => {
     assert.deepStrictEqual(explicit, legacy, "explicitly-null new options render byte-identically to legacy options");
     const plain = stripAnsi(bottomBarFrom(explicit, 10));
     assert(plain.includes("[APP] · main · line 1/2"), `legacy footer segment: ${plain}`);
-    assert(!plain.includes("attached:"), "no attached segment in the footer");
+    assert(!plain.includes("My Session"), "no attached segment in the footer");
     const bannerPlain = stripAnsi(bannerFrom(explicit, 10));
-    assert(bannerPlain.includes("attached: My Session"), "the attached segment is in the banner");
+    assert(bannerPlain.includes("My Session"), "the attached segment is in the banner");
     assert(!bannerPlain.includes("▶") && !bannerPlain.includes("⏸"), "no icon glyph");
   });
 });
@@ -470,9 +470,9 @@ describe("renderUiFrame attachedStatus/attachedContextPct", () => {
     });
     const banner = bannerFrom(writes, 10);
     const bannerPlain = stripAnsi(banner);
-    assert(bannerPlain.includes("attached: ▶ My Session"), `active icon and title: ${bannerPlain}`);
+    assert(bannerPlain.includes("▶ My Session"), `active icon and title: ${bannerPlain}`);
     assert.strictEqual(
-      banner.includes(`${DIM}attached: ${GREEN_DEEP}▶${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
+      banner.includes(`${DIM}${GREEN_DEEP}▶${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
       true,
       `green ▶ icon with dim title: ${banner}`,
     );
@@ -491,9 +491,9 @@ describe("renderUiFrame attachedStatus/attachedContextPct", () => {
       });
       const banner = bannerFrom(writes, 10);
       const bannerPlain = stripAnsi(banner);
-      assert(bannerPlain.includes("attached: ⏸ My Session"), `${status}: ${bannerPlain}`);
+      assert(bannerPlain.includes("⏸ My Session"), `${status}: ${bannerPlain}`);
       assert.strictEqual(
-        banner.includes(`${DIM}attached: ${iconEscape}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
+        banner.includes(`${DIM}${iconEscape}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
         true,
         `${status} icon ANSI: ${banner}`,
       );
@@ -513,7 +513,7 @@ describe("renderUiFrame attachedStatus/attachedContextPct", () => {
     });
     const banner = bannerFrom(writes, 10);
     const bannerPlain = stripAnsi(banner);
-    assert(bannerPlain.includes("attached: ▶ My Session · 51%"), `icon + pct: ${bannerPlain}`);
+    assert(bannerPlain.includes("▶ My Session · 51%"), `icon + pct: ${bannerPlain}`);
     assert.strictEqual(
       banner.includes(`${DIM} My Session · 51%${ANSI_RESET}`),
       true,
@@ -533,7 +533,7 @@ describe("renderUiFrame attachedStatus/attachedContextPct", () => {
       });
     });
     const bannerPlain = stripAnsi(bannerFrom(writes, 10));
-    assert(bannerPlain.includes("attached: ▶ My Session"), `icon still rendered: ${bannerPlain}`);
+    assert(bannerPlain.includes("▶ My Session"), `icon still rendered: ${bannerPlain}`);
     assert(!bannerPlain.includes("%"), `no pct tail: ${bannerPlain}`);
 
     const legacy = captureWrites(() => {

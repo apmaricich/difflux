@@ -527,11 +527,11 @@ function attachedIconFor(status) {
 /**
  * Build the attached-session segment text (sans the surrounding dim wrap,
  * which is added by the caller like every other left segment):
- * `attached: <icon> <title>` with an optional ` · <pct>%` tail appended after
- * the title. The icon (when present) renders before the title; the pct is
- * appended only when a valid integer 0..100 is present. The caller omits the
- * segment entirely when the title is blank, so neither icon nor pct ever
- * appears without a title. Never throws.
+ * `<icon> <title>` with an optional ` · <pct>%` tail appended after
+ * the title. The icon (when present) renders before the title;
+ * the pct is appended only when a valid integer 0..100 is present. The
+ * caller omits the segment entirely when the title is blank, so neither icon
+ * nor pct ever appears without a title. Never throws.
  * @param {string} title - Sanitized attached title (non-empty).
  * @param {"active"|"pending"|"inactive"|null} status - Sanitized attached status.
  * @param {number|null} pct - Sanitized context percentage (0..100) or null.
@@ -541,7 +541,7 @@ function buildAttachedSegment(title, status, pct) {
   const icon = attachedIconFor(status);
   const iconPrefix = icon ? `${icon} ` : "";
   const pctPart = pct !== null ? ` · ${pct}%` : "";
-  return `attached: ${iconPrefix}${title}${pctPart}`;
+  return `${iconPrefix}${title}${pctPart}`;
 }
 
 /**
@@ -706,7 +706,7 @@ function normalizeSidebarPayload(raw) {
  *   line, which keeps the full-width reverse video; the bottom bar gains a
  *   `start–end (N lines)` segment after the line segment.
  * - `attachedTitle`: an optional attached-session title (sanitized before display)
- *   shown as an `attached: <title>` segment in the banner row directly above the footer
+ *   shown as an `<icon> <title> · <pct>%` segment in the banner row directly above the footer
  *   bar (omitted — and the banner row not rendered at all — when null or blank).
  * - `attachedStatus`: an optional attached-session status ("active" | "pending" |
  *   "inactive" | null); an icon renders before the title (▶ in FG_GREEN_DEEP for

@@ -1174,7 +1174,7 @@ describe("buildBannerRow", () => {
   test("renders the attached segment with icon and pct, left-aligned, no pending", () => {
     const row = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "active", attachedContextPct: 51, cols: 80 });
     const plain = stripAnsi(row);
-    assert(plain.includes("attached: ▶ My Session · 51%"), `icon + title + pct: ${plain}`);
+    assert(plain.includes("▶ My Session · 51%"), `icon + title + pct: ${plain}`);
     assert(!plain.includes("Permission request"), "no pending affordance");
     assert(lineVisibleWidth(row) <= 80, "never wider than cols");
     assert(lineVisibleWidth(row) === 80, "padded exactly to cols");
@@ -1195,7 +1195,7 @@ describe("buildBannerRow pending", () => {
     assert(plain.includes("Permission request"), `prefix: ${plain}`);
     assert(plain.includes("bash"), "action shown");
     assert(plain.includes("resources: [git status]"), "resources shown");
-    assert(plain.includes("attached:"), "attached segment still present");
+    assert(plain.includes("My Session"), "attached segment still present");
     assert(row.includes("\x1b[1m") && row.includes("\x1b[33m"), "prefix is bold/yellow");
   });
 });
@@ -1212,7 +1212,7 @@ describe("buildBannerRow crowded", () => {
     });
     const plain = stripAnsi(row);
     assert(plain.includes("Permission request"), `left part survives: ${plain}`);
-    assert(!plain.includes("attached:"), `attached segment dropped: ${plain}`);
+    assert(!plain.includes("very very long attached session title"), `attached segment dropped: ${plain}`);
     assert(lineVisibleWidth(row) <= 60, "never wider than cols");
   });
 
@@ -1285,7 +1285,7 @@ describe("renderWatchFrame banner layout", () => {
     });
     const footerIdx = writes.findIndex((w) => w === "\x1b[10;1H");
     const footer = writes[footerIdx + 1].replace(/\x1b\[[0-9;]*m/g, "");
-    assert(!footer.includes("attached:"), `footer must not carry attached: ${footer}`);
+    assert(!footer.includes("My Session"), `footer must not carry the attached segment: ${footer}`);
   });
 
   test("banner is written between the middle rows and the footer; scroll region ends at rows-2", () => {

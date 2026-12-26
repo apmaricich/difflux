@@ -554,13 +554,13 @@ export function resolveEditorTarget(lines, cursor, { isTree = false, indent = DE
  * @param {{scrollOffset: number, maxScrollOffset: number, cursor: number, followBottom: boolean, lineCount: number, cursorRow?: number, rowCount?: number, hScrollOffset?: number, maxHOffset?: number}} state - Mutable scroll state to update in place. Row-based scrolling (wrap mode) additionally stores state.rowCount and state.cursorRow.
  * @param {string} content - Content to size the scroll range against.
  * @param {{rows: number, cols: number}} [dims] - Terminal dimensions (defaults to current terminal).
- * @param {{typewriterCursor?: boolean, wrap?: boolean}} [options] - Optional flags; typewriterCursor re-centers the cursor in the visible window instead of edge-only scrolling (default: false), and wrap switches to the row-based model (physical rows instead of logical lines, scroll offset and pan in row/column units).
+ * @param {{typewriterCursor?: boolean, wrap?: boolean, bannerRows?: number}} [options] - Optional flags; typewriterCursor re-centers the cursor in the visible window instead of edge-only scrolling (default: false), wrap switches to the row-based model (physical rows instead of logical lines, scroll offset and pan in row/column units), and bannerRows reserves extra rows for the banner row above the footer bar (default: 0 — pass 1 when a banner is shown).
  */
 export function normalizeScrollState(state, content, dims = getTerminalDimensions(), options = {}) {
   const { typewriterCursor = false, wrap = false } = options;
   const lines = content.split("\n");
   const lineCount = lines.length;
-  const visibleRows = dims.rows - STATUS_BAR_ROWS;
+  const visibleRows = dims.rows - STATUS_BAR_ROWS - Math.max(0, Math.floor(Number(options.bannerRows) || 0));
 
   if (state.followBottom === true) {
     state.cursor = lineCount - 1;

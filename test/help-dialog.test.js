@@ -111,9 +111,9 @@ describe("applyHelpKey", () => {
 
 describe("contentRowCount", () => {
   test("counts the rows of each mode (headers + blank separator included)", () => {
-    assert.strictEqual(contentRowCount("nav"), 17); // shared header+6 rows + blank + mode header + 8 entries
-    assert.strictEqual(contentRowCount("select"), 13); // shared header+6 rows + blank + mode header + 4 entries
-    assert.strictEqual(contentRowCount("app"), 11); // shared header+6 rows + blank + mode header + 2 entries
+    assert.strictEqual(contentRowCount("nav"), 18); // shared header+7 rows + blank + mode header + 8 entries
+    assert.strictEqual(contentRowCount("select"), 14); // shared header+7 rows + blank + mode header + 4 entries
+    assert.strictEqual(contentRowCount("app"), 12); // shared header+7 rows + blank + mode header + 2 entries
   });
 
   test("unknown modes fall back to nav", () => {
@@ -148,6 +148,7 @@ describe("formatHelpDialog", () => {
     assert.ok(joined.includes("SHARED"), "SHARED section header present");
     assert.ok(joined.includes("NAV MODE"), "NAV MODE header present");
     assert.ok(joined.includes("Toggle this dialog"), "'?' row present");
+    assert.ok(joined.includes("Respond to a pending permission request"), "'r' row present");
     assert.ok(joined.includes("Keyboard shortcuts"), "title present");
     assert.ok(!joined.includes("Page Down") && !joined.includes("Page Up"), "no Page Up/Down row");
   });
@@ -328,10 +329,10 @@ describe("createHelpDialog", () => {
       const jHandled = await dialog.handleKey("j"); // 1
       assert.strictEqual(jHandled, true, "open + j is consumed");
       assert.strictEqual(dialog.state.scrollOffset, 1);
-      await dialog.handleKey("G"); // maxScroll = 17 - 4 = 13
-      assert.strictEqual(dialog.state.scrollOffset, 13);
-      await dialog.handleKey("j"); // clamped at 13
-      assert.strictEqual(dialog.state.scrollOffset, 13);
+      await dialog.handleKey("G"); // maxScroll = 18 - 4 = 14
+      assert.strictEqual(dialog.state.scrollOffset, 14);
+      await dialog.handleKey("j"); // clamped at 14
+      assert.strictEqual(dialog.state.scrollOffset, 14);
       await dialog.handleKey("g"); // back to the top
       assert.strictEqual(dialog.state.scrollOffset, 0);
     } finally {

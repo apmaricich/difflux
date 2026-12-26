@@ -111,6 +111,44 @@ export function parsePermissionRequests(jsonText) {
 }
 
 /**
+ * Parse raw stdout from `opencode api get /api/session/<id>/permission` into a
+ * list of permission requests. Tolerates the documented shape ({ data: [...] })
+ * and a bare array. Each entry must be a non-null object carrying a string id
+ * (trimmed, non-empty) — anything else is dropped. Entries with a missing or
+ * empty action normalize to "unknown"; missing/malformed resources degrade to
+ * []; non-string or blank message is omitted entirely. Order is preserved.
+ *
+ * Never throws.
+ * @param {unknown} jsonText - Raw stdout.
+ * @returns {Array<{id: string, action: string, resources: string[], message?: string}>}
+ */
+export function parsePermissionRequestList(jsonText) {
+  try {
+    if (typeof jsonText !== "string" || !jsonText.trim()) return [];
+    const parsed = JSON.parse(jsonText);
+    const data = parsed && typeof parsed === "object" && "data" in parsed ? parsed.data : parsed;
+    if (!Array.isArray(data)) return [];
+    const requests = [];
+    for (const entry of data) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const id = typeof entry.id === "string" ? entry.id.trim() : "";
+      if (!id) continue;
+      const action = typeof entry.action === "string" ? entry.action.trim() : "";
+      const resources = Array.isArray(entry.resources)
+        ? entry.resources.map((r) => (typeof r === "string" ? r.trim() : "")).filter((r) => r)
+        : [];
+      const message = typeof entry.message === "string" ? entry.message.trim() : "";
+      const request = { id, action: action || "unknown", resources };
+      if (message) request.message = message;
+      requests.push(request);
+    }
+    return requests;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Parse raw stdout from `opencode api get /api/experimental/session/<id>/context/usage`
  * into a clamped context-usage percentage. Only window.measured and window.limit are
  * used: pct = round(measured / limit * 100), clamped to 0..100.
@@ -394,7 +432,8 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
  * (active / pending / inactive) plus the context-window usage percentage.
  *
  * - Fetches /api/session/active first. If the id is present, the session is
- *   "active" and the permission/form fetches are skipped entirely.
+ *   "active" and the permission/form fetches are skipped entirely (so
+ *   permissionRequests is always [] on the active path).
  * - Otherwise fetches /api/session/<id>/permission and /api/session/<id>/form
  *   in parallel (Promise.allSettled); either non-empty data array → "pending",
  *   otherwise "inactive".
@@ -408,7 +447,7 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
  *
  * @param {string} id - Session id (trimmed before use).
  * @param {{execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
- * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null}>}
+ * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null, permissionRequests: Array<{id: string, action: string, resources: string[], message?: string}>}>}
  */
 export async function getSessionStatus(id, { execImpl } = {}) {
   const trimmed = typeof id === "string" ? id.trim() : "";
@@ -426,6 +465,7 @@ export async function getSessionStatus(id, { execImpl } = {}) {
   }
 
   let status;
+  let permissionRequests = [];
   if (isActive) {
     status = "active";
   } else {
@@ -435,6 +475,7 @@ export async function getSessionStatus(id, { execImpl } = {}) {
     const permPending = permResult.status === "fulfilled" && parsePermissionRequests(permResult.value);
     const formPending = formResult.status === "fulfilled" && parsePermissionRequests(formResult.value);
     status = permPending || formPending ? "pending" : "inactive";
+    permissionRequests = permResult.status === "fulfilled" ? parsePermissionRequestList(permResult.value) : [];
   }
 
   let contextPct;
@@ -445,7 +486,65 @@ export async function getSessionStatus(id, { execImpl } = {}) {
     contextPct = null;
   }
 
-  return { status, contextPct };
+  return { status, contextPct, permissionRequests };
+}
+
+/**
+ * Reply to a pending permission request via the opencode CLI.
+ *
+ * POSTs `/api/session/<sessionId>/permission/<requestId>/reply` with a JSON
+ * body `{ decision: "once"|"always"|"reject", message?: <trimmed message> }`
+ * (the CLI takes the body via `--data`, so the JSON rides as a single argv
+ * element). The message is only included when it is a non-empty string after
+ * trimming.
+ *
+ * Validation is synchronous inside the async function: a blank/missing session
+ * id, a blank/missing request id, or a decision outside { once, always,
+ * reject } reject with a clean Error without shelling out. A failing CLI
+ * rejects with a clean Error carrying the stderr detail. Never throws
+ * synchronously and never leaves the returned promise unsettled — every
+ * failure mode is flattened into a rejection for the caller to handle.
+ *
+ * @param {string} sessionId - Session id to reply in.
+ * @param {string} requestId - Permission request id to reply to.
+ * @param {string} decision - "once", "always" or "reject".
+ * @param {{message?: string, execImpl?: (args: string[]) => Promise<string>}} [options] - Options; message is optional and is omitted from the body when blank.
+ * @returns {Promise<void>} Resolves on success; rejects with a clean Error otherwise.
+ */
+export async function replyToPermission(sessionId, requestId, decision, { message, execImpl } = {}) {
+  try {
+    const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!sid) {
+      throw new Error("Cannot reply to permission request: session id is required");
+    }
+    const rid = typeof requestId === "string" ? requestId.trim() : "";
+    if (!rid) {
+      throw new Error("Cannot reply to permission request: request id is required");
+    }
+    const trimmedDecision = typeof decision === "string" ? decision.trim() : "";
+    if (trimmedDecision !== "once" && trimmedDecision !== "always" && trimmedDecision !== "reject") {
+      throw new Error("Cannot reply to permission request: decision must be once, always or reject");
+    }
+    const trimmedMessage = typeof message === "string" ? message.trim() : "";
+    const exec = typeof execImpl === "function" ? execImpl : defaultExec;
+    const payload = { decision: trimmedDecision };
+    if (trimmedMessage) payload.message = trimmedMessage;
+    const args = [
+      "api", "post", `/api/session/${sid}/permission/${rid}/reply`,
+      "--data", JSON.stringify(payload),
+    ];
+    try {
+      await exec(args);
+    } catch (err) {
+      const detail = err && typeof err.message === "string" && err.message ? err.message : "unknown error";
+      throw new Error(`Failed to reply to permission request: ${detail}`, { cause: err });
+    }
+  } catch (err) {
+    // Flatten every failure mode into a rejection — never throw synchronously
+    // out of the async function (it would still reject, but this keeps the
+    // shape explicit and uniform) and never leave the promise unsettled.
+    throw err instanceof Error ? err : new Error(String(err));
+  }
 }
 
 /**

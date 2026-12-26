@@ -545,6 +545,126 @@ function buildAttachedSegment(title, status, pct) {
 }
 
 /**
+ * Normalize a raw permission-request snapshot for the banner row: entries must
+ * carry a usable id (a string, trimmed non-empty); the action normalizes to a
+ * trimmed string (or "unknown" when missing/blank); resources normalize to an
+ * array of trimmed non-empty strings; a missing or blank message is dropped
+ * entirely. Malformed entries are dropped. Never throws.
+ * @param {unknown} raw - Raw requests value from the banner options.
+ * @returns {Array<{id: string, action: string, resources: string[], message?: string}>}
+ */
+function sanitizeBannerRequests(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (!id) continue;
+    const action = typeof entry.action === "string" && entry.action.trim()
+      ? sanitizeForTerminal(entry.action).replace(/[\r\n]+/g, " ").trim()
+      : "";
+    const resources = Array.isArray(entry.resources)
+      ? entry.resources
+        .filter((x) => typeof x === "string" && x.trim())
+        .map((x) => sanitizeForTerminal(x).replace(/[\r\n]+/g, " ").trim())
+        .filter((x) => x.length > 0)
+      : [];
+    const message = typeof entry.message === "string" && entry.message.trim()
+      ? sanitizeForTerminal(entry.message).replace(/[\r\n]+/g, " ").trim()
+      : undefined;
+    const record = { id, action: action || "unknown", resources };
+    if (message) record.message = message;
+    out.push(record);
+  }
+  return out;
+}
+
+/**
+ * Build the main-window banner row (the full-width row directly above the
+ * footer bar): the attached-session segment, plus — when a pending permission
+ * request exists — a "⏸ Permission request · <action>" affordance on the
+ * left and the attached segment (dim, no bullet/separator) on the right.
+ *
+ * Sanitizes the inputs (title / status / pct / requests), takes the first
+ * usable request, measures the right (attached) part's width and hands the
+ * remaining width to the left part (the left part always keeps the full
+ * column budget minus one gap column — the right part is dropped entirely
+ * when that leaves the left nothing). Both parts keep their head and are
+ * truncated with a trailing ellipsis; the right part is never wider than the
+ * columns it is given. The assembly is padded (or truncated) to exactly
+ * `cols` visible columns, wrapped in the deep background and terminated
+ * with a reset — the same treatment the footer bar gets.
+ *
+ * No attached title → null (the banner is not rendered). No usable pending
+ * request → the attached segment alone, left-aligned. Never throws.
+ * @param {object|null} [rawOpts] - Banner options.
+ * @param {unknown} [opts.attachedTitle] - Raw attached-session title.
+ * @param {unknown} [opts.attachedStatus] - Raw attached-session status.
+ * @param {unknown} [opts.attachedContextPct] - Raw attached-session context percentage.
+ * @param {unknown} [opts.requests] - Raw permission-request snapshot.
+ * @param {number} [opts.cols=80] - Visible width budget in columns.
+ * @returns {string|null} The full ANSI line (padded to cols, BG_DEEP-wrapped, reset-terminated), or null when there is no attached title.
+ */
+export function buildBannerRow(rawOpts = {}) {
+  try {
+    const opts = rawOpts && typeof rawOpts === "object" ? rawOpts : {};
+    const attachedTitle = sanitizeAttachedTitle(opts.attachedTitle);
+    if (!attachedTitle) return null;
+    const attachedStatus = sanitizeAttachedStatus(opts.attachedStatus);
+    const attachedContextPct = sanitizeAttachedContextPct(opts.attachedContextPct);
+    const cols = Number.isFinite(Number(opts.cols)) ? Math.max(1, Math.floor(Number(opts.cols))) : 80; // eslint-disable-line no-magic-numbers
+    const requests = sanitizeBannerRequests(opts.requests);
+
+    const attachSegment = buildAttachedSegment(attachedTitle, attachedStatus, attachedContextPct);
+    const attachedStyled = `${ANSI.FG_DIM}${attachSegment}${BAR_SEG_CLOSE}`;
+
+    const assemble = (left, right) => {
+      const gap = Math.max(0, cols - lineVisibleWidth(left) - lineVisibleWidth(right));
+      const assembled = `${left}${" ".repeat(gap)}${right}`;
+      const padded = lineVisibleWidth(assembled) < cols
+        ? `${assembled}${" ".repeat(cols - lineVisibleWidth(assembled))}`
+        : assembled;
+      return truncateLineToWidth(`${ANSI.BG_DEEP}${padded}${ANSI.RESET}`, cols);
+    };
+
+    // No usable pending request: the attached segment alone, left-aligned.
+    if (requests.length === 0) {
+      const left = truncateRightWithEllipsis(attachedStyled, cols, ANSI.BG_DEEP);
+      return assemble(left, "");
+    }
+
+    const first = requests[0];
+    const leftPart = `${ANSI.YELLOW}${ANSI.BOLD}⏸ Permission request${BAR_SEG_CLOSE}${ANSI.FG_DIM} · ${first.action}${first.resources.length > 0 ? ` · resources: [${first.resources.join(", ")}]` : ""}${BAR_SEG_CLOSE}`;
+
+    // The left part keeps priority: it is truncated to the budget left by
+    // the attached (right) part, and the right part is dropped entirely when
+    // that budget is below one column.
+    const rightWidth = lineVisibleWidth(attachedStyled);
+    const leftBudget = cols - rightWidth - 1;
+    if (leftBudget < 1) {
+      const left = truncateRightWithEllipsis(leftPart, cols, ANSI.BG_DEEP);
+      return assemble(left, "");
+    }
+    let left = leftPart;
+    if (lineVisibleWidth(leftPart) > leftBudget) {
+      left = truncateRightWithEllipsis(leftPart, leftBudget, ANSI.BG_DEEP);
+    }
+    let right = attachedStyled;
+    const remaining = cols - lineVisibleWidth(left) - 1;
+    if (remaining < 1) {
+      // The left filled the whole line — drop the attached part.
+      right = "";
+      left = truncateRightWithEllipsis(leftPart, cols, ANSI.BG_DEEP);
+    } else if (lineVisibleWidth(attachedStyled) > remaining) {
+      right = truncateRightWithEllipsis(attachedStyled, remaining, ANSI.BG_DEEP);
+    }
+    return assemble(left, right);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Normalize the optional sidebar payload into { lines, highlightedIndex, scrollOffset }.
  * A plain array is treated as `{ lines: sidebar }` (highlightedIndex -1, no
  * scroll offset). A missing/non-object/empty payload returns null, which the
@@ -586,8 +706,8 @@ function normalizeSidebarPayload(raw) {
  *   line, which keeps the full-width reverse video; the bottom bar gains a
  *   `start–end (N lines)` segment after the line segment.
  * - `attachedTitle`: an optional attached-session title (sanitized before display)
- *   shown as an `attached: <title>` segment in the non-search left segment, after
- *   the line segment and before the selection range segment (omitted when null or blank).
+ *   shown as an `attached: <title>` segment in the banner row directly above the footer
+ *   bar (omitted — and the banner row not rendered at all — when null or blank).
  * - `attachedStatus`: an optional attached-session status ("active" | "pending" |
  *   "inactive" | null); an icon renders before the title (▶ in FG_GREEN_DEEP for
  *   active, ⏸ in YELLOW for pending, ⏸ in FG_DIM for inactive). Unknown, missing or
@@ -596,6 +716,12 @@ function normalizeSidebarPayload(raw) {
  *   0..100, or null/undefined); when a valid integer is present a ` · <pct>%` tail is
  *   appended after the title inside the same segment. Out-of-range, non-integer or
  *   non-finite values are dropped (no tail). Never shown without a title.
+ * - `permissionRequests`: an optional array of pending permission-request records
+ *   (`{ id: string, action?: string, resources?: string[], message?: string }`). When
+ *   at least one usable record remains after sanitization, the banner row's left part
+ *   renders the first record (`⏸ Permission request · <action>` with a ` · resources:
+ *   [<r1, r2>]` tail when resources are present) and the attached segment moves to
+ *   the banner's right part (dim, no bullet/separator). Malformed entries are dropped.
  * - `notice`: an optional transient notice shown right-aligned in the bottom status
  *   bar in place of the "(q to quit)" hint (sanitized before display).
  * - `search`: an optional search argument ({ query, open, error, matches, counter },
@@ -625,7 +751,7 @@ function normalizeSidebarPayload(raw) {
  * back to the terminal's default background.
  *
  * Unified semantics (ui-style guards everywhere): `visibleRows = Math.max(1, dims.rows -
- * STATUS_BAR_ROWS)`; the cursor is clamped defensively (missing/non-finite → 0, then
+ * STATUS_BAR_ROWS - (bannerShown ? 1 : 0))`; the cursor is clamped defensively (missing/non-finite → 0, then
  * clamped to the last line; never a NaN line segment); state mutations
  * (scrollOffset/hScrollOffset/maxHOffset) are guarded by finite/floor checks and never
  * throw on weird state objects; non-wrap mode writes `state.scrollOffset` back (wrap
@@ -642,7 +768,7 @@ function normalizeSidebarPayload(raw) {
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
  */
 export function renderFrame(content, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
@@ -670,8 +796,19 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
   const cursor = totalLines > 0
     ? Math.min(Math.max(0, state && Number.isFinite(Number(state.cursor)) ? Math.floor(Number(state.cursor)) : 0), totalLines - 1)
     : null;
-  // Reserve 1 row for the top status bar and 1 row for the bottom status bar.
-  const visibleRows = Math.max(1, dims.rows - STATUS_BAR_ROWS);
+  // The banner row sits directly above the footer bar and is rendered only
+  // while an attached session is shown — it costs one content row when present.
+  const bannerRow = buildBannerRow({
+    attachedTitle,
+    attachedStatus,
+    attachedContextPct,
+    requests: options && options.permissionRequests,
+    cols: dims.cols,
+  });
+  const bannerShown = bannerRow !== null;
+  // Reserve 1 row for the top status bar, 1 row for the bottom status bar
+  // (plus the banner row when shown).
+  const visibleRows = Math.max(1, dims.rows - STATUS_BAR_ROWS - (bannerShown ? 1 : 0));
 
   // Resolve the sidebar block; a hidden or absent sidebar means a full-width main pane.
   const effSidebarWidth = hasSidebar ? effectiveSidebarWidth(dims.cols, sidebarWidthRequested) : 0;
@@ -819,7 +956,6 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     const rangeSegment = selection !== null
       ? `${selection.start + 1}–${selection.end + 1} (${selection.end - selection.start + 1} ${selection.end - selection.start + 1 === 1 ? "line" : "lines"})`
       : "";
-    const attachedSegment = attachedTitle ? buildAttachedSegment(attachedTitle, attachedStatus, attachedContextPct) : "";
     let fileSegment = "";
     if (hasSidebar) {
       if (sidebarHidden) {
@@ -835,7 +971,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     // The mode tag is the active control (bold bright text); every other
     // left-side segment stays dim.
     leftText = `${ANSI.BOLD}${ANSI.FG_TEXT}${modeTagFor(mode)}${BAR_SEG_CLOSE}`;
-    for (const segment of [branch, lineSegment, attachedSegment, rangeSegment, fileSegment, panIndicator]) {
+    for (const segment of [branch, lineSegment, rangeSegment, fileSegment, panIndicator]) {
       if (!segment) continue;
       leftText += `${ANSI.FG_DIM} · ${segment}${BAR_SEG_CLOSE}`;
     }
@@ -898,13 +1034,22 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     middleRowsText = middleRows.join("\n");
   }
 
-  // Set the scroll region to the content area (rows 2 to dims.rows-1)
-  process.stdout.write(`\x1b[2;${dims.rows - 1}r`);
+  // Set the scroll region to the content area (rows 2 to dims.rows-1, or
+  // rows 2 to dims.rows-2 when the banner row is shown)
+  // eslint-disable-next-line no-magic-numbers
+  const scrollRegionEnd = bannerShown ? Math.max(2, dims.rows - 2) : dims.rows - 1;
+  process.stdout.write(`\x1b[2;${scrollRegionEnd}r`);
   process.stdout.write(TERMINAL.CLEAR_SCREEN);
   process.stdout.write(topStatusBar);
   // Move cursor to the content area (row 2)
   process.stdout.write("\x1b[2;1H");
   process.stdout.write(middleRowsText);
+  // The banner row sits directly above the footer bar — write it before the
+  // bottom bar is positioned.
+  if (bannerShown) {
+    process.stdout.write(`\x1b[${dims.rows - 1};1H`);
+    process.stdout.write(bannerRow);
+  }
   // Position the cursor at the bottom status bar (last line)
   process.stdout.write(`\x1b[${dims.rows};1H`);
   process.stdout.write(bottomStatusBar);
@@ -923,7 +1068,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar in place of the "(q to quit)" hint. Sanitized before display.
  * @param {object|null} [search] - Optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor).
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, dot).
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, permissionRequests, dot).
  */
 export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, {
@@ -933,6 +1078,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     attachedTitle: options.attachedTitle,
     attachedStatus: options.attachedStatus,
     attachedContextPct: options.attachedContextPct,
+    permissionRequests: options.permissionRequests,
     notice,
     search,
     dot: options.dot,
@@ -949,7 +1095,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, dot).
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, permissionRequests, dot).
  */
 export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, { ...options, sidebar, dot: options.dot });

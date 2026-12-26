@@ -18,7 +18,8 @@ import { createCommitDialog } from "./dialog.js";
 import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
 import { createHelpDialog } from "./help-dialog.js";
 import { openEditor } from "./editor.js";
-import { launchOpencode, getSessionStatus } from "./opencode.js";
+import { launchOpencode, getSessionStatus, replyToPermission } from "./opencode.js";
+import { createPendingRequestDialog } from "./pending-request.js";
 import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
 import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
 import { copyText } from "./clipboard.js";
@@ -48,7 +49,7 @@ import {
  * @param {() => number} options.view.mainCols - Main-pane column budget.
  * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs.
  * @param {(ctx: {ignoreFn: Function}) => Promise<{content: string, summary: string, commitMessage: string, branchName: string, sidebarText?: string|null, model?: Array}>} options.view.buildContent - The refresh body; returns the next content + commit/branch/sidebar.
- * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, dot }.
+ * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, permissionRequests, dot }.
  * @param {string} options.currentDir - Working directory.
  * @param {string} options.relativeTarget - Target path to watch.
  * @param {number} options.intervalMs - Polling interval (ms).
@@ -142,6 +143,11 @@ export async function createSession(options = {}) {
   // setAttached hook resets them and fires the immediate status fetch.
   let attachedStatus = null;
   let attachedContextPct = null;
+  // Pending permission requests for the attached session (the same records
+  // the status poll parses). Resets to [] whenever the attachment is cleared
+  // or replaced. Shown as the banner-row affordance above the footer bar and
+  // consumed by the pending-request dialog.
+  let pendingRequests = [];
   // Guard against overlapping status fetches — a poll must never start twice.
   let statusPollInFlight = false;
 
@@ -203,7 +209,7 @@ export async function createSession(options = {}) {
   // Thin wrapper preserving the local name/shape used below.
   function normalizeScroll(content) {
     const dims = getTerminalDimensions();
-    normalizeScrollState(scrollState, content, { rows: dims.rows, cols: view.mainCols() }, { typewriterCursor, wrap: wordWrap });
+    normalizeScrollState(scrollState, content, { rows: dims.rows, cols: view.mainCols() }, { typewriterCursor, wrap: wordWrap, bannerRows: attachedSession ? 1 : 0 });
     view.afterNormalize?.(content, dims, scrollState);
   }
 
@@ -237,6 +243,7 @@ export async function createSession(options = {}) {
       picker.overlayRender();
       sendDialog.overlayRender();
       helpDialog.overlayRender();
+      pendingDialog.overlayRender();
       return;
     }
     normalizeScroll(prevContent);
@@ -255,12 +262,14 @@ export async function createSession(options = {}) {
       attachedTitle: attachedSession?.title ?? null,
       attachedStatus,
       attachedContextPct,
+      permissionRequests: pendingRequests,
       dot: dotOn,
     });
     dialog.overlayRender();
     picker.overlayRender();
     sendDialog.overlayRender();
     helpDialog.overlayRender();
+    pendingDialog.overlayRender();
   }
 
   // Show a transient bottom-bar notice (~2s), replacing the right-aligned status text.
@@ -363,7 +372,7 @@ export async function createSession(options = {}) {
     if (key === "\x1b[5~") {
       // Page Up: same row-based/plain destination as the nav chain.
       const dims = getTerminalDimensions();
-      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      const pageRows = dims.rows - STATUS_BAR_ROWS - (attachedSession ? 1 : 0);
       if (wordWrap) {
         const rows = buildRowModel(lines, view.mainCols());
         if (rows.length > 0) {
@@ -381,7 +390,7 @@ export async function createSession(options = {}) {
     if (key === "\x1b[6~") {
       // Page Down.
       const dims = getTerminalDimensions();
-      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      const pageRows = dims.rows - STATUS_BAR_ROWS - (attachedSession ? 1 : 0);
       if (wordWrap) {
         const rows = buildRowModel(lines, view.mainCols());
         if (rows.length > 0) {
@@ -579,7 +588,7 @@ export async function createSession(options = {}) {
     if (!id) return;
     if (statusPollInFlight) return;
     if (childRunning) return;
-    if (dialog.state?.open || picker.state?.open || sendDialog.state?.open || helpDialog.state?.open) return;
+    if (dialog.state?.open || picker.state?.open || sendDialog.state?.open || helpDialog.state?.open || pendingDialog.state?.open) return;
     if (prevContent === null) return;
     statusPollInFlight = true;
     try {
@@ -589,9 +598,21 @@ export async function createSession(options = {}) {
       const status = result && (result.status === "active" || result.status === "pending" || result.status === "inactive") ? result.status : null;
       // eslint-disable-next-line no-magic-numbers
       const pct = result && Number.isInteger(result.contextPct) && result.contextPct >= 0 && result.contextPct <= 100 ? result.contextPct : null;
-      if (status === attachedStatus && pct === attachedContextPct) return;
+      const list = Array.isArray(result && result.permissionRequests)
+        ? result.permissionRequests
+          .filter((r) => r && typeof r.id === "string" && r.id.trim())
+          .map((r) => ({
+            id: r.id.trim(),
+            action: typeof r.action === "string" && r.action.trim() ? r.action.trim() : "unknown",
+            resources: Array.isArray(r.resources) ? r.resources.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim()) : [],
+            message: typeof r.message === "string" && r.message.trim() ? r.message.trim() : undefined,
+          }))
+        : [];
+      const nextSig = JSON.stringify(list);
+      if (status === attachedStatus && pct === attachedContextPct && nextSig === JSON.stringify(pendingRequests)) return;
       attachedStatus = status;
       attachedContextPct = pct;
+      pendingRequests = list;
       render();
     } catch {
       // Ignore — leave the previous state untouched.
@@ -620,6 +641,7 @@ export async function createSession(options = {}) {
         // Unattach or session replace — the previous status is stale.
         attachedStatus = null;
         attachedContextPct = null;
+        pendingRequests = [];
       }
       if (nextId) pollStatus().catch(() => {});
     },
@@ -664,6 +686,20 @@ export async function createSession(options = {}) {
     onSuccess: () => returnToNav(),
   });
 
+  // The pending-request dialog owns the "r" key (and the whole keyboard while
+  // it is open). It is enabled only while a usable request is pending —
+  // getRequests reads the live pendingRequests list, so it opens and shows
+  // the first request, renders the reply lifecycle through the same render
+  // path, and shows the "Replied:" notice on success (the caller re-polls the
+  // snapshot afterwards).
+  const pendingDialog = createPendingRequestDialog({
+    getRequests: () => pendingRequests,
+    reply: ({ requestId, decision }) => replyToPermission(currentAttachedId(), requestId, decision, { execImpl: opencodeExecImpl }),
+    render: () => render(),
+    showNotice,
+    onSuccess: () => { pollStatus().catch(() => {}); },
+  });
+
   // The help dialog owns the "?" key and the whole keyboard while it is
   // open. It is read-only (no input, no cursor, no I/O).
   const helpDialog = createHelpDialog({
@@ -687,7 +723,7 @@ export async function createSession(options = {}) {
   const flashTimer = setInterval(() => {
     dotOn = !dotOn;
     if (childRunning) return;
-    if (dialog.state?.open || picker.state?.open || sendDialog.state?.open || helpDialog.state?.open) return;
+    if (dialog.state?.open || picker.state?.open || sendDialog.state?.open || helpDialog.state?.open || pendingDialog.state?.open) return;
     if (prevContent === null) return;
     const dims = getTerminalDimensions();
     stdout.write(`\x1b[1;1H${formatTopStatusBar(commitMessage, summary, dims.cols, folderName, dotOn)}`);
@@ -750,6 +786,12 @@ export async function createSession(options = {}) {
     // routed after the send/commit/picker blocks so a "?" typed while one of
     // those owns the keyboard goes to them instead.
     if (await helpDialog.handleKey(key)) return;
+
+    // Pending-request dialog owns all keys while it is open — and opens on
+    // "r" when a request is pending. Routed after the help dialog and before
+    // the app-mode launch interception and the search block so it owns the
+    // keyboard first once a request is waiting.
+    if (await pendingDialog.handleKey(key)) return;
 
     // App mode: "o" launches opencode with the attached session. With no
     // session attached, the attach picker opens and the launch happens after
@@ -909,7 +951,7 @@ export async function createSession(options = {}) {
     // Page Up: move the cursor one full page up, skipping blank/skip lines
     if (key === "\x1b[5~") {
       const dims = getTerminalDimensions();
-      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      const pageRows = dims.rows - STATUS_BAR_ROWS - (attachedSession ? 1 : 0);
       if (wordWrap) {
         // Row-based page: a page is `pageRows` physical rows, and the cursor
         // lands on the logical line owning the destination row.
@@ -934,7 +976,7 @@ export async function createSession(options = {}) {
     // Page Down: move the cursor one full page down, skipping blank/skip lines
     if (key === "\x1b[6~") {
       const dims = getTerminalDimensions();
-      const pageRows = dims.rows - STATUS_BAR_ROWS;
+      const pageRows = dims.rows - STATUS_BAR_ROWS - (attachedSession ? 1 : 0);
       if (wordWrap) {
         // Row-based page (see Page Up).
         const rows = buildRowModel(lines, view.mainCols());
@@ -1103,6 +1145,7 @@ export async function createSession(options = {}) {
       attachedTitle: attachedSession?.title ?? null,
       attachedStatus,
       attachedContextPct,
+      pendingRequests,
     };
   }
 

@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans, padFilledLineToWidth, padFilledLinesToWidth } from "../src/terminal.js";
+import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans, padFilledLineToWidth, padFilledLinesToWidth, buildBannerRow, lineVisibleWidth } from "../src/terminal.js";
 
 describe("getTerminalDimensions", () => {
   let originalLines;
@@ -1156,5 +1156,148 @@ describe("renderWatchFrame full-width fill", () => {
     }
     const cursorRow = rows.find((r) => r.includes("plain context"));
     assert(cursorRow.startsWith("\x1b[7m"), "Cursor row keeps the reverse video");
+  });
+});
+
+describe("buildBannerRow", () => {
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+  test("returns null when the attached title is missing, blank, or a non-string", () => {
+    assert.strictEqual(buildBannerRow({ attachedTitle: null }), null);
+    assert.strictEqual(buildBannerRow({ attachedTitle: "" }), null);
+    assert.strictEqual(buildBannerRow({ attachedTitle: "   " }), null);
+    assert.strictEqual(buildBannerRow({ attachedTitle: 42 }), null);
+    assert.strictEqual(buildBannerRow({}), null);
+    assert.strictEqual(buildBannerRow(null), null);
+  });
+
+  test("renders the attached segment with icon and pct, left-aligned, no pending", () => {
+    const row = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "active", attachedContextPct: 51, cols: 80 });
+    const plain = stripAnsi(row);
+    assert(plain.includes("attached: ▶ My Session · 51%"), `icon + title + pct: ${plain}`);
+    assert(!plain.includes("Permission request"), "no pending affordance");
+    assert(lineVisibleWidth(row) <= 80, "never wider than cols");
+    assert(lineVisibleWidth(row) === 80, "padded exactly to cols");
+  });
+});
+
+describe("buildBannerRow pending", () => {
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+  test("pending request: shows the affordance + action + resources and keeps the attached segment", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "pending",
+      cols: 80,
+      requests: [{ id: "req_1", action: "bash", resources: ["git status"] }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("Permission request"), `prefix: ${plain}`);
+    assert(plain.includes("bash"), "action shown");
+    assert(plain.includes("resources: [git status]"), "resources shown");
+    assert(plain.includes("attached:"), "attached segment still present");
+    assert(row.includes("\x1b[1m") && row.includes("\x1b[33m"), "prefix is bold/yellow");
+  });
+});
+
+describe("buildBannerRow crowded", () => {
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+
+  test("attached segment is dropped when the row is too crowded", () => {
+    const row = buildBannerRow({
+      attachedTitle: "A very very long attached session title that overflows the whole banner",
+      attachedStatus: "active",
+      cols: 60,
+      requests: [{ id: "req_1", action: "bash", resources: ["git status"] }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("Permission request"), `left part survives: ${plain}`);
+    assert(!plain.includes("attached:"), `attached segment dropped: ${plain}`);
+    assert(lineVisibleWidth(row) <= 60, "never wider than cols");
+  });
+
+  test("never exceeds cols visible width", () => {
+    for (const cols of [10, 20, 40, 80]) {
+      const row = buildBannerRow({
+        attachedTitle: "A".repeat(200),
+        attachedStatus: "active",
+        attachedContextPct: 99,
+        cols,
+        requests: [{ id: "req_1", action: "B".repeat(100), resources: ["c".repeat(50)] }],
+      });
+      assert(row === null || lineVisibleWidth(row) <= cols, `cols ${cols}: ${lineVisibleWidth(row)}`);
+    }
+  });
+});
+
+describe("renderWatchFrame banner layout", () => {
+  let originalLines;
+  let originalColumns;
+  let originalStdoutWrite;
+
+  function captureWrites(fn) {
+    const writes = [];
+    process.stdout.write = (chunk) => {
+      writes.push(String(chunk));
+      return true;
+    };
+    try {
+      fn();
+    } finally {
+      process.stdout.write = originalStdoutWrite;
+    }
+    return writes;
+  }
+
+  function scrollRegionWrite(writes) {
+    return writes.find((w) => /^\x1b\[2;\d+r$/.test(w));
+  }
+
+  beforeEach(() => {
+    originalLines = process.env.LINES;
+    originalColumns = process.env.COLUMNS;
+    originalStdoutWrite = process.stdout.write;
+    process.env.LINES = "10";
+    process.env.COLUMNS = "80";
+  });
+
+  afterEach(() => {
+    if (originalLines === undefined) delete process.env.LINES;
+    else process.env.LINES = originalLines;
+    if (originalColumns === undefined) delete process.env.COLUMNS;
+    else process.env.COLUMNS = originalColumns;
+    process.stdout.write = originalStdoutWrite;
+  });
+
+  test("scroll region ends at rows-1 and no banner is written without an attached title", () => {
+    const writes = captureWrites(() => {
+      renderWatchFrame("line1\nline2\nline3", { scrollOffset: 0, cursor: 0 }, "fix: bug", null, "myrepo", "main");
+    });
+    assert(writes.findIndex((w) => w === "\x1b[9;1H") === -1, "no banner write when nothing is attached");
+    assert(scrollRegionWrite(writes) === "\x1b[2;9r", "scroll region ends at rows-1");
+  });
+
+  test("the footer bar never carries the attached segment", () => {
+    const writes = captureWrites(() => {
+      renderWatchFrame("line1\nline2", { scrollOffset: 0, cursor: 0 }, "fix: bug", null, "myrepo", "main", null, null, {
+        attachedTitle: "My Session",
+      });
+    });
+    const footerIdx = writes.findIndex((w) => w === "\x1b[10;1H");
+    const footer = writes[footerIdx + 1].replace(/\x1b\[[0-9;]*m/g, "");
+    assert(!footer.includes("attached:"), `footer must not carry attached: ${footer}`);
+  });
+
+  test("banner is written between the middle rows and the footer; scroll region ends at rows-2", () => {
+    const writes = captureWrites(() => {
+      renderWatchFrame("line1\nline2\nline3", { scrollOffset: 0, cursor: 0 }, "fix: bug", null, "myrepo", "main", null, null, {
+        attachedTitle: "My Session",
+      });
+    });
+    const bannerIdx = writes.findIndex((w) => w === "\x1b[9;1H");
+    const footerIdx = writes.findIndex((w) => w === "\x1b[10;1H");
+    assert(bannerIdx !== -1, "banner write present");
+    assert(bannerIdx < footerIdx, "banner is written before the footer");
+    assert(scrollRegionWrite(writes) === "\x1b[2;8r", "scroll region ends at rows-2 when the banner is shown");
   });
 });

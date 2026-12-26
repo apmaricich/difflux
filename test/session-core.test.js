@@ -726,6 +726,7 @@ describe("attached session status poll", () => {
       if (joined.includes("/context/usage")) {
         return JSON.stringify({ data: { window: { measured: canned.measured, limit: 100000 } } });
       }
+      if (joined.includes("/reply")) return JSON.stringify({ ok: true });
       if (joined.includes("/permission")) return canned.permissionPayload ?? JSON.stringify({ data: [] });
       if (joined.includes("/form")) return canned.formPayload ?? JSON.stringify({ data: [] });
       if (joined.includes("/api/session/active")) return canned.activePayload;
@@ -940,6 +941,41 @@ describe("attached session status poll", () => {
       assert.strictEqual(lastFrame.attachedTitle, "Idle session");
       assert.strictEqual(lastFrame.attachedStatus, "inactive");
       assert.strictEqual(lastFrame.attachedContextPct, 50);
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("pending requests: r opens the dialog, Enter replies, Esc dismisses", async () => {
+    const { session, fakes, frames, cap, calls } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: {} }),
+      permissionPayload: JSON.stringify({ data: [{ id: "req_1", action: "bash", resources: ["git status"] }] }),
+      measured: 25000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().pendingRequests.length === 1, 100);
+
+      await sendKey(fakes, "r");
+      await waitFor(() => cap.chunks.join("").includes("Permission request"), 100);
+
+      await sendKey(fakes, "\x1b"); // Esc — dialog closes
+      cap.chunks.length = 0;
+      await sendKey(fakes, "j"); // nav move — renders; a still-open dialog would re-render the box
+      assert(!cap.chunks.join("").includes("Permission request"), "the dialog closed on Esc");
+      await sendKey(fakes, "r");
+      await waitFor(() => cap.chunks.join("").includes("Permission request"), 100);
+
+      await sendKey(fakes, "\r");
+      await waitFor(() => calls.some((c) => c.includes("/reply")), 100);
+      const replyCall = calls.find((c) => c.includes("/reply"));
+      assert.ok(replyCall.includes("/api/session/ses_running/permission/req_1/reply"), `reply call: ${replyCall}`);
+
+      await waitFor(() => {
+        const last = frames[frames.length - 1];
+        return last && typeof last.notice === "string" && last.notice.includes("Replied:");
+      }, 100);
+      const notice = frames[frames.length - 1].notice;
+      assert.ok(notice.includes("Replied: once to bash"), `notice: ${notice}`);
     } finally {
       cap.restore();
     }

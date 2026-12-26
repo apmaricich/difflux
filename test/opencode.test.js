@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert";
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, getSessionStatus } from "../src/opencode.js";
+import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, getSessionStatus, parsePermissionRequestList, replyToPermission } from "../src/opencode.js";
 
 // A realistic payload in the shape captured from `opencode api get /api/session`:
 // { data: [ ... ] } with top-level sessions (no parentID) and child sessions.
@@ -551,6 +551,105 @@ describe("parseContextUsage", () => {
   });
 });
 
+describe("parsePermissionRequestList", () => {
+  test("wrapped { data: [...] } payload parses, order preserved", () => {
+    const list = parsePermissionRequestList(JSON.stringify({
+      data: [
+        { id: "req_1", action: "tool", resources: ["src/a.js", "src/b.js"] },
+        { id: "req_2", action: "deploy", resources: [], message: "ship it" },
+      ],
+    }));
+    assert.deepStrictEqual(list, [
+      { id: "req_1", action: "tool", resources: ["src/a.js", "src/b.js"] },
+      { id: "req_2", action: "deploy", resources: [], message: "ship it" },
+    ], "both entries parsed in order with message kept on the one that has it");
+  });
+
+  test("bare-array payload parses", () => {
+    const list = parsePermissionRequestList(JSON.stringify([
+      { id: "req_1", action: "tool", resources: ["src/a.js"] },
+    ]));
+    assert.deepStrictEqual(list, [
+      { id: "req_1", action: "tool", resources: ["src/a.js"] },
+    ]);
+  });
+
+  test("malformed JSON / non-array data / missing data → []", () => {
+    assert.deepStrictEqual(parsePermissionRequestList("definitely not json"), []);
+    assert.deepStrictEqual(parsePermissionRequestList(""), []);
+    assert.deepStrictEqual(parsePermissionRequestList(undefined), []);
+    assert.deepStrictEqual(parsePermissionRequestList(null), []);
+    assert.deepStrictEqual(parsePermissionRequestList(JSON.stringify({ data: "nope" })), []);
+    assert.deepStrictEqual(parsePermissionRequestList(JSON.stringify({ data: 42 })), []);
+    assert.deepStrictEqual(parsePermissionRequestList(JSON.stringify({ data: [1, 2, 3] })), [], "non-object entries are dropped");
+    assert.deepStrictEqual(parsePermissionRequestList(JSON.stringify({ data: [{ id: "req_1" }], extra: true })), [
+      { id: "req_1", action: "unknown", resources: [] },
+    ], "extra keys are ignored");
+  });
+
+  test("entries missing an id are dropped", () => {
+    const list = parsePermissionRequestList(JSON.stringify({
+      data: [
+        { action: "tool", resources: ["src/a.js"] },
+        { id: "   ", action: "tool", resources: ["src/a.js"] },
+        { id: 42, action: "tool", resources: ["src/a.js"] },
+        { id: "req_2", action: "tool", resources: ["src/b.js"] },
+      ],
+    }));
+    assert.deepStrictEqual(list, [
+      { id: "req_2", action: "tool", resources: ["src/b.js"] },
+    ], "only entries with a trimmed, non-empty string id survive");
+  });
+
+  test("action normalization: missing/empty/non-string → unknown", () => {
+    const list = parsePermissionRequestList(JSON.stringify({
+      data: [
+        { id: "req_1", resources: [] },
+        { id: "req_2", action: "   ", resources: [] },
+        { id: "req_3", action: 42, resources: [] },
+        { id: "req_4", action: "  tool  ", resources: [] },
+      ],
+    }));
+    assert.deepStrictEqual(list, [
+      { id: "req_1", action: "unknown", resources: [] },
+      { id: "req_2", action: "unknown", resources: [] },
+      { id: "req_3", action: "unknown", resources: [] },
+      { id: "req_4", action: "tool", resources: [] },
+    ], "missing/empty/non-string actions normalize to unknown; a trimmed action is kept");
+  });
+
+  test("resources filtering: non-array → [], non-string entries dropped, blanks dropped, order preserved", () => {
+    const list = parsePermissionRequestList(JSON.stringify({
+      data: [
+        { id: "req_1", action: "tool", resources: "nope" },
+        { id: "req_2", action: "tool", resources: ["a", 1, "  b  ", "", null, "c"] },
+        { id: "req_3", action: "tool" },
+      ],
+    }));
+    assert.deepStrictEqual(list, [
+      { id: "req_1", action: "tool", resources: [] },
+      { id: "req_2", action: "tool", resources: ["a", "b", "c"] },
+      { id: "req_3", action: "tool", resources: [] },
+    ], "non-string/blank entries dropped in order; missing array degrades to []");
+  });
+
+  test("message normalization: blank/non-string omitted entirely", () => {
+    const list = parsePermissionRequestList(JSON.stringify({
+      data: [
+        { id: "req_1", action: "tool", resources: [], message: "   " },
+        { id: "req_2", action: "tool", resources: [], message: 42 },
+        { id: "req_3", action: "tool", resources: [], message: "  hello  " },
+      ],
+    }));
+    assert.deepStrictEqual(list, [
+      { id: "req_1", action: "tool", resources: [] },
+      { id: "req_2", action: "tool", resources: [] },
+      { id: "req_3", action: "tool", resources: [], message: "hello" },
+    ], "blank/non-string messages are omitted; a trimmed message is kept");
+    assert(!("message" in list[0]) && !("message" in list[1]), "message key omitted entirely when absent");
+  });
+});
+
 describe("getSessionStatus", () => {
   function makeExec({ activeOutput, activeError, permOutput, permError, formOutput, formError, usageOutput, usageError, calls = [] } = {}) {
     return async (args) => {
@@ -619,7 +718,7 @@ describe("getSessionStatus", () => {
     const calls = [];
     const execImpl = makeExec({ calls });
     const result = await getSessionStatus("ses_idle", { execImpl });
-    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50 });
+    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50, permissionRequests: [] });
     assert(calls.some((c) => c.includes("/context/usage")), "context usage called");
   });
 
@@ -655,6 +754,57 @@ describe("getSessionStatus", () => {
     assert.strictEqual(result.contextPct, null);
   });
 
+  test("pending path: permission payload non-empty → result.permissionRequests parsed", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      permOutput: JSON.stringify({
+        data: [
+          { id: "req_1", action: "tool", resources: ["src/a.js"] },
+          { id: "req_2", action: "deploy", resources: [], message: "ship it" },
+        ],
+      }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending");
+    assert.deepStrictEqual(result.permissionRequests, [
+      { id: "req_1", action: "tool", resources: ["src/a.js"] },
+      { id: "req_2", action: "deploy", resources: [], message: "ship it" },
+    ], "permission requests are parsed, in order, with id/action/resources preserved");
+  });
+
+  test("active path: permissionRequests is [] and permission/form are never called", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeOutput: JSON.stringify({ data: { ses_on: { type: "running" } } }),
+      permOutput: JSON.stringify({ data: [{ id: "req_1" }] }),
+    });
+    const result = await getSessionStatus("ses_on", { execImpl });
+    assert.strictEqual(result.status, "active");
+    assert.deepStrictEqual(result.permissionRequests, []);
+    assert(!calls.some((c) => c.includes("/permission") || c.includes("/form")), "permission/form are never called for an active session");
+  });
+
+  test("permission fetch failure → permissionRequests is [] and status follows the unchanged boolean logic", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      permError: new Error("permission endpoint broken"),
+      formOutput: JSON.stringify({ data: [{ id: "frm_1" }] }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending", "a non-empty form still drives the boolean pending path");
+    assert.deepStrictEqual(result.permissionRequests, [], "a rejected permission fetch degrades to []");
+  });
+
+  test("malformed permission payload → permissionRequests is [] and status follows the unchanged boolean logic", async () => {
+    const execImpl = makeExec({ permOutput: "definitely not json" });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.deepStrictEqual(result.permissionRequests, []);
+  });
+
   test("blank/missing session id rejects with a clean error without calling execImpl", async () => {
     let called = 0;
     const execImpl = async () => { called++; return "{}"; };
@@ -663,6 +813,104 @@ describe("getSessionStatus", () => {
     await assert.rejects(() => getSessionStatus(null, { execImpl }), /Cannot get session status/);
     await assert.rejects(() => getSessionStatus(undefined, { execImpl }), /Cannot get session status/);
     await assert.rejects(() => getSessionStatus(42, { execImpl }), /Cannot get session status/);
+    assert.strictEqual(called, 0, "execImpl is never called for validation failures");
+  });
+});
+
+describe("replyToPermission", () => {
+  test("happy path — POSTs to the reply endpoint with --data carrying { decision, message }", async () => {
+    const calls = [];
+    const execImpl = async (args) => { calls.push(args); return ""; };
+    await replyToPermission("ses_123", "req_1", "once", { message: "ship it", execImpl });
+    assert.strictEqual(calls.length, 1);
+    const args = calls[0];
+    assert.deepStrictEqual([...args], [
+      "api", "post", "/api/session/ses_123/permission/req_1/reply",
+      "--data", JSON.stringify({ decision: "once", message: "ship it" }),
+    ]);
+    assert.deepStrictEqual(JSON.parse(args[4]), { decision: "once", message: "ship it" });
+  });
+
+  test("message is omitted from the body when absent or blank", async () => {
+    const calls = [];
+    const execImpl = async (args) => { calls.push(args); return ""; };
+    await replyToPermission("ses_123", "req_2", "always", { execImpl });
+    await replyToPermission("ses_123", "req_2", "reject", { message: "   ", execImpl });
+    await replyToPermission("ses_123", "req_2", "reject", { message: 42, execImpl });
+    assert.strictEqual(calls.length, 3);
+    for (const args of calls) {
+      const body = JSON.parse(args[4]);
+      assert(!("message" in body), "message key is omitted entirely");
+    }
+    assert.deepStrictEqual(JSON.parse(calls[0][4]), { decision: "always" });
+    assert.deepStrictEqual(JSON.parse(calls[1][4]), { decision: "reject" });
+    assert.deepStrictEqual(JSON.parse(calls[2][4]), { decision: "reject" });
+  });
+
+  test("CLI failure rejects with /Failed to reply to permission request/", async () => {
+    const calls = [];
+    const execImpl = async (args) => { calls.push(args); throw new Error("connection refused"); };
+    await assert.rejects(
+      () => replyToPermission("ses_123", "req_1", "once", { execImpl }),
+      (err) => {
+        assert.strictEqual(err.name, "Error");
+        assert.match(err.message, /Failed to reply to permission request: connection refused/);
+        return true;
+      },
+    );
+    assert.strictEqual(calls.length, 1, "the CLI was called once");
+  });
+
+  test("a non-Error throw from the CLI still rejects with a clean Error", async () => {
+    const execImpl = async () => Promise.reject("plain string rejection");
+    await assert.rejects(
+      () => replyToPermission("ses_123", "req_1", "once", { execImpl }),
+      (err) => {
+        assert.match(err.message, /Failed to reply to permission request: /);
+        return true;
+      },
+    );
+  });
+
+  test("blank/missing session id, blank/missing request id, or bad decision reject without calling execImpl", async () => {
+    let called = 0;
+    const execImpl = async () => { called++; return ""; };
+    await assert.rejects(
+      () => replyToPermission("", "req_1", "once", { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: session id is required"); return true; },
+    );
+    await assert.rejects(
+      () => replyToPermission("   ", "req_1", "once", { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: session id is required"); return true; },
+    );
+    await assert.rejects(
+      () => replyToPermission(null, "req_1", "once", { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: session id is required"); return true; },
+    );
+    await assert.rejects(
+      () => replyToPermission("ses_123", "", "once", { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: request id is required"); return true; },
+    );
+    await assert.rejects(
+      () => replyToPermission("ses_123", "   ", "once", { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: request id is required"); return true; },
+    );
+    await assert.rejects(
+      () => replyToPermission("ses_123", null, "once", { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: request id is required"); return true; },
+    );
+    await assert.rejects(
+      () => replyToPermission("ses_123", "req_1", "maybe", { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: decision must be once, always or reject"); return true; },
+    );
+    await assert.rejects(
+      () => replyToPermission("ses_123", "req_1", "", { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: decision must be once, always or reject"); return true; },
+    );
+    await assert.rejects(
+      () => replyToPermission("ses_123", "req_1", 42, { execImpl }),
+      (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: decision must be once, always or reject"); return true; },
+    );
     assert.strictEqual(called, 0, "execImpl is never called for validation failures");
   });
 });

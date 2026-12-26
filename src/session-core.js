@@ -13,7 +13,7 @@ import path from "path";
 import chokidar from "chokidar";
 import { stagePath, stageAll } from "./git.js";
 import { readIgnorePatterns, createIgnoreFunction } from "./ignore.js";
-import { setupRawInput, getTerminalDimensions, lineVisibleWidth, formatTopStatusBar } from "./terminal.js";
+import { setupRawInput, getTerminalDimensions, lineVisibleWidth, formatTopStatusBar, formatAttachedUpdated } from "./terminal.js";
 import { createCommitDialog } from "./dialog.js";
 import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
 import { createHelpDialog } from "./help-dialog.js";
@@ -50,7 +50,7 @@ import {
  * @param {() => number} options.view.mainCols - Main-pane column budget.
  * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs.
  * @param {(ctx: {ignoreFn: Function}) => Promise<{content: string, summary: string, commitMessage: string, branchName: string, sidebarText?: string|null, model?: Array}>} options.view.buildContent - The refresh body; returns the next content + commit/branch/sidebar.
- * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, permissionRequests, dot }.
+ * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedUpdatedAt, permissionRequests, now, dot }.
  * @param {string} options.currentDir - Working directory.
  * @param {string} options.relativeTarget - Target path to watch.
  * @param {number} options.intervalMs - Polling interval (ms).
@@ -140,10 +140,20 @@ export async function createSession(options = {}) {
   // Status of the attached session ("active" | "pending" | "inactive", or
   // null when nothing has resolved yet) and its context-window usage
   // percentage (integer 0..100, or null). Both reset to null whenever the
-  // attachment is cleared or replaced. Shown in the bottom bar — the picker's
+  // attachment is cleared or replaced. Shown in the banner row — the picker's
   // setAttached hook resets them and fires the immediate status fetch.
   let attachedStatus = null;
   let attachedContextPct = null;
+  // The attached session's last-updated epoch milliseconds (from the status
+  // poll's session-record fetch), or null when nothing has resolved yet.
+  // Renders as the right-hand timestamp on the banner row. Resets to null
+  // whenever the attachment is cleared or replaced, same as the status/pct.
+  let attachedUpdated = null;
+  // The last text the banner rendered for the timestamp — the poll guard
+  // compares against this (not a freshly computed text from the same clock,
+  // which can never differ) so the banner re-renders when the relative text
+  // rolls over even when nothing else changed. Reset alongside attachedUpdated.
+  let attachedUpdatedText = null;
   // Pending permission requests for the attached session (the same records
   // the status poll parses). Resets to [] whenever the attachment is cleared
   // or replaced. Shown as the banner-row affordance above the footer bar and
@@ -263,7 +273,9 @@ export async function createSession(options = {}) {
       attachedTitle: attachedSession?.title ?? null,
       attachedStatus,
       attachedContextPct,
+      attachedUpdatedAt: attachedUpdated,
       permissionRequests: pendingRequests,
+      now: getNow(),
       dot: dotOn,
     });
     dialog.overlayRender();
@@ -579,7 +591,10 @@ export async function createSession(options = {}) {
   // never starts while one is already in flight). Never renders while a
   // dialog is open, while the editor/opencode child process owns the
   // terminal, or before the first content lands. Re-renders ONLY when the
-  // status or the pct actually CHANGED vs. the previous frame. A failed
+  // status, the pct, the permission requests or the formatted last-updated
+  // text actually CHANGED vs. the previous frame (the timestamp text is
+  // compared, not the epoch, so the "N minutes ago" text ticks every
+  // minute even when the session's time.updated is unchanged). A failed
   // fetch (getSessionStatus throws or the exec errors) leaves the previous
   // state — never surfaces a notice, never throws, and never rejects an
   // unhandled promise. A stale response (the attachment changed while the
@@ -599,6 +614,9 @@ export async function createSession(options = {}) {
       const status = result && (result.status === "active" || result.status === "pending" || result.status === "inactive") ? result.status : null;
       // eslint-disable-next-line no-magic-numbers
       const pct = result && Number.isInteger(result.contextPct) && result.contextPct >= 0 && result.contextPct <= 100 ? result.contextPct : null;
+      // The session's last-updated epoch (integer ms, > 0), or null — the
+      // banner row renders it as the right-hand timestamp.
+      const updated = result && typeof result.updated === "number" && Number.isFinite(result.updated) && result.updated > 0 ? Math.floor(result.updated) : null;
       const list = Array.isArray(result && result.permissionRequests)
         ? result.permissionRequests
           .filter((r) => r && typeof r.id === "string" && r.id.trim())
@@ -610,9 +628,16 @@ export async function createSession(options = {}) {
           }))
         : [];
       const nextSig = JSON.stringify(list);
-      if (status === attachedStatus && pct === attachedContextPct && nextSig === JSON.stringify(pendingRequests)) return;
+      // The relative text ticks every minute even when the session is idle —
+      // compare it against the text the banner last rendered (not a fresh
+      // text from the same clock, which can never differ) so the banner
+      // re-renders on minute rollover.
+      const nextUpdatedText = formatAttachedUpdated(updated, getNow());
+      if (status === attachedStatus && pct === attachedContextPct && nextSig === JSON.stringify(pendingRequests) && nextUpdatedText === attachedUpdatedText) return;
       attachedStatus = status;
       attachedContextPct = pct;
+      attachedUpdated = updated;
+      attachedUpdatedText = nextUpdatedText;
       pendingRequests = list;
       render();
     } catch {
@@ -642,6 +667,8 @@ export async function createSession(options = {}) {
         // Unattach or session replace — the previous status is stale.
         attachedStatus = null;
         attachedContextPct = null;
+        attachedUpdated = null;
+        attachedUpdatedText = null;
         pendingRequests = [];
       }
       if (nextId) pollStatus().catch(() => {});
@@ -1147,6 +1174,7 @@ export async function createSession(options = {}) {
       attachedTitle: attachedSession?.title ?? null,
       attachedStatus,
       attachedContextPct,
+      attachedUpdatedAt: attachedUpdated,
       pendingRequests,
     };
   }

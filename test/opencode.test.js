@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert";
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, getSessionStatus, parsePermissionRequestList, replyToPermission } from "../src/opencode.js";
+import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, parseSessionUpdated, getSessionStatus, parsePermissionRequestList, replyToPermission } from "../src/opencode.js";
 
 // A realistic payload in the shape captured from `opencode api get /api/session`:
 // { data: [ ... ] } with top-level sessions (no parentID) and child sessions.
@@ -551,6 +551,42 @@ describe("parseContextUsage", () => {
   });
 });
 
+describe("parseSessionUpdated", () => {
+  test("parses time.updated from the documented { data: { time: { updated } } } shape", () => {
+    const json = JSON.stringify({ data: { id: "ses_1", time: { created: 1000, updated: 1739653800000, busy: 1000 } } });
+    assert.strictEqual(parseSessionUpdated(json), 1739653800000);
+  });
+
+  test("tolerates a bare session record", () => {
+    const json = JSON.stringify({ id: "ses_1", time: { updated: 1739653800000 } });
+    assert.strictEqual(parseSessionUpdated(json), 1739653800000);
+  });
+
+  test("floors fractional values and accepts numeric strings", () => {
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: { updated: 1739653800000.9 } } })), 1739653800000);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: { updated: "1739653800000" } } })), 1739653800000);
+  });
+
+  test("missing/malformed payloads → null", () => {
+    assert.strictEqual(parseSessionUpdated("definitely not json"), null);
+    assert.strictEqual(parseSessionUpdated(""), null);
+    assert.strictEqual(parseSessionUpdated(undefined), null);
+    assert.strictEqual(parseSessionUpdated(null), null);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ something: 1 })), null);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: "nope" })), null);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: "nope" } })), null);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: { created: 1000 } } })), null);
+  });
+
+  test("non-finite, non-positive or non-numeric updated → null", () => {
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: { updated: 0 } } })), null);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: { updated: -1 } } })), null);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: { updated: "abc" } } })), null);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: { updated: null } } })), null);
+    assert.strictEqual(parseSessionUpdated(JSON.stringify({ data: { time: { updated: {} } } })), null);
+  });
+});
+
 describe("parsePermissionRequestList", () => {
   test("wrapped { data: [...] } payload parses, order preserved", () => {
     const list = parsePermissionRequestList(JSON.stringify({
@@ -651,7 +687,9 @@ describe("parsePermissionRequestList", () => {
 });
 
 describe("getSessionStatus", () => {
-  function makeExec({ activeOutput, activeError, permOutput, permError, formOutput, formError, usageOutput, usageError, calls = [] } = {}) {
+  const cannedRecord = () => JSON.stringify({ data: { id: "ses_x", time: { created: 1000, updated: 1739653800000 } } });
+
+  function makeExec({ activeOutput, activeError, permOutput, permError, formOutput, formError, usageOutput, usageError, recordOutput, recordError, calls = [] } = {}) {
     return async (args) => {
       calls.push(args.join(" "));
       const joined = args.join(" ");
@@ -670,6 +708,10 @@ describe("getSessionStatus", () => {
       if (joined.includes("/context/usage")) {
         if (usageError) throw usageError;
         return usageOutput ?? JSON.stringify({ data: { window: { measured: 50000, limit: 100000 } } });
+      }
+      if (joined.includes("/api/session/")) {
+        if (recordError) throw recordError;
+        return recordOutput ?? cannedRecord();
       }
       throw new Error(`unexpected call: ${joined}`);
     };
@@ -718,7 +760,7 @@ describe("getSessionStatus", () => {
     const calls = [];
     const execImpl = makeExec({ calls });
     const result = await getSessionStatus("ses_idle", { execImpl });
-    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50, permissionRequests: [] });
+    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50, permissionRequests: [], updated: 1739653800000 });
     assert(calls.some((c) => c.includes("/context/usage")), "context usage called");
   });
 
@@ -814,6 +856,49 @@ describe("getSessionStatus", () => {
     await assert.rejects(() => getSessionStatus(undefined, { execImpl }), /Cannot get session status/);
     await assert.rejects(() => getSessionStatus(42, { execImpl }), /Cannot get session status/);
     assert.strictEqual(called, 0, "execImpl is never called for validation failures");
+  });
+
+  test("session record: parses time.updated into result.updated", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      recordOutput: JSON.stringify({ data: { id: "ses_idle", time: { created: 1000, updated: 1739653800000 } } }),
+    });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.updated, 1739653800000);
+    assert(calls.some((c) => c === "api get /api/session/ses_idle"), "session record call made");
+  });
+
+  test("session record failure → updated null (status still resolved)", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      recordError: new Error("record endpoint broken"),
+    });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.strictEqual(result.contextPct, 50);
+    assert.strictEqual(result.updated, null);
+    assert(calls.some((c) => c === "api get /api/session/ses_idle"), "record call still attempted");
+  });
+
+  test("malformed session record payload → updated null", async () => {
+    const execImpl = makeExec({ recordOutput: "definitely not json" });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.strictEqual(result.updated, null);
+  });
+
+  test("session record call is fired for an active session too", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeOutput: JSON.stringify({ data: { ses_on: { type: "running" } } }),
+    });
+    const result = await getSessionStatus("ses_on", { execImpl });
+    assert.strictEqual(result.status, "active");
+    assert.strictEqual(result.updated, 1739653800000);
+    assert(calls.some((c) => c === "api get /api/session/ses_on"), "session record call made");
   });
 });
 

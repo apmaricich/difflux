@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans, padFilledLineToWidth, padFilledLinesToWidth, buildBannerRow, lineVisibleWidth } from "../src/terminal.js";
+import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans, padFilledLineToWidth, padFilledLinesToWidth, buildBannerRow, lineVisibleWidth, formatAttachedUpdated, sanitizeAttachedUpdatedAt } from "../src/terminal.js";
 
 describe("getTerminalDimensions", () => {
   let originalLines;
@@ -1156,6 +1156,158 @@ describe("renderWatchFrame full-width fill", () => {
     }
     const cursorRow = rows.find((r) => r.includes("plain context"));
     assert(cursorRow.startsWith("\x1b[7m"), "Cursor row keeps the reverse video");
+  });
+});
+
+describe("sanitizeAttachedUpdatedAt", () => {
+  test("accepts finite numbers > 0 (floored)", () => {
+    assert.strictEqual(sanitizeAttachedUpdatedAt(1739653800000), 1739653800000);
+    assert.strictEqual(sanitizeAttachedUpdatedAt(1739653800000.9), 1739653800000);
+  });
+
+  test("missing, non-number, non-finite or non-positive → null", () => {
+    assert.strictEqual(sanitizeAttachedUpdatedAt(null), null);
+    assert.strictEqual(sanitizeAttachedUpdatedAt(undefined), null);
+    assert.strictEqual(sanitizeAttachedUpdatedAt("1739653800000"), null);
+    assert.strictEqual(sanitizeAttachedUpdatedAt(NaN), null);
+    assert.strictEqual(sanitizeAttachedUpdatedAt(Infinity), null);
+    assert.strictEqual(sanitizeAttachedUpdatedAt(0), null);
+    assert.strictEqual(sanitizeAttachedUpdatedAt(-1), null);
+    assert.strictEqual(sanitizeAttachedUpdatedAt({}), null);
+  });
+});
+
+describe("formatAttachedUpdated", () => {
+  const NOW = new Date(2026, 11, 26, 12, 0, 0).getTime();
+
+  test("under one minute → just now", () => {
+    assert.strictEqual(formatAttachedUpdated(NOW - 30 * 1000, NOW), "just now");
+    assert.strictEqual(formatAttachedUpdated(NOW - 1 * 1000, NOW), "just now");
+  });
+
+  test("exactly one minute → 1 minute ago", () => {
+    assert.strictEqual(formatAttachedUpdated(NOW - 60 * 1000, NOW), "1 minute ago");
+  });
+
+  test("under one hour → N minutes ago", () => {
+    assert.strictEqual(formatAttachedUpdated(NOW - 5 * 60000, NOW), "5 minutes ago");
+    assert.strictEqual(formatAttachedUpdated(NOW - 59 * 60000, NOW), "59 minutes ago");
+  });
+
+  test("at or beyond one hour (same day) → exact clock time", () => {
+    assert.strictEqual(formatAttachedUpdated(NOW - 60 * 60000, NOW), "11:00 AM");
+    assert.strictEqual(formatAttachedUpdated(NOW - 90 * 60000, NOW), "10:30 AM");
+  });
+
+  test("different day → exact clock time, date after the time", () => {
+    const yesterday = new Date(2026, 11, 25, 20, 0, 0).getTime();
+    assert.strictEqual(formatAttachedUpdated(yesterday, NOW), "8:00 PM · 12/25/26");
+  });
+
+  test("future/skewed values clamp to just now", () => {
+    assert.strictEqual(formatAttachedUpdated(NOW + 60 * 1000, NOW), "just now");
+  });
+
+  test("unusable input → null", () => {
+    assert.strictEqual(formatAttachedUpdated(null, NOW), null);
+    assert.strictEqual(formatAttachedUpdated(undefined, NOW), null);
+    assert.strictEqual(formatAttachedUpdated(0, NOW), null);
+    assert.strictEqual(formatAttachedUpdated("x", NOW), null);
+    assert.strictEqual(formatAttachedUpdated(NaN, NOW), null);
+  });
+
+  test("defaults to Date.now() when no now is given", () => {
+    const recent = Date.now() - 10 * 1000;
+    assert.strictEqual(formatAttachedUpdated(recent), "just now");
+  });
+});
+
+describe("buildBannerRow timestamp", () => {
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+  const NOW = new Date(2026, 11, 26, 12, 0, 0).getTime();
+
+  test("no pending: timestamp right-aligned, attached segment left", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "active",
+      attachedUpdatedAt: NOW - 5 * 60000,
+      cols: 80,
+      now: NOW,
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("▶ My Session"), `attached segment: ${plain}`);
+    assert(plain.includes("5 minutes ago"), `timestamp: ${plain}`);
+    assert(plain.indexOf("5 minutes ago") > plain.indexOf("My Session"), "timestamp is right of the attached segment");
+    assert(lineVisibleWidth(row) === 80, "padded exactly to cols");
+  });
+
+  test("pending: timestamp right-aligned next to the attached segment (both present)", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "pending",
+      attachedUpdatedAt: NOW - 5 * 60000,
+      cols: 80,
+      now: NOW,
+      requests: [{ id: "req_1", action: "bash" }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("Permission request"), `affordance: ${plain}`);
+    assert(plain.includes("My Session"), `attached segment: ${plain}`);
+    assert(plain.includes("5 minutes ago"), `timestamp: ${plain}`);
+    assert(plain.indexOf("5 minutes ago") > plain.indexOf("My Session"), "timestamp is right of the attached segment");
+  });
+
+  test("pending, crowded: attached segment dropped, timestamp survives", () => {
+    const row = buildBannerRow({
+      attachedTitle: "A very long attached session title that leaves no room for anything",
+      attachedStatus: "active",
+      attachedUpdatedAt: NOW - 5 * 60000,
+      cols: 40,
+      now: NOW,
+      requests: [{ id: "req_1", action: "bash", resources: ["git status"] }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("Permission request"), `affordance survives: ${plain}`);
+    assert(!plain.includes("very long attached session title"), `attached dropped: ${plain}`);
+    assert(plain.includes("5 minutes ago"), `timestamp survives: ${plain}`);
+    assert(lineVisibleWidth(row) <= 40, "never wider than cols");
+  });
+
+  test("no usable timestamp: row renders exactly as before (no timestamp)", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "active",
+      attachedUpdatedAt: 0,
+      cols: 80,
+      now: NOW,
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("▶ My Session"), `attached segment: ${plain}`);
+    assert(!plain.includes("ago"), `no timestamp text: ${plain}`);
+  });
+
+  test("exact timestamp form appears at or beyond one hour", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "active",
+      attachedUpdatedAt: NOW - 90 * 60000,
+      cols: 80,
+      now: NOW,
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("10:30 AM"), `exact time: ${plain}`);
+  });
+
+  test("cross-day: date appears after the time", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "active",
+      attachedUpdatedAt: new Date(2026, 11, 25, 20, 0, 0).getTime(),
+      cols: 80,
+      now: NOW,
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("8:00 PM · 12/25/26"), `cross-day timestamp: ${plain}`);
   });
 });
 

@@ -580,29 +580,101 @@ function sanitizeBannerRequests(raw) {
 }
 
 /**
+ * Sanitize a raw attached-updated value (epoch milliseconds) for the banner
+ * row. Must be a finite number greater than zero — anything else (missing,
+ * non-number, non-finite, non-positive) returns null so no timestamp segment
+ * is rendered. Never throws.
+ * @param {unknown} value - Raw attached-updated value.
+ * @returns {number|null} Integer epoch ms (> 0), or null.
+ */
+export function sanitizeAttachedUpdatedAt(value) {
+  const num = typeof value === "number" ? value : NaN;
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return Math.floor(num);
+}
+
+/** Format an hour as "h:MM AM/PM" (12-hour clock, minutes zero-padded). */
+function formatClockTime(date) {
+  const h = date.getHours();
+  const hour = h % 12 === 0 ? 12 : h % 12; // eslint-disable-line no-magic-numbers
+  const minutes = String(date.getMinutes()).padStart(2, "0"); // eslint-disable-line no-magic-numbers
+  const meridian = h < 12 ? "AM" : "PM"; // eslint-disable-line no-magic-numbers
+  return `${hour}:${minutes} ${meridian}`;
+}
+
+/** Format a date as "M/D/YY" (year abbreviated to two digits). */
+function formatShortDate(date) {
+  const year = String(date.getFullYear()).slice(-2); // eslint-disable-line no-magic-numbers
+  return `${date.getMonth() + 1}/${date.getDate()}/${year}`;
+}
+
+/**
+ * Format an attached-session last-updated epoch timestamp for the banner row.
+ *
+ * - Clamps future/skewed values to "just now".
+ * - Under one minute: "just now".
+ * - Under one hour: "N minutes ago" (singular "1 minute ago").
+ * - At or beyond one hour: the exact clock time ("h:MM AM/PM") for the same
+ *   local calendar day, plus a ` · M/D/YY` date after the time otherwise.
+ *
+ * Anything unusable (missing, non-finite, non-positive) returns null so the
+ * caller omits the segment entirely. Never throws.
+ *
+ * @param {unknown} epochMs - Raw epoch milliseconds (the session's time.updated).
+ * @param {number} [now] - "Now" in epoch milliseconds (defaults to Date.now());
+ *   injectable for deterministic tests.
+ * @returns {string|null} The formatted timestamp, or null.
+ */
+export function formatAttachedUpdated(epochMs, now) {
+  const updated = sanitizeAttachedUpdatedAt(epochMs);
+  if (updated === null) return null;
+  const nowMs = typeof now === "number" && Number.isFinite(now) ? now : Date.now();
+  const durationMs = Math.max(0, nowMs - updated);
+  if (durationMs < 60000) return "just now";
+  const minutes = Math.floor(durationMs / 60000);
+  if (minutes < 60) return minutes === 1 ? "1 minute ago" : `${minutes} minutes ago`; // eslint-disable-line no-magic-numbers
+  const date = new Date(updated);
+  const nowDate = new Date(nowMs);
+  const sameDay = date.getFullYear() === nowDate.getFullYear()
+    && date.getMonth() === nowDate.getMonth()
+    && date.getDate() === nowDate.getDate();
+  const time = formatClockTime(date);
+  return sameDay ? time : `${time} · ${formatShortDate(date)}`;
+}
+
+/**
  * Build the main-window banner row (the full-width row directly above the
  * footer bar): the attached-session segment, plus — when a pending permission
  * request exists — a "⏸ Permission request · <action>" affordance on the
  * left and the attached segment (dim, no bullet/separator) on the right.
+ * On the right-hand side of the row there is also the attached session's
+ * last-updated timestamp (dim), formatted relative to "now" by
+ * formatAttachedUpdated: relative text ("N minutes ago") under one hour,
+ * the exact clock time ("h:MM AM/PM") at or beyond one hour, with a
+ * ` · M/D/YY` date after the time when the update is not from the same day.
  *
- * Sanitizes the inputs (title / status / pct / requests), takes the first
- * usable request, measures the right (attached) part's width and hands the
- * remaining width to the left part (the left part always keeps the full
- * column budget minus one gap column — the right part is dropped entirely
- * when that leaves the left nothing). Both parts keep their head and are
- * truncated with a trailing ellipsis; the right part is never wider than the
- * columns it is given. The assembly is padded (or truncated) to exactly
- * `cols` visible columns, wrapped in the deep background and terminated
- * with a reset — the same treatment the footer bar gets.
+ * Sanitizes the inputs (title / status / pct / requests / updated), takes the first
+ * usable request, measures the right part's width and hands the remaining
+ * width to the left part (the left part always keeps the full column budget
+ * minus one gap column — the right part is dropped entirely when that leaves
+ * the left nothing). Both parts keep their head and are truncated with a
+ * trailing ellipsis. Under crowding the attached segment is dropped first
+ * so the timestamp (the feature) survives; the timestamp is truncated only
+ * when it cannot fit at all. The assembly is padded (or truncated) to
+ * exactly `cols` visible columns, wrapped in the deep background and
+ * terminated with a reset — the same treatment the footer bar gets.
  *
  * No attached title → null (the banner is not rendered). No usable pending
- * request → the attached segment alone, left-aligned. Never throws.
+ * request → the attached segment left-aligned and the timestamp right-aligned.
+ * Never throws.
  * @param {object|null} [rawOpts] - Banner options.
  * @param {unknown} [opts.attachedTitle] - Raw attached-session title.
  * @param {unknown} [opts.attachedStatus] - Raw attached-session status.
  * @param {unknown} [opts.attachedContextPct] - Raw attached-session context percentage.
+ * @param {unknown} [opts.attachedUpdatedAt] - Raw attached-session last-updated epoch milliseconds.
  * @param {unknown} [opts.requests] - Raw permission-request snapshot.
  * @param {number} [opts.cols=80] - Visible width budget in columns.
+ * @param {number} [opts.now] - "Now" epoch milliseconds (injectable for deterministic tests; defaults to Date.now()).
  * @returns {string|null} The full ANSI line (padded to cols, BG_DEEP-wrapped, reset-terminated), or null when there is no attached title.
  */
 export function buildBannerRow(rawOpts = {}) {
@@ -612,11 +684,19 @@ export function buildBannerRow(rawOpts = {}) {
     if (!attachedTitle) return null;
     const attachedStatus = sanitizeAttachedStatus(opts.attachedStatus);
     const attachedContextPct = sanitizeAttachedContextPct(opts.attachedContextPct);
+    const attachedUpdatedAt = sanitizeAttachedUpdatedAt(opts.attachedUpdatedAt);
     const cols = Number.isFinite(Number(opts.cols)) ? Math.max(1, Math.floor(Number(opts.cols))) : 80; // eslint-disable-line no-magic-numbers
     const requests = sanitizeBannerRequests(opts.requests);
 
     const attachSegment = buildAttachedSegment(attachedTitle, attachedStatus, attachedContextPct);
     const attachedStyled = `${ANSI.FG_DIM}${attachSegment}${BAR_SEG_CLOSE}`;
+
+    // The timestamp on the right-hand side. Omitted entirely when there is
+    // no usable epoch — the rest of the row behaves exactly as before.
+    const timestampText = attachedUpdatedAt === null
+      ? null
+      : formatAttachedUpdated(attachedUpdatedAt, opts.now);
+    const timestampStyled = timestampText ? `${ANSI.FG_DIM}${timestampText}${BAR_SEG_CLOSE}` : "";
 
     const assemble = (left, right) => {
       const gap = Math.max(0, cols - lineVisibleWidth(left) - lineVisibleWidth(right));
@@ -627,14 +707,61 @@ export function buildBannerRow(rawOpts = {}) {
       return truncateLineToWidth(`${ANSI.BG_DEEP}${padded}${ANSI.RESET}`, cols);
     };
 
-    // No usable pending request: the attached segment alone, left-aligned.
+    // No usable pending request: the attached segment left-aligned, the
+    // timestamp right-aligned (the attached is truncated to leave room).
     if (requests.length === 0) {
-      const left = truncateRightWithEllipsis(attachedStyled, cols, ANSI.BG_DEEP);
-      return assemble(left, "");
+      if (!timestampStyled) {
+        const left = truncateRightWithEllipsis(attachedStyled, cols, ANSI.BG_DEEP);
+        return assemble(left, "");
+      }
+      const timestampWidth = lineVisibleWidth(timestampStyled);
+      const leftBudget = cols - timestampWidth - 1;
+      if (leftBudget < 1) {
+        // The timestamp alone gets the row (pathological narrow case).
+        return assemble("", truncateRightWithEllipsis(timestampStyled, cols, ANSI.BG_DEEP));
+      }
+      const left = lineVisibleWidth(attachedStyled) > leftBudget
+        ? truncateRightWithEllipsis(attachedStyled, leftBudget, ANSI.BG_DEEP)
+        : attachedStyled;
+      return assemble(left, timestampStyled);
     }
 
     const first = requests[0];
     const leftPart = `${ANSI.YELLOW}${ANSI.BOLD}⏸ Permission request${BAR_SEG_CLOSE}${ANSI.FG_DIM} · ${first.action}${first.resources.length > 0 ? ` · resources: [${first.resources.join(", ")}]` : ""}${BAR_SEG_CLOSE}`;
+
+    if (timestampStyled) {
+      // The affordance keeps priority on the left; the right side carries
+      // the attached segment and the timestamp together. Under crowding the
+      // attached segment is dropped first — the timestamp is the feature
+      // — and the timestamp is truncated only when it cannot fit at all.
+      const timestampWidth = lineVisibleWidth(timestampStyled);
+      const composedRight = `${ANSI.FG_DIM}${attachSegment} · ${timestampText}${BAR_SEG_CLOSE}`;
+      const composedWidth = lineVisibleWidth(composedRight);
+      const affordWidth = lineVisibleWidth(leftPart);
+
+      if (affordWidth + 1 + composedWidth <= cols) {
+        // Everything fits: affordance left, attached + timestamp right.
+        return assemble(leftPart, composedRight);
+      }
+      if (affordWidth + 1 + timestampWidth <= cols) {
+        // The affordance and the timestamp fit without the attached
+        // segment — drop the segment, keep the timestamp.
+        return assemble(leftPart, timestampStyled);
+      }
+      // Truncate the affordance to leave room for the timestamp; the
+      // timestamp is truncated only when even that is too wide.
+      const leftBudget = cols - timestampWidth - 1;
+      if (leftBudget < 1) {
+        // The timestamp alone gets the row.
+        return assemble("", truncateRightWithEllipsis(timestampStyled, cols, ANSI.BG_DEEP));
+      }
+      const left = truncateRightWithEllipsis(leftPart, leftBudget, ANSI.BG_DEEP);
+      const remaining = cols - lineVisibleWidth(left) - 1;
+      if (remaining < 1) {
+        return assemble(left, "");
+      }
+      return assemble(left, truncateRightWithEllipsis(timestampStyled, remaining, ANSI.BG_DEEP));
+    }
 
     // The left part keeps priority: it is truncated to the budget left by
     // the attached (right) part, and the right part is dropped entirely when
@@ -716,6 +843,13 @@ function normalizeSidebarPayload(raw) {
  *   0..100, or null/undefined); when a valid integer is present a ` · <pct>%` tail is
  *   appended after the title inside the same segment. Out-of-range, non-integer or
  *   non-finite values are dropped (no tail). Never shown without a title.
+ * - `attachedUpdatedAt`: an optional attached-session last-updated epoch
+ *   milliseconds (integer, > 0, or null/undefined); when a valid value is present
+ *   a dim timestamp renders right-aligned in the banner row (the relative
+ *   "N minutes ago" under one hour — "just now" under one minute — the exact
+ *   "h:MM AM/PM" at or beyond one hour, with a ` · M/D/YY` date after the time
+ *   when the update is not from the same day). Missing, non-finite or non-positive
+ *   values are dropped (no timestamp). Never shown without a title.
  * - `permissionRequests`: an optional array of pending permission-request records
  *   (`{ id: string, action?: string, resources?: string[], message?: string }`). When
  *   at least one usable record remains after sanitization, the banner row's left part
@@ -768,7 +902,7 @@ function normalizeSidebarPayload(raw) {
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
  */
 export function renderFrame(content, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
@@ -780,6 +914,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
   const attachedTitle = sanitizeAttachedTitle(options && options.attachedTitle);
   const attachedStatus = sanitizeAttachedStatus(options && options.attachedStatus);
   const attachedContextPct = sanitizeAttachedContextPct(options && options.attachedContextPct);
+  const attachedUpdatedAt = sanitizeAttachedUpdatedAt(options && options.attachedUpdatedAt);
   const notice = options && options.notice !== undefined && options.notice !== null ? options.notice : null;
   const search = options && options.search !== undefined && options.search !== null ? options.search : null;
   const sidebarPayload = normalizeSidebarPayload(options && options.sidebar);
@@ -802,8 +937,10 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     attachedTitle,
     attachedStatus,
     attachedContextPct,
+    attachedUpdatedAt,
     requests: options && options.permissionRequests,
     cols: dims.cols,
+    now: options && options.now,
   });
   const bannerShown = bannerRow !== null;
   // Reserve 1 row for the top status bar, 1 row for the bottom status bar
@@ -1068,7 +1205,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar in place of the "(q to quit)" hint. Sanitized before display.
  * @param {object|null} [search] - Optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor).
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, permissionRequests, dot).
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedUpdatedAt, permissionRequests, dot).
  */
 export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, {
@@ -1078,6 +1215,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     attachedTitle: options.attachedTitle,
     attachedStatus: options.attachedStatus,
     attachedContextPct: options.attachedContextPct,
+    attachedUpdatedAt: options.attachedUpdatedAt,
     permissionRequests: options.permissionRequests,
     notice,
     search,
@@ -1095,7 +1233,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, permissionRequests, dot).
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedUpdatedAt, permissionRequests, dot).
  */
 export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, { ...options, sidebar, dot: options.dot });

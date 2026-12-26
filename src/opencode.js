@@ -176,6 +176,32 @@ export function parseContextUsage(jsonText) {
 }
 
 /**
+ * Parse raw stdout from `opencode api get /api/session/<id>` into the
+ * session's last-updated epoch milliseconds. Only time.updated is read;
+ * the documented shape ({ data: { time: { updated: <epoch ms> } } }) and
+ * a bare record are both tolerated. Missing/malformed payloads, a missing
+ * time.updated, non-finite or non-positive values degrade to null.
+ * Never throws.
+ * @param {unknown} jsonText - Raw stdout.
+ * @returns {number|null} Integer epoch ms (> 0), or null when the payload is unusable.
+ */
+export function parseSessionUpdated(jsonText) {
+  try {
+    if (typeof jsonText !== "string" || !jsonText.trim()) return null;
+    const parsed = JSON.parse(jsonText);
+    const record = parsed && typeof parsed === "object" && "data" in parsed ? parsed.data : parsed;
+    if (!record || typeof record !== "object" || Array.isArray(record)) return null;
+    const time = record.time && typeof record.time === "object" && !Array.isArray(record.time) ? record.time : null;
+    if (!time) return null;
+    const updated = Number(time.updated);
+    if (!Number.isFinite(updated) || updated <= 0) return null;
+    return Math.floor(updated);
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Map a raw session record into { id, title, updated, running }.
  * Returns undefined when the record has no usable id (skipped by the caller).
  * Never throws.
@@ -429,7 +455,8 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
 
 /**
  * Fetch a composed status snapshot for a session: a coarse liveness verdict
- * (active / pending / inactive) plus the context-window usage percentage.
+ * (active / pending / inactive), the context-window usage percentage and the
+ * session's last-updated epoch milliseconds.
  *
  * - Fetches /api/session/active first. If the id is present, the session is
  *   "active" and the permission/form fetches are skipped entirely (so
@@ -438,16 +465,19 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
  *   in parallel (Promise.allSettled); either non-empty data array → "pending",
  *   otherwise "inactive".
  * - Always fetches /api/experimental/session/<id>/context/usage → parseContextUsage
- *   (contextPct is null on any failure).
+ *   and /api/session/<id> → parseSessionUpdated in parallel, so the snapshot
+ *   carries both the contextPct and the updated epoch (each is null on any
+ *   failure).
  *
  * Ancillary call failures degrade gracefully — a failing active call degrades
  * to not-running, a failing permission/form call degrades to not-pending, a
- * failing context/usage call degrades to contextPct null — and never throw.
+ * failing context/usage call degrades to contextPct null, a failing session
+ * record call degrades to updated null — and never throw.
  * The only rejection is a blank/missing session id.
  *
  * @param {string} id - Session id (trimmed before use).
  * @param {{execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
- * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null, permissionRequests: Array<{id: string, action: string, resources: string[], message?: string}>}>}
+ * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null, permissionRequests: Array<{id: string, action: string, resources: string[], message?: string}>, updated: number|null}>}
  */
 export async function getSessionStatus(id, { execImpl } = {}) {
   const trimmed = typeof id === "string" ? id.trim() : "";
@@ -478,15 +508,16 @@ export async function getSessionStatus(id, { execImpl } = {}) {
     permissionRequests = permResult.status === "fulfilled" ? parsePermissionRequestList(permResult.value) : [];
   }
 
-  let contextPct;
-  try {
-    const usageOut = await exec(["api", "get", `/api/experimental/session/${trimmed}/context/usage`]);
-    contextPct = parseContextUsage(usageOut);
-  } catch {
-    contextPct = null;
-  }
+  // The context-usage and session-record calls are independent — fire them
+  // in parallel and degrade each independently.
+  const [usageResult, sessionResult] = await Promise.allSettled([
+    exec(["api", "get", `/api/experimental/session/${trimmed}/context/usage`]),
+    exec(["api", "get", `/api/session/${trimmed}`]),
+  ]);
+  const contextPct = usageResult.status === "fulfilled" ? parseContextUsage(usageResult.value) : null;
+  const updated = sessionResult.status === "fulfilled" ? parseSessionUpdated(sessionResult.value) : null;
 
-  return { status, contextPct, permissionRequests };
+  return { status, contextPct, permissionRequests, updated };
 }
 
 /**

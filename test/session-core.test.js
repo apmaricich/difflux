@@ -142,7 +142,7 @@ async function makeSession({ ioOverrides = {} } = {}) {
   const session = await createSession({
     currentDir: tmpDir,
     relativeTarget: ".",
-    intervalMs: INTERVAL_MS,
+    intervalMs: resolvedOverrides.intervalMs ?? INTERVAL_MS,
     view,
     io,
   });
@@ -717,8 +717,11 @@ describe("attached session status poll", () => {
   }
 
   // Recording exec: the picker's list/active calls plus the status poll's
-  // active/permission/form/context-usage calls, all canned. `canned`:
-  // { activePayload, permissionPayload?, formPayload?, measured }.
+  // active/permission/form/context-usage/session-record calls, all canned.
+  // `canned`: { activePayload, permissionPayload?, formPayload?, measured, updatedMs? }.
+  // The session record (`GET /api/session/<id>`) carries `updatedMs`
+  // (default 5 minutes before this call) and is what the banner renders as
+  // the right-hand timestamp.
   function statusExec(tmpDir, canned, calls) {
     return async (args) => {
       const joined = args.join(" ");
@@ -730,6 +733,11 @@ describe("attached session status poll", () => {
       if (joined.includes("/permission")) return canned.permissionPayload ?? JSON.stringify({ data: [] });
       if (joined.includes("/form")) return canned.formPayload ?? JSON.stringify({ data: [] });
       if (joined.includes("/api/session/active")) return canned.activePayload;
+      if (joined.includes("/api/session/")) {
+        const id = joined.split("/api/session/")[1]?.trim() ?? "";
+        const updatedMs = canned.updatedById?.[id] ?? canned.updatedMs ?? Date.now() - 5 * 60000;
+        return JSON.stringify({ data: { id, time: { created: 1000, updated: updatedMs } } });
+      }
       return listPayload(tmpDir);
     };
   }
@@ -757,12 +765,14 @@ describe("attached session status poll", () => {
 
   // Open the picker over a fresh session and attach the running session.
   // Returns the parts the test needs; the caller owns cap.restore().
-  async function attachRunningSession({ activePayload, permissionPayload, formPayload, measured, statusIntervalMs = 60000 }) {
+  async function attachRunningSession({ activePayload, permissionPayload, formPayload, measured, statusIntervalMs = 60000, updatedMs, updatedById, intervalMs, getNow }) {
     const calls = [];
     const { session, fakes, frames } = await makeSession({
       ioOverrides: (dir) => ({
         statusIntervalMs,
-        opencodeExecImpl: statusExec(dir, { activePayload, permissionPayload, formPayload, measured }, calls),
+        intervalMs,
+        opencodeExecImpl: statusExec(dir, { activePayload, permissionPayload, formPayload, measured, updatedMs, updatedById }, calls),
+        ...(typeof getNow === "function" ? { getNow } : {}),
       }),
     });
     await flush();
@@ -976,6 +986,109 @@ describe("attached session status poll", () => {
       }, 100);
       const notice = frames[frames.length - 1].notice;
       assert.ok(notice.includes("Replied: once to bash"), `notice: ${notice}`);
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("attach fetches the last-updated timestamp — the frame carries the epoch", async () => {
+    const { session, frames, cap, calls } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+      updatedMs: 1739653800000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedUpdatedAt === 1739653800000, 100);
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(session.getScrollState().attachedUpdatedAt, 1739653800000);
+      assert.strictEqual(lastFrame.attachedUpdatedAt, 1739653800000);
+      assert(calls.some((c) => c === "api get /api/session/ses_running"), "session record call made");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("attach with an unusable updated payload → attachedUpdatedAt stays null", async () => {
+    const { session, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+      updatedMs: 0,
+    });
+    try {
+      // waitFor allows the poll to land; the unusable epoch degrades to null.
+      await waitFor(() => session.getScrollState().attachedStatus === "active", 100);
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(session.getScrollState().attachedUpdatedAt, null);
+      assert.strictEqual(lastFrame.attachedUpdatedAt, null);
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("session replace resets the updated epoch, then re-fetches the new session's", async () => {
+    const { session, fakes, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+      updatedById: { ses_running: 1739653800000, ses_idle: 1739653800001 },
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedUpdatedAt === 1739653800000, 100);
+
+      // Replace the running session with the idle one via the picker.
+      await sendKey(fakes, "i"); // nav → app
+      cap.chunks.length = 0;
+      await sendKey(fakes, "a"); // app mode: open the picker
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+      await sendKey(fakes, "j"); // move the selection to the idle session
+      const framesBeforeReplace = frames.length;
+      await sendKey(fakes, "\r"); // attach the idle session
+      await waitFor(() => session.getScrollState().attachedTitle === "Idle session", 100);
+
+      assert.ok(
+        frames.slice(framesBeforeReplace).some(
+          (f) => f.attachedTitle === "Idle session" && f.attachedUpdatedAt === null,
+        ),
+        "the reset render carried a null updated epoch",
+      );
+
+      await waitFor(() => typeof session.getScrollState().attachedUpdatedAt === "number" && session.getScrollState().attachedUpdatedAt > 0, 100);
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.attachedUpdatedAt, session.getScrollState().attachedUpdatedAt);
+      assert.strictEqual(session.getScrollState().attachedUpdatedAt, 1739653800001, "the new session's record landed");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("the banner timestamp ticks on a minute rollover even when the session is idle", async () => {
+    // Constant clock on a short interval — the refresh throttle skips the
+    // 60s wait by using a small intervalMs, and the poll guard compares the
+    // formatted text against the same seam the render path uses, so advancing
+    // the clock re-renders.
+    let now = Date.now() - 60 * 1000; // anchored one minute ago
+    const epoch = now - 30 * 1000; // 30s ago → "just now"
+    const { session, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+      statusIntervalMs: 10,
+      intervalMs: 100,
+      updatedMs: epoch,
+      getNow: () => now,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedUpdatedAt === epoch, 500);
+      // Nothing changed — no re-render.
+      await new Promise((r) => setTimeout(r, 50));
+      const framesBefore = frames.length;
+      await new Promise((r) => setTimeout(r, 50));
+      assert.strictEqual(frames.length, framesBefore, "no re-render while the text is unchanged");
+
+      // Advance the clock past the minute boundary — the text changes.
+      now += 30 * 1000 + 1000;
+      await waitFor(() => frames[frames.length - 1]?.now === now, 500);
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.now, now, "the re-render used the advanced clock");
+      assert.strictEqual(lastFrame.attachedUpdatedAt, epoch, "the epoch is unchanged");
     } finally {
       cap.restore();
     }

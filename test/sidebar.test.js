@@ -261,3 +261,84 @@ describe("sidebarOffsetFor", () => {
     assert.strictEqual(sidebarOffsetFor(model, 4, 0, 0), 4);
   });
 });
+
+// ---- createUiAdapter afterNormalize — banner-row-aware sidebar offset ----
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createUiAdapter } from "../src/ui.js";
+import { STATUS_BAR_ROWS } from "../src/constants.js";
+
+function gitSync(args, cwd) {
+  execFileSync("git", args, { cwd, encoding: "utf-8" });
+}
+
+// Temp repo whose 20 tracked files are all modified (unstaged) — the sidebar
+// model is built from exactly these ("Modified:" + one line per file).
+function makeTempRepo() {
+  const dir = mkdtempSync(join(tmpdir(), "difflux-ui-adapter-test-"));
+  gitSync(["init", "-q"], dir);
+  gitSync(["config", "user.email", "test@example.com"], dir);
+  gitSync(["config", "user.name", "Test"], dir);
+  for (let i = 0; i < 20; i++) {
+    writeFileSync(join(dir, `f${String(i).padStart(2, "0")}.js`), `file ${i}\n`);
+  }
+  gitSync(["add", "."], dir);
+  gitSync(["commit", "-q", "-m", "Initial commit"], dir);
+  for (let i = 0; i < 20; i++) {
+    writeFileSync(join(dir, `f${String(i).padStart(2, "0")}.js`), `file ${i}\nmore\n`);
+  }
+  return dir;
+}
+
+describe("createUiAdapter afterNormalize", () => {
+  test("reserves the banner row — the computed offset uses the reduced window", async () => {
+    const dir = makeTempRepo();
+    try {
+      const adapter = createUiAdapter({
+        currentDir: dir,
+        relativeTarget: ".",
+        contextLines: 0,
+        hScrollStep: 1,
+        treeIndent: 3,
+        syntaxHighlight: false,
+        highlight: "lineBG",
+        typewriterCursor: false,
+        wordWrap: false,
+        sidebarWidth: 30,
+        diffMode: "grouped",
+      });
+      const result = await adapter.buildContent({ ignoreFn: () => false });
+      const model = JSON.parse(result.sidebarText);
+      const lastFile = model[model.length - 1];
+      assert.strictEqual(lastFile.kind, "file", "the model tail is a file line");
+
+      // Fabricated diff-view content whose header line is for the LAST model file —
+      // the file under the cursor (the plain path, cursor at the header line).
+      const content = `● ./${lastFile.path} (+1, -1)\nsome diff line`;
+      const dims = { rows: 20, cols: 120 };
+      const mkState = () => ({ cursor: 0, scrollOffset: 0, hScrollOffset: 0, sidebarOffset: 0 });
+
+      // Banner row NOT reserved: visibleRows = 20 - STATUS_BAR_ROWS (18).
+      const noBanner = mkState();
+      adapter.afterNormalize(content, dims, noBanner, 0);
+      assert.strictEqual(noBanner.sidebarOffset, model.length - 18, "offset with no banner row reserved");
+
+      // Banner row RESERVED: visibleRows = 20 - STATUS_BAR_ROWS - 1 (17).
+      const banner = mkState();
+      adapter.afterNormalize(content, dims, banner, 1);
+      assert.strictEqual(banner.sidebarOffset, model.length - 17, "offset with the banner row reserved");
+      assert.strictEqual(banner.sidebarOffset, noBanner.sidebarOffset + 1, "reserving the banner grows the tail-pinned offset by exactly one row");
+
+      // Both values are pure functions of the reduced window, never beyond it.
+      const maxOffsetNoBanner = Math.max(0, model.length - (dims.rows - STATUS_BAR_ROWS));
+      const maxOffsetBanner = Math.max(0, model.length - (dims.rows - STATUS_BAR_ROWS - 1));
+      assert.strictEqual(noBanner.sidebarOffset, maxOffsetNoBanner);
+      assert.strictEqual(banner.sidebarOffset, maxOffsetBanner);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

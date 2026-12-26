@@ -458,12 +458,12 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
  * (active / pending / inactive), the context-window usage percentage and the
  * session's last-updated epoch milliseconds.
  *
- * - Fetches /api/session/active first. If the id is present, the session is
- *   "active" and the permission/form fetches are skipped entirely (so
- *   permissionRequests is always [] on the active path).
- * - Otherwise fetches /api/session/<id>/permission and /api/session/<id>/form
- *   in parallel (Promise.allSettled); either non-empty data array → "pending",
- *   otherwise "inactive".
+ * - Fetches /api/session/active first. Either way, then fetches
+ *   /api/session/<id>/permission and /api/session/<id>/form in parallel
+ *   (Promise.allSettled); either non-empty data array → "pending" — this
+ *   includes an otherwise-running session, so a pending permission/form in a
+ *   session that appears in /api/session/active yields "pending" — otherwise
+ *   "active" (when the session is running) or "inactive".
  * - Always fetches /api/experimental/session/<id>/context/usage → parseContextUsage
  *   and /api/session/<id> → parseSessionUpdated in parallel, so the snapshot
  *   carries both the contextPct and the updated epoch (each is null on any
@@ -494,19 +494,16 @@ export async function getSessionStatus(id, { execImpl } = {}) {
     isActive = false;
   }
 
-  let status;
-  let permissionRequests = [];
-  if (isActive) {
-    status = "active";
-  } else {
-    const permArgs = ["api", "get", `/api/session/${trimmed}/permission`];
-    const formArgs = ["api", "get", `/api/session/${trimmed}/form`];
-    const [permResult, formResult] = await Promise.allSettled([exec(permArgs), exec(formArgs)]);
-    const permPending = permResult.status === "fulfilled" && parsePermissionRequests(permResult.value);
-    const formPending = formResult.status === "fulfilled" && parsePermissionRequests(formResult.value);
-    status = permPending || formPending ? "pending" : "inactive";
-    permissionRequests = permResult.status === "fulfilled" ? parsePermissionRequestList(permResult.value) : [];
-  }
+  // The permission/form calls run regardless of the active verdict — a
+  // running session can still carry a pending request, and that request is
+  // the data the banner affordance and the `r` dialog gate on.
+  const permArgs = ["api", "get", `/api/session/${trimmed}/permission`];
+  const formArgs = ["api", "get", `/api/session/${trimmed}/form`];
+  const [permResult, formResult] = await Promise.allSettled([exec(permArgs), exec(formArgs)]);
+  const permPending = permResult.status === "fulfilled" && parsePermissionRequests(permResult.value);
+  const formPending = formResult.status === "fulfilled" && parsePermissionRequests(formResult.value);
+  const status = permPending || formPending ? "pending" : (isActive ? "active" : "inactive");
+  const permissionRequests = permResult.status === "fulfilled" ? parsePermissionRequestList(permResult.value) : [];
 
   // The context-usage and session-record calls are independent — fire them
   // in parallel and degrade each independently.

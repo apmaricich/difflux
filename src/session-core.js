@@ -48,7 +48,7 @@ import {
  * @param {object} options.view - Per-view adapter (see the shape below).
  * @param {boolean} options.view.isTree - Whether the view is a tree view.
  * @param {() => number} options.view.mainCols - Main-pane column budget.
- * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs.
+ * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object, bannerRows?: number) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs. The 4th argument is the number of banner rows the view must reserve (integer >= 0; missing/malformed is treated as 0) — the same value normalizeScrollState and the page-key rows use.
  * @param {(ctx: {ignoreFn: Function}) => Promise<{content: string, summary: string, commitMessage: string, branchName: string, sidebarText?: string|null, model?: Array}>} options.view.buildContent - The refresh body; returns the next content + commit/branch/sidebar.
  * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedUpdatedAt, permissionRequests, now, dot }.
  * @param {string} options.currentDir - Working directory.
@@ -221,7 +221,7 @@ export async function createSession(options = {}) {
   function normalizeScroll(content) {
     const dims = getTerminalDimensions();
     normalizeScrollState(scrollState, content, { rows: dims.rows, cols: view.mainCols() }, { typewriterCursor, wrap: wordWrap, bannerRows: attachedSession ? 1 : 0 });
-    view.afterNormalize?.(content, dims, scrollState);
+    view.afterNormalize?.(content, dims, scrollState, attachedSession ? 1 : 0);
   }
 
   // Build the search argument for the current content, or null when the search is not active.
@@ -589,8 +589,10 @@ export async function createSession(options = {}) {
   // Fetch the attached session's status — used for the immediate fetch on
   // attach and the interval re-poll. Inert when no session is attached (and
   // never starts while one is already in flight). Never renders while a
-  // dialog is open, while the editor/opencode child process owns the
-  // terminal, or before the first content lands. Re-renders ONLY when the
+  // dialog is open or while the editor/opencode child process owns the
+  // terminal; the immediate fetch fires even before the first content lands
+  // (the frame no-ops in that case, and the first render picks up the result).
+  // Re-renders ONLY when the
   // status, the pct, the permission requests or the formatted last-updated
   // text actually CHANGED vs. the previous frame (the timestamp text is
   // compared, not the epoch, so the "N minutes ago" text ticks every
@@ -605,7 +607,6 @@ export async function createSession(options = {}) {
     if (statusPollInFlight) return;
     if (childRunning) return;
     if (dialog.state?.open || picker.state?.open || sendDialog.state?.open || helpDialog.state?.open || pendingDialog.state?.open) return;
-    if (prevContent === null) return;
     statusPollInFlight = true;
     try {
       const result = await getSessionStatus(id, { execImpl: opencodeExecImpl });

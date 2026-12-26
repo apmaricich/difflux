@@ -46,6 +46,15 @@ function bottomBarFrom(writes, rows) {
   return writes[idx + 1];
 }
 
+// The banner row is written at rows - 1, directly above the footer bar —
+// find the write of that absolute-position cursor and return the next write.
+// Returns null when the banner is not written (no attached title).
+function bannerFrom(writes, rows) {
+  const idx = writes.findIndex((w) => w === `\x1b[${rows - 1};1H`);
+  if (idx === -1) return null;
+  return writes[idx + 1];
+}
+
 beforeEach(() => {
   originalLines = process.env.LINES;
   originalColumns = process.env.COLUMNS;
@@ -523,5 +532,144 @@ describe("renderUiFrame with search and notice", () => {
     const plain = stripAnsi(bottomBarFrom(writes, 10));
     assert(plain.includes("…"), "prompt is truncated with an ellipsis");
     assert(plain.includes("(q to quit)"), "(q to quit) hint keeps the right side");
+  });
+});
+
+// Literal escape sequences for the exact-ANSI assertions below. These are
+// the same sequences constants.js exports as ANSI.YELLOW / ANSI.BOLD /
+// ANSI.FG_DIM / ANSI.BG_DEEP / ANSI.RESET.
+const YELLOW = "\x1b[33m";
+const BOLD = "\x1b[1m";
+const DIM = "\x1b[38;2;139;148;158m";
+const BG_DEEP = "\x1b[48;2;22;26;36m";
+const ANSI_RESET = "\x1b[0m";
+
+describe("renderUiFrame banner row", () => {
+  const NOW = new Date(2026, 11, 26, 12, 0, 0).getTime();
+
+  test("renders the pending affordance with the action and resources tail", () => {
+    setDims(10, 100); // wide enough that the left segment never truncates
+    const content = "line1\nline2";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", {
+        mode: "app",
+        attachedTitle: "My Session",
+        attachedStatus: "pending",
+        permissionRequests: [{ id: "req_1", action: "bash", resources: ["git status", "npm test"] }],
+      });
+    });
+    const banner = bannerFrom(writes, 10);
+    assert(banner !== null, "the banner row is shown");
+    const plain = stripAnsi(banner);
+    assert(plain.includes("⏸ Permission request"), `affordance prefix: ${plain}`);
+    assert(plain.includes("bash"), "action shown");
+    assert(plain.includes("resources: [git status, npm test]"), "resources tail shown");
+    assert(plain.includes("My Session"), "attached segment kept right of the affordance");
+    assert(banner.includes(`${YELLOW}${BOLD}⏸ Permission request`), "prefix is yellow + bold");
+  });
+
+  test("renders the attached segment with the pct tail and the timestamp segment", () => {
+    setDims(10, 100);
+    const content = "line1\nline2";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", {
+        mode: "app",
+        attachedTitle: "My Session",
+        attachedStatus: "active",
+        attachedContextPct: 25,
+        attachedUpdatedAt: NOW - 5 * 60000,
+        now: NOW,
+      });
+    });
+    const banner = bannerFrom(writes, 10);
+    assert(banner !== null, "the banner row is shown");
+    const plain = stripAnsi(banner);
+    assert(plain.includes("▶ My Session · 25%"), `icon + title + pct: ${plain}`);
+    assert(plain.includes("5 minutes ago"), `timestamp segment: ${plain}`);
+    assert(plain.indexOf("5 minutes ago") > plain.indexOf("My Session"), "timestamp is right of the attached segment");
+    assert.strictEqual(
+      banner.includes(`${DIM} My Session · 25%${ANSI_RESET}`),
+      true,
+      `pct tail stays dim: ${banner}`,
+    );
+  });
+
+  test("writes no banner row when there is no attachedTitle", () => {
+    for (const attachedTitle of [null, undefined, "", "   "]) {
+      const content = "line1\nline2";
+      const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+      const options = { mode: "app" };
+      if (attachedTitle !== undefined) options.attachedTitle = attachedTitle;
+      const writes = captureWrites(() => {
+        renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", options);
+      });
+      assert(bannerFrom(writes, 10) === null, `no banner row for ${JSON.stringify(attachedTitle)}`);
+      assert(writes.findIndex((w) => w === "\x1b[9;1H") === -1, `no banner write for ${JSON.stringify(attachedTitle)}`);
+    }
+  });
+
+  test("no affordance when permissionRequests is empty — the attached segment renders left-aligned", () => {
+    const content = "line1\nline2";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", {
+        mode: "app",
+        attachedTitle: "My Session",
+        attachedStatus: "active",
+        attachedContextPct: 25,
+        permissionRequests: [],
+      });
+    });
+    const banner = bannerFrom(writes, 10);
+    assert(banner !== null, "the banner row is still shown");
+    const plain = stripAnsi(banner);
+    assert(plain.includes("▶ My Session · 25%"), `icon + title + pct: ${plain}`);
+    assert(!plain.includes("Permission request"), "no pending affordance");
+    assert(!plain.includes("⏸"), "no pending icon");
+    assert(plain.startsWith("▶"), "attached segment renders left-aligned");
+    assert.strictEqual(plain.length, 80, "padded exactly to cols");
+  });
+
+  test("crowded row keeps the affordance prefix and never exceeds the column budget", () => {
+    setDims(10, 60);
+    const content = "line1\nline2\nline3";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 3 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", {
+        mode: "app",
+        attachedTitle: "My Session",
+        attachedStatus: "active",
+        permissionRequests: [{ id: "req_1", action: "super-long-action", resources: ["git status", "git diff HEAD~1", "npm test"] }],
+      });
+    });
+    const banner = bannerFrom(writes, 10);
+    assert(banner !== null, "the banner row is still shown");
+    const plain = stripAnsi(banner);
+    assert(plain.includes("Permission request"), `affordance prefix survives: ${plain}`);
+    assert(plain.length <= 60, `row stays within the 60-column budget: ${plain.length}`);
+  });
+
+  test("pending status renders the attached segment ⏸ icon in yellow", () => {
+    const content = "line1\nline2";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", {
+        mode: "app",
+        attachedTitle: "My Session",
+        attachedStatus: "pending",
+      });
+    });
+    const banner = bannerFrom(writes, 10);
+    assert(banner !== null, "the banner row is shown");
+    const plain = stripAnsi(banner);
+    assert(plain.includes("⏸ My Session"), `pending icon and title: ${plain}`);
+    assert(banner.includes(`${YELLOW}⏸`), "yellow ⏸ icon before the title");
+    assert.strictEqual(
+      banner.includes(`${DIM}${YELLOW}⏸${ANSI_RESET}${BG_DEEP}${DIM} My Session${ANSI_RESET}${BG_DEEP}`),
+      true,
+      `amber ⏸ icon with dim title: ${banner}`,
+    );
   });
 });

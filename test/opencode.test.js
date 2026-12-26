@@ -717,7 +717,7 @@ describe("getSessionStatus", () => {
     };
   }
 
-  test("active path: id in the active set → status active; permission/form never called", async () => {
+  test("active path: id in the active set → status active; permission/form still called", async () => {
     const calls = [];
     const execImpl = makeExec({
       calls,
@@ -729,7 +729,8 @@ describe("getSessionStatus", () => {
     assert.strictEqual(result.contextPct, 50);
     assert(calls.some((c) => c.includes("/api/session/active")), "active endpoint called");
     assert(calls.some((c) => c.includes("/context/usage")), "context usage always called");
-    assert(!calls.some((c) => c.includes("/permission") || c.includes("/form")), "permission/form are never called for an active session");
+    assert(calls.some((c) => c.includes("/permission")), "permission endpoint called for an active session");
+    assert(calls.some((c) => c.includes("/form")), "form endpoint called for an active session");
   });
 
   test("pending path: active fails and the form is non-empty → status pending", async () => {
@@ -815,17 +816,64 @@ describe("getSessionStatus", () => {
     ], "permission requests are parsed, in order, with id/action/resources preserved");
   });
 
-  test("active path: permissionRequests is [] and permission/form are never called", async () => {
+  test("active path: no pending permission/form → status active, permissionRequests []", async () => {
     const calls = [];
     const execImpl = makeExec({
       calls,
       activeOutput: JSON.stringify({ data: { ses_on: { type: "running" } } }),
-      permOutput: JSON.stringify({ data: [{ id: "req_1" }] }),
+      permOutput: JSON.stringify({ data: [] }),
+      formOutput: JSON.stringify({ data: [] }),
     });
     const result = await getSessionStatus("ses_on", { execImpl });
     assert.strictEqual(result.status, "active");
     assert.deepStrictEqual(result.permissionRequests, []);
-    assert(!calls.some((c) => c.includes("/permission") || c.includes("/form")), "permission/form are never called for an active session");
+  });
+
+  test("active path: pending permission request → status pending, requests parsed", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeOutput: JSON.stringify({ data: { ses_on: { type: "running" } } }),
+      permOutput: JSON.stringify({
+        data: [
+          { id: "per_2b429cef0001BmX1B9TXXDSgES", sessionID: "ses_on", action: "shell", resources: ["git add test.md", "git status --short"], save: ["git add *", "git status *"] },
+        ],
+      }),
+      usageOutput: JSON.stringify({ data: { window: { measured: 75000, limit: 150000 } } }),
+      recordOutput: JSON.stringify({ data: { id: "ses_on", time: { created: 1000, updated: 1739653800000 } } }),
+    });
+    const result = await getSessionStatus("ses_on", { execImpl });
+    assert.strictEqual(result.status, "pending");
+    assert.deepStrictEqual(result.permissionRequests, [
+      { id: "per_2b429cef0001BmX1B9TXXDSgES", action: "shell", resources: ["git add test.md", "git status --short"] },
+    ], "the parsed permission request is carried through on the active path");
+    assert.strictEqual(result.contextPct, 50);
+    assert.strictEqual(result.updated, 1739653800000);
+  });
+
+  test("active path: pending form (empty permission) → status pending, permissionRequests []", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeOutput: JSON.stringify({ data: { ses_on: { type: "running" } } }),
+      formOutput: JSON.stringify({ data: [{ id: "frm_1", action: "shell" }] }),
+    });
+    const result = await getSessionStatus("ses_on", { execImpl });
+    assert.strictEqual(result.status, "pending");
+    assert.deepStrictEqual(result.permissionRequests, []);
+  });
+
+  test("active path: empty permission and empty form → status active", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeOutput: JSON.stringify({ data: { ses_on: { type: "running" } } }),
+      permOutput: JSON.stringify({ data: [] }),
+      formOutput: JSON.stringify({ data: [] }),
+    });
+    const result = await getSessionStatus("ses_on", { execImpl });
+    assert.strictEqual(result.status, "active");
+    assert.deepStrictEqual(result.permissionRequests, []);
   });
 
   test("permission fetch failure → permissionRequests is [] and status follows the unchanged boolean logic", async () => {

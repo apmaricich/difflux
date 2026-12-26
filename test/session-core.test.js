@@ -798,7 +798,8 @@ describe("attached session status poll", () => {
       assert.strictEqual(lastFrame.attachedStatus, "active");
       assert.strictEqual(lastFrame.attachedContextPct, 50);
       assert.ok(calls.some((c) => c.includes("/context/usage")), "the poll hit context/usage");
-      assert.ok(!calls.some((c) => c.includes("/permission") || c.includes("/form")), "permission/form are skipped for an active session");
+      assert.ok(calls.some((c) => c.includes("/permission")), "permission/form are fetched for an active session");
+      assert.ok(calls.some((c) => c.includes("/form")), "form is fetched for an active session");
     } finally {
       cap.restore();
     }
@@ -807,7 +808,7 @@ describe("attached session status poll", () => {
   test("attach fetches the status immediately — the frame carries a pending status and pct", async () => {
     const { session, frames, cap } = await attachRunningSession({
       activePayload: JSON.stringify({ data: {} }),
-      permissionPayload: JSON.stringify({ data: [{ id: "req_1" }] }),
+      permissionPayload: JSON.stringify({ data: [{ id: "req_1", action: "bash", resources: ["git status"] }] }),
       measured: 25000,
     });
     try {
@@ -817,6 +818,17 @@ describe("attached session status poll", () => {
       const lastFrame = frames[frames.length - 1];
       assert.strictEqual(lastFrame.attachedStatus, "pending");
       assert.strictEqual(lastFrame.attachedContextPct, 25);
+      // The permission requests ride the same frame, matching the canned payload.
+      const requests = lastFrame.permissionRequests;
+      assert.strictEqual(requests.length, 1, "the frame carries the permission requests");
+      assert.strictEqual(requests[0].id, "req_1");
+      assert.strictEqual(requests[0].action, "bash");
+      assert.deepStrictEqual(requests[0].resources, ["git status"]);
+      assert.deepStrictEqual(
+        session.getScrollState().pendingRequests.map((r) => ({ id: r.id, action: r.action, resources: r.resources })),
+        requests.map((r) => ({ id: r.id, action: r.action, resources: r.resources })),
+        "the frame and the scroll state carry the same permission requests",
+      );
     } finally {
       cap.restore();
     }

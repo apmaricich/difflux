@@ -149,6 +149,120 @@ export function parsePermissionRequestList(jsonText) {
 }
 
 /**
+ * Form field types recognized by the parser. Anything else (including missing
+ * or unrecognized types) normalizes to "unknown".
+ */
+const RECOGNIZED_FORM_TYPES = new Set(["string", "number", "integer", "boolean", "multiselect", "external"]);
+
+/**
+ * Parse a non-negative integer constraint for a form field. Accepts numbers
+ * and numeric strings; anything else degrades to null. Never throws.
+ * @param {unknown} raw - Raw minItems/maxItems value.
+ * @returns {number|null} Integer >= 0, or null when the value is not a finite integer >= 0.
+ */
+function parseNonNegativeInt(raw) {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === "string" && !raw.trim()) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) return null;
+  return n;
+}
+
+/**
+ * Normalize one form-option entry. The value is required: a trimmed non-empty
+ * string keeps the option (label falls back to the value, description defaults
+ * to ""); anything else drops the option. Never throws.
+ * @param {unknown} entry - Raw option entry.
+ * @returns {{value: string, label: string, description: string}|null} The normalized option, or null when the entry is unusable.
+ */
+function normalizeFormOption(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const value = typeof entry.value === "string" ? entry.value.trim() : "";
+  if (!value) return null;
+  const label = typeof entry.label === "string" ? entry.label.trim() : "";
+  const description = typeof entry.description === "string" ? entry.description.trim() : "";
+  return { value, label: label || value, description };
+}
+
+/**
+ * Normalize one form-field entry into { key, type, title, description,
+ * required, options, minItems, maxItems, custom } or null when the field is
+ * unusable (not an object, hidden, or missing a usable key). Hidden fields
+ * (hidden === true) are dropped entirely. Options are kept only for the
+ * answering-relevant shape — a string field carrying a non-empty options
+ * array, or a multiselect field — and are normalized with normalizeFormOption;
+ * every other type drops options to []. minItems/maxItems are kept only when
+ * finite integers >= 0. Never throws.
+ * @param {unknown} entry - Raw field entry.
+ * @returns {{key: string, type: string, title: string, description: string, required: boolean, options: Array<{value: string, label: string, description: string}>, minItems: number|null, maxItems: number|null, custom: boolean}|null}
+ */
+function parseFormField(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  if (entry.hidden === true) return null;
+  const key = typeof entry.key === "string" ? entry.key.trim() : "";
+  if (!key) return null;
+  const rawType = typeof entry.type === "string" ? entry.type.trim() : "";
+  const type = RECOGNIZED_FORM_TYPES.has(rawType) ? rawType : "unknown";
+  const title = typeof entry.title === "string" ? entry.title.trim() : "";
+  const description = typeof entry.description === "string" ? entry.description.trim() : "";
+  const required = Boolean(entry.required);
+  const custom = Boolean(entry.custom);
+  const minItems = parseNonNegativeInt(entry.minItems);
+  const maxItems = parseNonNegativeInt(entry.maxItems);
+  // Options are kept only for the answering-relevant shape (a string field
+  // with a non-empty options array, or a multiselect); other types drop them.
+  const options = [];
+  if ((type === "string" || type === "multiselect") && Array.isArray(entry.options) && entry.options.length > 0) {
+    for (const opt of entry.options) {
+      const normalized = normalizeFormOption(opt);
+      if (normalized) options.push(normalized);
+    }
+  }
+  return { key, type, title, description, required, options, minItems, maxItems, custom };
+}
+
+/**
+ * Parse raw stdout from `opencode api get /api/session/<id>/form` into a list
+ * of form records. Tolerates the documented shape ({ data: [...] }) and a bare
+ * array. Each entry must be a non-null object carrying a string id (trimmed,
+ * non-empty) — anything else is dropped. The title is trimmed and defaults to
+ * "Questions" when missing or blank. Fields are parsed with parseFormField:
+ * hidden fields and fields without a usable key are dropped, options are kept
+ * only for the answering-relevant shape (string-with-options / multiselect),
+ * and minItems/maxItems are kept only when finite integers >= 0. Order is
+ * preserved. Never throws.
+ * @param {unknown} jsonText - Raw stdout.
+ * @returns {Array<{id: string, title: string, fields: Array<{key: string, type: string, title: string, description: string, required: boolean, options: Array<{value: string, label: string, description: string}>, minItems: number|null, maxItems: number|null, custom: boolean}>}>}
+ */
+export function parseFormList(jsonText) {
+  try {
+    if (typeof jsonText !== "string" || !jsonText.trim()) return [];
+    const parsed = JSON.parse(jsonText);
+    const data = parsed && typeof parsed === "object" && !Array.isArray(parsed) && "data" in parsed ? parsed.data : parsed;
+    if (!Array.isArray(data)) return [];
+    const requests = [];
+    for (const entry of data) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const id = typeof entry.id === "string" ? entry.id.trim() : "";
+      if (!id) continue;
+      const rawTitle = typeof entry.title === "string" ? entry.title.trim() : "";
+      const title = rawTitle || "Questions";
+      const fields = [];
+      if (Array.isArray(entry.fields)) {
+        for (const field of entry.fields) {
+          const parsedField = parseFormField(field);
+          if (parsedField) fields.push(parsedField);
+        }
+      }
+      requests.push({ id, title, fields });
+    }
+    return requests;
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Parse raw stdout from `opencode api get /api/experimental/session/<id>/context/usage`
  * into a clamped context-usage percentage. Only window.measured and window.limit are
  * used: pct = round(measured / limit * 100), clamped to 0..100.
@@ -504,12 +618,21 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
  *
  * - Fetches /api/session/active first. Either way, then fetches
  *   /api/session/<id>/permission and /api/session/<id>/form in parallel
- *   (Promise.allSettled); either non-empty data array → "pending" — this
- *   includes an otherwise-running session, so a pending permission/form in a
- *   session that appears in /api/session/active yields "pending" — otherwise
- *   "active" (when the session is running) or "inactive". The active set is
- *   parsed once and kept: the boolean liveness verdict is derived from it,
- *   and the same set is passed to parseSubagentCount for the children count.
+ *   (Promise.allSettled); a non-empty permission list OR a non-empty form
+ *   list → "pending" — this includes an otherwise-running session, so a
+ *   pending permission/form in a session that appears in /api/session/active
+ *   yields "pending" — otherwise "active" (when the session is running) or
+ *   "inactive". The active set is parsed once and kept: the boolean liveness
+ *   verdict is derived from it, and the same set is passed to
+ *   parseSubagentCount for the children count.
+ * - The permission fetch is parsed with parsePermissionRequestList (order
+ *   preserved, entries missing an id dropped) and carried through as
+ *   permissionRequests ([] when the fetch rejected). The form fetch is
+ *   parsed with parseFormList (same tolerant semantics: entries missing an
+ *   id dropped, malformed payloads degrade to []) and carried through as
+ *   formRequests ([] when the fetch rejected); the parsed form list also
+ *   drives the "pending" verdict via its length, mirroring the permission
+ *   side.
  * - Always fires three ancillary calls in parallel (Promise.allSettled):
  *   /api/experimental/session/<id>/context/usage → parseContextUsage,
  *   /api/session/<id> → parseSessionUpdated, and /api/session (with
@@ -520,15 +643,15 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
  *   when the children fetch fulfilled, null when it rejected).
  *
  * Ancillary call failures degrade gracefully — a failing active call degrades
- * to not-running, a failing permission/form call degrades to not-pending, a
- * failing context/usage call degrades to contextPct null, a failing session
- * record call degrades to updated null, a failing children call degrades to
- * subagents null — and never throw.
+ * to not-running, a failing permission/form call degrades to not-pending and
+ * an empty request list for that side, a failing context/usage call degrades
+ * to contextPct null, a failing session record call degrades to updated null,
+ * a failing children call degrades to subagents null — and never throw.
  * The only rejection is a blank/missing session id.
  *
  * @param {string} id - Session id (trimmed before use).
  * @param {{execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
- * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null, permissionRequests: Array<{id: string, action: string, resources: string[], message?: string}>, updated: number|null, subagents: number|null}>}
+ * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null, permissionRequests: Array<{id: string, action: string, resources: string[], message?: string}>, formRequests: Array<{id: string, title: string, fields: Array<{key: string, type: string, title: string, description: string, required: boolean, options: Array<{value: string, label: string, description: string}>, minItems: number|null, maxItems: number|null, custom: boolean}>}>, updated: number|null, subagents: number|null}>}
  */
 export async function getSessionStatus(id, { execImpl } = {}) {
   const trimmed = typeof id === "string" ? id.trim() : "";
@@ -553,7 +676,8 @@ export async function getSessionStatus(id, { execImpl } = {}) {
   const formArgs = ["api", "get", `/api/session/${trimmed}/form`];
   const [permResult, formResult] = await Promise.allSettled([exec(permArgs), exec(formArgs)]);
   const permPending = permResult.status === "fulfilled" && parsePermissionRequests(permResult.value);
-  const formPending = formResult.status === "fulfilled" && parsePermissionRequests(formResult.value);
+  const formRequests = formResult.status === "fulfilled" ? parseFormList(formResult.value) : [];
+  const formPending = formRequests.length > 0;
   const status = permPending || formPending ? "pending" : (isActive ? "active" : "inactive");
   const permissionRequests = permResult.status === "fulfilled" ? parsePermissionRequestList(permResult.value) : [];
 
@@ -571,7 +695,7 @@ export async function getSessionStatus(id, { execImpl } = {}) {
   const updated = sessionResult.status === "fulfilled" ? parseSessionUpdated(sessionResult.value) : null;
   const subagents = childrenResult.status === "fulfilled" ? parseSubagentCount(childrenResult.value, activeSet, trimmed) : null;
 
-  return { status, contextPct, permissionRequests, updated, subagents };
+  return { status, contextPct, permissionRequests, formRequests, updated, subagents };
 }
 
 /**
@@ -623,6 +747,61 @@ export async function replyToPermission(sessionId, requestId, decision, { messag
     } catch (err) {
       const detail = err && typeof err.message === "string" && err.message ? err.message : "unknown error";
       throw new Error(`Failed to reply to permission request: ${detail}`, { cause: err });
+    }
+  } catch (err) {
+    // Flatten every failure mode into a rejection — never throw synchronously
+    // out of the async function (it would still reject, but this keeps the
+    // shape explicit and uniform) and never leave the promise unsettled.
+    throw err instanceof Error ? err : new Error(String(err));
+  }
+}
+
+/**
+ * Reply to a pending form request via the opencode CLI.
+ *
+ * POSTs `/api/session/<sessionId>/form/<formId>/reply` with a JSON body
+ * `{ answer: <answer object> }` (the CLI takes the body via `--data`, so the
+ * JSON rides as a single argv element). The answer is passed through verbatim
+ * — nothing is read from it beyond the JSON serialization, so the caller's
+ * object is never mutated.
+ *
+ * Validation is synchronous inside the async function: a blank/missing
+ * session id, a blank/missing form id, or an answer that is not a plain
+ * object (not an array, not a primitive, not null) rejects with a clean Error
+ * without shelling out. A failing CLI rejects with a clean Error carrying the
+ * stderr detail. Never throws synchronously and never leaves the returned
+ * promise unsettled — every failure mode is flattened into a rejection for
+ * the caller to handle.
+ *
+ * @param {string} sessionId - Session id to reply in.
+ * @param {string} formId - Form request id to reply to.
+ * @param {object} answer - Plain object of answers to submit.
+ * @param {{execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
+ * @returns {Promise<void>} Resolves on success; rejects with a clean Error otherwise.
+ */
+export async function replyToForm(sessionId, formId, answer, { execImpl } = {}) {
+  try {
+    const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+    if (!sid) {
+      throw new Error("Cannot reply to form: session id is required");
+    }
+    const fid = typeof formId === "string" ? formId.trim() : "";
+    if (!fid) {
+      throw new Error("Cannot reply to form: form id is required");
+    }
+    if (!answer || typeof answer !== "object" || Array.isArray(answer)) {
+      throw new Error("Cannot reply to form: answer must be an object");
+    }
+    const exec = typeof execImpl === "function" ? execImpl : defaultExec;
+    const args = [
+      "api", "post", `/api/session/${sid}/form/${fid}/reply`,
+      "--data", JSON.stringify({ answer }),
+    ];
+    try {
+      await exec(args);
+    } catch (err) {
+      const detail = err && typeof err.message === "string" && err.message ? err.message : "unknown error";
+      throw new Error(`Failed to reply to form: ${detail}`, { cause: err });
     }
   } catch (err) {
     // Flatten every failure mode into a rejection — never throw synchronously

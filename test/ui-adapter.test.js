@@ -143,6 +143,33 @@ describe("createUiAdapter renderFrame — attached banner + permission requests"
     assert(bannerPlain.indexOf("Running session") < bannerPlain.indexOf("just now"), `attached segment is left-aligned: ${bannerPlain}`);
   });
 
+  test("a frame with formRequests renders the questions affordance through the real ui adapter path", () => {
+    const adapter = makeAdapter();
+    const writes = captureWrites(() => {
+      adapter.renderFrame(baseFrame({
+        permissionRequests: [],
+        formRequests: [{ id: "frm_1", title: "Confirm deploy", fields: [] }],
+      }));
+    });
+    const bannerPlain = stripAnsi(bannerFrom(writes, 10));
+    assert(bannerPlain.includes("⏸ Questions"), `affordance prefix: ${bannerPlain}`);
+    assert(bannerPlain.includes("Confirm deploy"), `form title: ${bannerPlain}`);
+    assert(!bannerPlain.includes("Permission request"), `no permission affordance: ${bannerPlain}`);
+    assert(bannerPlain.includes("Running session"), `attached segment kept right: ${bannerPlain}`);
+  });
+
+  test("a frame with both requests keeps the permission affordance (permission wins)", () => {
+    const adapter = makeAdapter();
+    const writes = captureWrites(() => {
+      adapter.renderFrame(baseFrame({
+        formRequests: [{ id: "frm_1", title: "Confirm deploy", fields: [] }],
+      }));
+    });
+    const bannerPlain = stripAnsi(bannerFrom(writes, 10));
+    assert(bannerPlain.includes("Permission request"), `permission affordance wins: ${bannerPlain}`);
+    assert(!bannerPlain.includes("Questions"), `no questions affordance: ${bannerPlain}`);
+  });
+
   test("a frame with no attachedTitle writes no banner row", () => {
     const adapter = makeAdapter();
     const writes = captureWrites(() => {

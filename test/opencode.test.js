@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert";
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, parseSessionUpdated, getSessionStatus, parsePermissionRequestList, parseSubagentCount, replyToPermission } from "../src/opencode.js";
+import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, parseSessionUpdated, getSessionStatus, parsePermissionRequestList, parseSubagentCount, replyToPermission, parseFormList, replyToForm } from "../src/opencode.js";
 
 // A realistic payload in the shape captured from `opencode api get /api/session`:
 // { data: [ ... ] } with top-level sessions (no parentID) and child sessions.
@@ -881,7 +881,7 @@ describe("getSessionStatus", () => {
     const calls = [];
     const execImpl = makeExec({ calls });
     const result = await getSessionStatus("ses_idle", { execImpl });
-    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50, permissionRequests: [], updated: 1739653800000, subagents: 0 });
+    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50, permissionRequests: [], formRequests: [], updated: 1739653800000, subagents: 0 });
     assert(calls.some((c) => c.includes("/context/usage")), "context usage called");
   });
 
@@ -1103,6 +1103,137 @@ describe("getSessionStatus", () => {
     assert(calls.some((c) => c.includes("/api/session") && c.includes("parentID=ses_idle")), "children fetch still attempted");
   });
 
+  test("form-only payload → status pending, formRequests parsed (permission side empty)", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      formOutput: JSON.stringify({
+        data: [
+          { id: "frm_1", title: "Deploy approval", fields: [
+            { key: "env", type: "string", required: true, options: [{ value: "prod", label: "Production", description: "Live" }] },
+            { key: "region", type: "multiselect", options: [{ value: "eu" }] },
+          ] },
+        ],
+      }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending");
+    assert.deepStrictEqual(result.permissionRequests, []);
+    assert.deepStrictEqual(result.formRequests, [
+      {
+        id: "frm_1",
+        title: "Deploy approval",
+        fields: [
+          { key: "env", type: "string", title: "", description: "", required: true, options: [{ value: "prod", label: "Production", description: "Live" }], minItems: null, maxItems: null, custom: false },
+          { key: "region", type: "multiselect", title: "", description: "", required: false, options: [{ value: "eu", label: "eu", description: "" }], minItems: null, maxItems: null, custom: false },
+        ],
+      },
+    ], "the parsed form record is carried through with fields and options intact");
+    assert(calls.some((c) => c.includes("/form")), "form endpoint called");
+  });
+
+  test("permission-only payload → status pending, permissionRequests parsed, formRequests []", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      permOutput: JSON.stringify({ data: [{ id: "req_1", action: "tool", resources: ["src/a.js"] }] }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending");
+    assert.deepStrictEqual(result.permissionRequests, [
+      { id: "req_1", action: "tool", resources: ["src/a.js"] },
+    ]);
+    assert.deepStrictEqual(result.formRequests, [], "the form side stays empty");
+  });
+
+  test("permission and form both non-empty → status pending, BOTH lists populated", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      permOutput: JSON.stringify({ data: [{ id: "req_1", action: "tool", resources: ["src/a.js"] }] }),
+      formOutput: JSON.stringify({ data: [{ id: "frm_1", title: "Deploy approval", fields: [{ key: "env", type: "string", required: true }] }] }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending");
+    assert.deepStrictEqual(result.permissionRequests, [
+      { id: "req_1", action: "tool", resources: ["src/a.js"] },
+    ]);
+    assert.deepStrictEqual(result.formRequests, [
+      { id: "frm_1", title: "Deploy approval", fields: [
+        { key: "env", type: "string", title: "", description: "", required: true, options: [], minItems: null, maxItems: null, custom: false },
+      ] },
+    ], "both lists are populated");
+  });
+
+  test("no pending anywhere → active (or inactive) with formRequests []", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeOutput: JSON.stringify({ data: { ses_on: { type: "running" } } }),
+      formOutput: JSON.stringify({ data: [] }),
+    });
+    const result = await getSessionStatus("ses_on", { execImpl });
+    assert.strictEqual(result.status, "active");
+    assert.deepStrictEqual(result.permissionRequests, []);
+    assert.deepStrictEqual(result.formRequests, []);
+  });
+
+  test("form fetch rejected → formRequests [] and status follows the permission side only", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      formError: new Error("form endpoint broken"),
+      permOutput: JSON.stringify({ data: [{ id: "req_1", action: "tool", resources: [] }] }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending", "a non-empty permission list still drives the pending path");
+    assert.deepStrictEqual(result.formRequests, [], "a rejected form fetch degrades to []");
+    assert.deepStrictEqual(result.permissionRequests, [
+      { id: "req_1", action: "tool", resources: [] },
+    ]);
+    assert(calls.some((c) => c.includes("/form")), "the form endpoint was still attempted");
+  });
+
+  test("form fetch rejected with empty permission side → status from active/inactive", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      formError: new Error("form endpoint broken"),
+      permOutput: JSON.stringify({ data: [] }),
+    });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive", "an empty permission side + rejected form leaves the verdict to the active set");
+    assert.deepStrictEqual(result.permissionRequests, []);
+    assert.deepStrictEqual(result.formRequests, []);
+  });
+
+  test("form fetch returning malformed JSON → formRequests [] (degrade, never throw)", async () => {
+    const execImpl = makeExec({ formOutput: "definitely not json" });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.deepStrictEqual(result.formRequests, []);
+  });
+
+  test("form entries without ids are dropped", async () => {
+    const execImpl = makeExec({
+      formOutput: JSON.stringify({
+        data: [
+          { title: "No id — dropped" },
+          { id: "frm_ok", title: "Deploy approval", fields: [{ key: "env", type: "string" }] },
+          { id: "   ", title: "Blank id — dropped" },
+          { id: 42, title: "Non-string id — dropped" },
+        ],
+      }),
+    });
+    const result = await getSessionStatus("ses_pending", { execImpl });
+    assert.strictEqual(result.status, "pending");
+    assert.deepStrictEqual(result.formRequests, [
+      { id: "frm_ok", title: "Deploy approval", fields: [
+        { key: "env", type: "string", title: "", description: "", required: false, options: [], minItems: null, maxItems: null, custom: false },
+      ] },
+    ], "only entries with a usable id survive");
+  });
+
   test("children payload with no matching children → subagents 0", async () => {
     const calls = [];
     const execImpl = makeExec({
@@ -1216,5 +1347,389 @@ describe("replyToPermission", () => {
       (err) => { assert.strictEqual(err.message, "Cannot reply to permission request: decision must be once, always or reject"); return true; },
     );
     assert.strictEqual(called, 0, "execImpl is never called for validation failures");
+  });
+});
+
+describe("parseFormList", () => {
+  test("documented { data: [...] } shape parses the canonical form", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [
+        {
+          id: "frm_1",
+          title: "Deploy approval",
+          fields: [
+            { key: "env", type: "string", title: "Environment", description: "Target environment", required: true, custom: true, options: [{ value: "prod", label: "Production", description: "Live" }, { value: "staging" }], minItems: 1, maxItems: 3 },
+            { key: "count", type: "integer" },
+            { key: "flag", type: "boolean" },
+            { key: "mode", type: "multiselect", options: [{ value: "a", label: "A", description: "first" }, { value: "b" }] },
+            { key: "ext", type: "external" },
+          ],
+        },
+      ],
+    }));
+    assert.strictEqual(list.length, 1);
+    assert.deepStrictEqual(list[0], {
+      id: "frm_1",
+      title: "Deploy approval",
+      fields: [
+        { key: "env", type: "string", title: "Environment", description: "Target environment", required: true, options: [{ value: "prod", label: "Production", description: "Live" }, { value: "staging", label: "staging", description: "" }], minItems: 1, maxItems: 3, custom: true },
+        { key: "count", type: "integer", title: "", description: "", required: false, options: [], minItems: null, maxItems: null, custom: false },
+        { key: "flag", type: "boolean", title: "", description: "", required: false, options: [], minItems: null, maxItems: null, custom: false },
+        { key: "mode", type: "multiselect", title: "", description: "", required: false, options: [{ value: "a", label: "A", description: "first" }, { value: "b", label: "b", description: "" }], minItems: null, maxItems: null, custom: false },
+        { key: "ext", type: "external", title: "", description: "", required: false, options: [], minItems: null, maxItems: null, custom: false },
+      ],
+    }, "the canonical form records parse with id/title/fields intact");
+  });
+
+  test("bare-array payload parses the same way", () => {
+    const list = parseFormList(JSON.stringify([
+      { id: "frm_1", title: "Bare", fields: [{ key: "k", type: "string" }] },
+    ]));
+    assert.deepStrictEqual(list.map((f) => f.id), ["frm_1"]);
+    assert.deepStrictEqual(list[0].fields, [
+      { key: "k", type: "string", title: "", description: "", required: false, options: [], minItems: null, maxItems: null, custom: false },
+    ]);
+  });
+
+  test("malformed entry (no id) is dropped", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [
+        { title: "No id" },
+        { id: "", title: "Blank id" },
+        { id: "   ", title: "Whitespace id" },
+        { id: 42, title: "Non-string id" },
+        { id: "frm_ok", title: "Kept" },
+      ],
+    }));
+    assert.deepStrictEqual(list.map((f) => f.id), ["frm_ok"], "only entries with a trimmed, non-empty string id survive");
+  });
+
+  test("hidden fields are dropped entirely", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1",
+        title: "t",
+        fields: [
+          { key: "hidden_field", type: "string", hidden: true, options: [{ value: "a" }] },
+          { key: "visible_field", type: "string" },
+          { key: "hidden_falsy", type: "string", hidden: false },
+        ],
+      }],
+    }));
+    assert.deepStrictEqual(list[0].fields.map((f) => f.key), ["visible_field", "hidden_falsy"], "hidden === true is dropped; hidden: false is kept");
+  });
+
+  test("fields without a usable key are dropped", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1", title: "t",
+        fields: [
+          { type: "string" },
+          { key: "   ", type: "string" },
+          { key: 42, type: "string" },
+          { key: null, type: "string" },
+          { key: "ok", type: "string" },
+        ],
+      }],
+    }));
+    assert.deepStrictEqual(list[0].fields.map((f) => f.key), ["ok"], "only fields with a trimmed, non-empty string key survive");
+  });
+
+  test("unrecognized and missing types normalize to 'unknown'; recognized types pass through", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1", title: "t",
+        fields: [
+          { key: "k_date", type: "date" },
+          { key: "k_weird", type: "weird" },
+          { key: "k_missing" },
+          { key: "k_string", type: "string" },
+          { key: "k_number", type: "number" },
+          { key: "k_integer", type: "integer" },
+          { key: "k_boolean", type: "boolean" },
+          { key: "k_multiselect", type: "multiselect" },
+          { key: "k_external", type: "external" },
+        ],
+      }],
+    }));
+    const byKey = Object.fromEntries(list[0].fields.map((f) => [f.key, f.type]));
+    assert.strictEqual(byKey.k_date, "unknown", "unrecognized type 'date' → unknown");
+    assert.strictEqual(byKey.k_weird, "unknown");
+    assert.strictEqual(byKey.k_missing, "unknown", "missing type → unknown");
+    assert.strictEqual(byKey.k_string, "string");
+    assert.strictEqual(byKey.k_number, "number");
+    assert.strictEqual(byKey.k_integer, "integer");
+    assert.strictEqual(byKey.k_boolean, "boolean");
+    assert.strictEqual(byKey.k_multiselect, "multiselect");
+    assert.strictEqual(byKey.k_external, "external", "recognized types pass through");
+  });
+
+  test("string-with-options normalization: drop value-less options, label falls back to value, description trimmed", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1", title: "t",
+        fields: [{
+          key: "env", type: "string",
+          options: [
+            { value: "  prod  ", label: "  Production  ", description: "  Live  " },
+            { value: "staging" }, // label falls back to the value
+            { value: "  " }, // dropped: blank value
+            { label: "no value" }, // dropped: no value
+            { value: "" }, // dropped: value-less
+            "not-an-object", // dropped: non-object
+            null, // dropped: null
+          ],
+        }],
+      }],
+    }));
+    assert.deepStrictEqual(list[0].fields[0].options, [
+      { value: "prod", label: "Production", description: "Live" },
+      { value: "staging", label: "staging", description: "" },
+    ], "value-less options are dropped; a blank label falls back to the value; description is trimmed");
+  });
+
+  test("multiselect options normalize the same way; required stays truthy (and defaults false)", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1", title: "t",
+        fields: [
+          { key: "ws", type: "multiselect", required: true, options: [{ value: "a", label: "A", description: "first" }] },
+          { key: "ws_default", type: "multiselect", options: [{ value: "x" }] },
+        ],
+      }],
+    }));
+    assert.deepStrictEqual(list[0].fields[0], {
+      key: "ws", type: "multiselect", title: "", description: "", required: true,
+      options: [{ value: "a", label: "A", description: "first" }],
+      minItems: null, maxItems: null, custom: false,
+    }, "a truthy required stays truthy");
+    assert.strictEqual(list[0].fields[1].required, false, "required defaults to false");
+  });
+
+  test("string fields with no options array (or an empty one) → options []", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1", title: "t",
+        fields: [
+          { key: "plain", type: "string" },
+          { key: "empty", type: "string", options: [] },
+          { key: "no-usable", type: "string", options: [{ value: "" }, "junk"] },
+        ],
+      }],
+    }));
+    const byKey = Object.fromEntries(list[0].fields.map((f) => [f.key, f.options]));
+    assert.deepStrictEqual(byKey.plain, [], "no options array → []");
+    assert.deepStrictEqual(byKey.empty, [], "empty options array → []");
+    assert.deepStrictEqual(byKey["no-usable"], [], "an options array that drops to nothing → []");
+  });
+
+  test("number/integer/boolean/external fields drop options to []", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1", title: "t",
+        fields: [
+          { key: "n", type: "number", options: [{ value: "a" }] },
+          { key: "i", type: "integer", options: [{ value: "a" }] },
+          { key: "b", type: "boolean", options: [{ value: "a" }] },
+          { key: "e", type: "external", options: [{ value: "a" }] },
+        ],
+      }],
+    }));
+    for (const field of list[0].fields) {
+      assert.deepStrictEqual(field.options, [], `${field.type} drops options`);
+    }
+  });
+
+  test("minItems/maxItems: finite integer >= 0 kept; 2.5, negative, NaN and blank degrade to null", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1", title: "t",
+        fields: [
+          { key: "ok", type: "string", minItems: 0, maxItems: 3 },
+          { key: "str", type: "string", minItems: "2", maxItems: "4" },
+          { key: "frac", type: "string", minItems: 2.5, maxItems: 1.9 },
+          { key: "neg", type: "string", minItems: -1, maxItems: -0.5 },
+          { key: "nan", type: "string", minItems: "abc", maxItems: NaN },
+          { key: "blank", type: "string", minItems: "", maxItems: "   " },
+        ],
+      }],
+    }));
+    const byKey = Object.fromEntries(list[0].fields.map((f) => [f.key, f]));
+    assert.deepStrictEqual([byKey.ok.minItems, byKey.ok.maxItems], [0, 3], "0 and positive integers are kept");
+    assert.deepStrictEqual([byKey.str.minItems, byKey.str.maxItems], [2, 4], "numeric strings are kept");
+    assert.deepStrictEqual([byKey.frac.minItems, byKey.frac.maxItems], [null, null], "non-integers are dropped");
+    assert.deepStrictEqual([byKey.neg.minItems, byKey.neg.maxItems], [null, null], "negatives are dropped");
+    assert.deepStrictEqual([byKey.nan.minItems, byKey.nan.maxItems], [null, null], "NaN is dropped");
+    assert.deepStrictEqual([byKey.blank.minItems, byKey.blank.maxItems], [null, null], "blank strings are dropped");
+  });
+
+  test("custom defaults to false; truthy custom passes through", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [{
+        id: "frm_1", title: "t",
+        fields: [
+          { key: "no_custom", type: "string" },
+          { key: "custom_true", type: "string", custom: true },
+          { key: "custom_falsy", type: "string", custom: 0 },
+        ],
+      }],
+    }));
+    const byKey = Object.fromEntries(list[0].fields.map((f) => [f.key, f.custom]));
+    assert.strictEqual(byKey.no_custom, false, "custom defaults to false");
+    assert.strictEqual(byKey.custom_true, true);
+    assert.strictEqual(byKey.custom_falsy, false, "falsy custom coerces to false");
+  });
+
+  test("title defaults to 'Questions' when missing or blank", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [
+        { id: "frm_1" },
+        { id: "frm_2", title: "   " },
+        { id: "frm_3", title: "  Confirm deploy  " },
+      ],
+    }));
+    assert.deepStrictEqual(list.map((f) => f.title), ["Questions", "Questions", "Confirm deploy"]);
+  });
+
+  test("fields that are not an array → []; non-object field entries are dropped", () => {
+    const list = parseFormList(JSON.stringify({
+      data: [
+        { id: "frm_1", title: "t", fields: "nope" },
+        { id: "frm_2", title: "t", fields: { key: "no", type: "string" } },
+        { id: "frm_3", title: "t", fields: [1, "x", null, { key: "ok", type: "string" }] },
+      ],
+    }));
+    assert.deepStrictEqual(list[0].fields, [], "non-array fields → []");
+    assert.deepStrictEqual(list[1].fields, [], "object fields → []");
+    assert.deepStrictEqual(list[2].fields.map((f) => f.key), ["ok"], "non-object field entries are dropped");
+  });
+
+  test("non-object entries in the data array are dropped", () => {
+    const list = parseFormList(JSON.stringify({
+      data: ["x", null, 42, ["nested"], { id: "frm_1", title: "Kept" }],
+    }));
+    assert.deepStrictEqual(list.map((f) => f.id), ["frm_1"]);
+  });
+
+  test("malformed JSON / non-string input → []", () => {
+    assert.deepStrictEqual(parseFormList("not json at all"), []);
+    assert.deepStrictEqual(parseFormList(""), []);
+    assert.deepStrictEqual(parseFormList("   "), []);
+    assert.deepStrictEqual(parseFormList(undefined), []);
+    assert.deepStrictEqual(parseFormList(null), []);
+    assert.deepStrictEqual(parseFormList(42), []);
+    assert.deepStrictEqual(parseFormList({}), [], "non-string objects degrade to []");
+    assert.deepStrictEqual(parseFormList(JSON.stringify({ something: 1 })), [], "a payload without an array degrades to []");
+    assert.deepStrictEqual(parseFormList(JSON.stringify({ data: "nope" })), [], "a non-array data degrades to []");
+    assert.deepStrictEqual(parseFormList(JSON.stringify({ data: { id: "frm_1" } })), [], "an object data degrades to []");
+  });
+});
+
+describe("replyToForm", () => {
+  test("happy path — POSTs to the form reply endpoint with --data carrying { answer }", async () => {
+    const calls = [];
+    const answer = { env: "prod", count: 3 };
+    const execImpl = async (args) => { calls.push(args); return ""; };
+    await replyToForm("ses_123", "frm_1", answer, { execImpl });
+    assert.strictEqual(calls.length, 1);
+    const args = calls[0];
+    assert.deepStrictEqual([...args], [
+      "api", "post", "/api/session/ses_123/form/frm_1/reply",
+      "--data", JSON.stringify({ answer }),
+    ]);
+    assert.deepStrictEqual(JSON.parse(args[4]), { answer: { env: "prod", count: 3 } }, "the body is { answer: <object> }");
+    assert.deepStrictEqual(answer, { env: "prod", count: 3 }, "the caller's answer object is never mutated");
+  });
+
+  test("blank/missing session id or form id rejects without calling execImpl", async () => {
+    let called = 0;
+    const execImpl = async () => { called++; return ""; };
+    await assert.rejects(() => replyToForm("", "frm_1", {}, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: session id is required");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("   ", "frm_1", {}, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: session id is required");
+      return true;
+    });
+    await assert.rejects(() => replyToForm(null, "frm_1", {}, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: session id is required");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("ses_123", "", {}, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: form id is required");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("ses_123", "   ", {}, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: form id is required");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("ses_123", null, {}, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: form id is required");
+      return true;
+    });
+    assert.strictEqual(called, 0, "execImpl is never called for validation failures");
+  });
+
+  test("answer must be a plain object (not an array, not a primitive, not null)", async () => {
+    let called = 0;
+    const execImpl = async () => { called++; return ""; };
+    await assert.rejects(() => replyToForm("ses_123", "frm_1", ["array"], { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: answer must be an object");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("ses_123", "frm_1", "a string", { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: answer must be an object");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("ses_123", "frm_1", null, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: answer must be an object");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("ses_123", "frm_1", undefined, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: answer must be an object");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("ses_123", "frm_1", 42, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: answer must be an object");
+      return true;
+    });
+    await assert.rejects(() => replyToForm("ses_123", "frm_1", true, { execImpl }), (err) => {
+      assert.strictEqual(err.message, "Cannot reply to form: answer must be an object");
+      return true;
+    });
+    assert.strictEqual(called, 0, "execImpl is never called for validation failures");
+  });
+
+  test("CLI failure rejects with /Failed to reply to form: <detail> carrying the cause", async () => {
+    const cause = new Error("connection refused");
+    const execImpl = async () => { throw cause; };
+    await assert.rejects(
+      () => replyToForm("ses_123", "frm_1", { env: "prod" }, { execImpl }),
+      (err) => {
+        assert.strictEqual(err.name, "Error");
+        assert.match(err.message, /Failed to reply to form: connection refused/);
+        assert.strictEqual(err.cause, cause, "the CLI error is carried as the cause");
+        return true;
+      },
+    );
+  });
+
+  test("a non-Error throw from the CLI still rejects with a clean Error", async () => {
+    const execImpl = async () => Promise.reject("plain string rejection");
+    await assert.rejects(
+      () => replyToForm("ses_123", "frm_1", { env: "prod" }, { execImpl }),
+      (err) => {
+        assert.match(err.message, /Failed to reply to form: /);
+        return true;
+      },
+    );
+  });
+
+  test("never throws synchronously — every failure mode returns a rejected promise", async () => {
+    let promise;
+    assert.doesNotThrow(() => { promise = replyToForm("", "frm_1", {}); }, "the call does not throw synchronously");
+    assert(promise instanceof Promise, "the call returns a promise, not a synchronous throw");
+    await assert.rejects(promise, /session id is required/);
   });
 });

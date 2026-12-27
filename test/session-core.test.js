@@ -778,7 +778,7 @@ describe("attached session status poll", () => {
 
   // Open the picker over a fresh session and attach the running session.
   // Returns the parts the test needs; the caller owns cap.restore().
-  async function attachRunningSession({ activePayload, permissionPayload, formPayload, measured, statusIntervalMs = 60000, updatedMs, updatedById, childrenPayload, childrenError, intervalMs, getNow }) {
+  async function attachRunningSession({ activePayload, permissionPayload, formPayload, measured, statusIntervalMs = 60000, updatedMs, updatedById, childrenPayload, childrenError, intervalMs, getNow, extraIoOverrides }) {
     const calls = [];
     const { session, fakes, frames } = await makeSession({
       ioOverrides: (dir) => ({
@@ -786,6 +786,7 @@ describe("attached session status poll", () => {
         intervalMs,
         opencodeExecImpl: statusExec(dir, { activePayload, permissionPayload, formPayload, measured, updatedMs, updatedById, childrenPayload, childrenError }, calls),
         ...(typeof getNow === "function" ? { getNow } : {}),
+        ...(typeof extraIoOverrides === "function" ? extraIoOverrides(dir) : extraIoOverrides ?? {}),
       }),
     });
     await flush();
@@ -1011,6 +1012,147 @@ describe("attached session status poll", () => {
       }, 100);
       const notice = frames[frames.length - 1].notice;
       assert.ok(notice.includes("Replied: once to bash"), `notice: ${notice}`);
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("attach with a pending form — the frame and state carry the form requests", async () => {
+    const { session, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: {} }),
+      formPayload: JSON.stringify({
+        data: [
+          {
+            id: "frm_1",
+            title: "Confirm deploy",
+            fields: [
+              { key: "environment", title: "Environment", type: "string", required: true, options: [{ value: "staging" }, { value: "prod" }] },
+              { key: "notes", title: "Notes", type: "string" },
+            ],
+          },
+          { id: "frm_2", fields: [] },
+        ],
+      }),
+      measured: 25000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "pending", 100);
+      await waitFor(() => session.getScrollState().pendingForms.length === 2, 100);
+      const forms = session.getScrollState().pendingForms;
+      assert.strictEqual(forms[0].kind, "form");
+      assert.strictEqual(forms[0].id, "frm_1");
+      assert.strictEqual(forms[0].title, "Confirm deploy");
+      assert.strictEqual(forms[0].fields.length, 2);
+      assert.strictEqual(forms[1].id, "frm_2");
+      assert.strictEqual(forms[1].title, "Questions", "title falls back to Questions");
+      const lastFrame = frames[frames.length - 1];
+      assert.deepStrictEqual(
+        lastFrame.formRequests.map((f) => ({ id: f.id, title: f.title, kind: f.kind })),
+        forms.map((f) => ({ id: f.id, title: f.title, kind: f.kind })),
+        "the frame carries the same form requests as the scroll state",
+      );
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("session replace resets pending forms alongside the requests", async () => {
+    const { session, fakes, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      formPayload: JSON.stringify({ data: [{ id: "frm_1", title: "Confirm deploy", fields: [{ key: "env", title: "Environment", type: "string", options: [{ value: "staging" }] }] }] }),
+      measured: 50000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().pendingForms.length === 1, 100);
+
+      await sendKey(fakes, "i"); // nav → app
+      cap.chunks.length = 0;
+      await sendKey(fakes, "a"); // app mode: open the picker
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+      await sendKey(fakes, "j"); // move the selection to the idle session
+      const framesBeforeReplace = frames.length;
+      await sendKey(fakes, "\r"); // attach the idle session
+      await waitFor(() => session.getScrollState().attachedTitle === "Idle session", 100);
+
+      assert.ok(
+        frames.slice(framesBeforeReplace).some((f) => f.formRequests.length === 0),
+        "the reset render carried an empty form list",
+      );
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("r opens the unified list; Enter on the form row drops into the answering sub-flow and submits via replyForm", async () => {
+    const { session, fakes, frames, cap, calls } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: {} }),
+      permissionPayload: JSON.stringify({ data: [{ id: "req_1", action: "bash", resources: ["git status"] }] }),
+      formPayload: JSON.stringify({
+        data: [
+          {
+            id: "frm_1",
+            title: "Confirm deploy",
+            fields: [
+              { key: "environment", title: "Environment", type: "string", required: true, options: [{ value: "staging" }, { value: "prod" }] },
+            ],
+          },
+        ],
+      }),
+      measured: 25000,
+    });
+    try {
+      await waitFor(() => session.getScrollState().pendingRequests.length === 1 && session.getScrollState().pendingForms.length === 1, 100);
+
+      cap.chunks.length = 0;
+      await sendKey(fakes, "r");
+      await waitFor(() => cap.chunks.join("").includes("form: Confirm deploy"), 100);
+      const listOutput = cap.chunks.join("");
+      assert.ok(listOutput.includes("Permission request"), "the box title is shown");
+      assert.ok(listOutput.includes("bash"), "the permission row rendered");
+      // The permission row is first, the form row second.
+      assert.ok(listOutput.indexOf("bash") < listOutput.indexOf("form: Confirm deploy"), "permission rows come first");
+
+      await sendKey(fakes, "j"); // move to the form row
+      await sendKey(fakes, "\r"); // Enter — enter the answering sub-flow
+      await waitFor(() => cap.chunks.join("").includes("Environment"), 100);
+
+      await sendKey(fakes, "j"); // move onto the first option row
+      await sendKey(fakes, " "); // select "staging"
+      await sendKey(fakes, "\r"); // Enter — submit the answer
+      await waitFor(() => calls.some((c) => c.includes("/form/frm_1/reply")), 100);
+      const replyCall = calls.find((c) => c.includes("/form/frm_1/reply"));
+      assert.ok(replyCall.includes("/api/session/ses_running/form/frm_1/reply"), `reply call: ${replyCall}`);
+
+      await waitFor(() => {
+        const last = frames[frames.length - 1];
+        return last && typeof last.notice === "string" && last.notice.includes("Answered:");
+      }, 100);
+      const notice = frames[frames.length - 1].notice;
+      assert.ok(notice.includes("Answered: Confirm deploy"), `notice: ${notice}`);
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("r with a pending form, o in the list view fires the openCode hook — silent close, launch, nav mode", async () => {
+    const launchCalls = [];
+    const { session, fakes, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: {} }),
+      formPayload: JSON.stringify({ data: [{ id: "frm_1", title: "Confirm deploy", fields: [] }] }),
+      measured: 25000,
+      extraIoOverrides: {
+        launchOpencode: async (dirArg, sessionId) => { launchCalls.push({ dir: dirArg, sessionId }); },
+      },
+    });
+    try {
+      await waitFor(() => session.getScrollState().pendingForms.length === 1, 100);
+      await sendKey(fakes, "r");
+      await waitFor(() => cap.chunks.join("").includes("form: Confirm deploy"), 100);
+
+      await sendKey(fakes, "o");
+      await waitFor(() => launchCalls.length === 1, 100);
+      assert.strictEqual(launchCalls[0].sessionId, "ses_running");
+      assert.strictEqual(session.getScrollState().mode, "nav");
     } finally {
       cap.restore();
     }

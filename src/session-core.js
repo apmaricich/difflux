@@ -18,7 +18,7 @@ import { createCommitDialog } from "./dialog.js";
 import { createOpencodePicker, createSendDialog } from "./opencode-dialog.js";
 import { createHelpDialog } from "./help-dialog.js";
 import { openEditor } from "./editor.js";
-import { launchOpencode, getSessionStatus, replyToPermission } from "./opencode.js";
+import { launchOpencode, getSessionStatus, replyToPermission, replyToForm } from "./opencode.js";
 import { createPendingRequestDialog } from "./pending-request.js";
 import { searchArgumentFor, applySearchKey, searchScrollOffset } from "./search.js";
 import { applyModeKey, selectionRange, clampSelection, selectionText } from "./modes.js";
@@ -50,7 +50,7 @@ import {
  * @param {() => number} options.view.mainCols - Main-pane column budget.
  * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object, bannerRows?: number) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs. The 4th argument is the number of banner rows the view must reserve (integer >= 0; missing/malformed is treated as 0) — the same value normalizeScrollState and the page-key rows use.
  * @param {(ctx: {ignoreFn: Function}) => Promise<{content: string, summary: string, commitMessage: string, branchName: string, sidebarText?: string|null, model?: Array}>} options.view.buildContent - The refresh body; returns the next content + commit/branch/sidebar.
- * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, now, dot }.
+ * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, formRequests, now, dot }.
  * @param {string} options.currentDir - Working directory.
  * @param {string} options.relativeTarget - Target path to watch.
  * @param {number} options.intervalMs - Polling interval (ms).
@@ -166,6 +166,10 @@ export async function createSession(options = {}) {
   // or replaced. Shown as the banner-row affordance above the footer bar and
   // consumed by the pending-request dialog.
   let pendingRequests = [];
+  // Pending form/question requests for the attached session — the same reset
+  // semantics as pendingRequests. Shown as the questions affordance and
+  // consumed (tagged kind:"form") by the pending-request dialog.
+  let pendingForms = [];
   // Guard against overlapping status fetches — a poll must never start twice.
   let statusPollInFlight = false;
 
@@ -283,6 +287,7 @@ export async function createSession(options = {}) {
       attachedSubagents,
       attachedUpdatedAt: attachedUpdated,
       permissionRequests: pendingRequests,
+      formRequests: pendingForms,
       now: getNow(),
       dot: dotOn,
     });
@@ -641,19 +646,34 @@ export async function createSession(options = {}) {
             message: typeof r.message === "string" && r.message.trim() ? r.message.trim() : undefined,
           }))
         : [];
+      // Pending form/question requests (kind:"form") — kept with only the
+      // fields the unified dialog and banner need; deep sanitization happens
+      // in the dialog. Empty when the form fetch failed.
+      const formList = Array.isArray(result && result.formRequests)
+        ? result.formRequests
+          .filter((r) => r && typeof r.id === "string" && r.id.trim())
+          .map((r) => ({
+            kind: "form",
+            id: r.id.trim(),
+            title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : "Questions",
+            fields: Array.isArray(r.fields) ? r.fields : [],
+          }))
+        : [];
       const nextSig = JSON.stringify(list);
+      const nextFormSig = JSON.stringify(formList);
       // The relative text ticks every minute even when the session is idle —
       // compare it against the text the banner last rendered (not a fresh
       // text from the same clock, which can never differ) so the banner
       // re-renders on minute rollover.
       const nextUpdatedText = formatAttachedUpdated(updated, getNow());
-      if (status === attachedStatus && pct === attachedContextPct && subagents === attachedSubagents && nextSig === JSON.stringify(pendingRequests) && nextUpdatedText === attachedUpdatedText) return;
+      if (status === attachedStatus && pct === attachedContextPct && subagents === attachedSubagents && nextSig === JSON.stringify(pendingRequests) && nextFormSig === JSON.stringify(pendingForms) && nextUpdatedText === attachedUpdatedText) return;
       attachedStatus = status;
       attachedContextPct = pct;
       attachedUpdated = updated;
       attachedUpdatedText = nextUpdatedText;
       attachedSubagents = subagents;
       pendingRequests = list;
+      pendingForms = formList;
       render();
     } catch {
       // Ignore — leave the previous state untouched.
@@ -686,6 +706,7 @@ export async function createSession(options = {}) {
         attachedUpdatedText = null;
         attachedSubagents = null;
         pendingRequests = [];
+        pendingForms = [];
       }
       if (nextId) pollStatus().catch(() => {});
     },
@@ -733,13 +754,23 @@ export async function createSession(options = {}) {
 
   // The pending-request dialog owns the "r" key (and the whole keyboard while
   // it is open). It is enabled only while a usable request is pending —
-  // getRequests reads the live pendingRequests list, so it opens and shows
-  // the first request, renders the reply lifecycle through the same render
-  // path, and shows the "Replied:" notice on success (the caller re-polls the
-  // snapshot afterwards).
+  // getRequests reads the live snapshot (permissions first, then forms), so
+  // it opens and shows the first request, renders the reply lifecycle through
+  // the same render path, and shows the "Replied:"/"Answered:" notice on
+  // success (the caller re-polls the snapshot afterwards).
   const pendingDialog = createPendingRequestDialog({
-    getRequests: () => pendingRequests,
+    getRequests: () => [...pendingRequests, ...pendingForms],
     reply: ({ requestId, decision }) => replyToPermission(currentAttachedId(), requestId, decision, { execImpl: opencodeExecImpl }),
+    replyForm: ({ formId, answer }) => replyToForm(currentAttachedId(), formId, answer, { execImpl: opencodeExecImpl }),
+    // "o" in either view launches opencode attached to the session — the same
+    // childRunning/openOpencodeInWatch lifecycle as the app-mode "o" handler.
+    // The dialog closes silently right after this hook returns.
+    openCode: async () => {
+      const id = currentAttachedId();
+      if (!id) return; // no session attached — nothing to launch
+      childRunning = true;
+      await openOpencodeInWatch(id);
+    },
     render: () => render(),
     showNotice,
     onSuccess: () => { pollStatus().catch(() => {}); },
@@ -1193,6 +1224,7 @@ export async function createSession(options = {}) {
       attachedSubagents,
       attachedUpdatedAt: attachedUpdated,
       pendingRequests,
+      pendingForms,
     };
   }
 

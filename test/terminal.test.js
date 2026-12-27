@@ -1331,6 +1331,14 @@ describe("buildBannerRow", () => {
     assert(lineVisibleWidth(row) <= 80, "never wider than cols");
     assert(lineVisibleWidth(row) === 80, "padded exactly to cols");
   });
+
+  test("forms without a title render the default questions affordance (fallback)", () => {
+    for (const titleCase of [{}, { title: "   " }, { title: "" }]) {
+      const row = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "pending", cols: 80, forms: [{ id: "form_1", ...titleCase }] });
+      const plain = stripAnsi(row);
+      assert(plain.includes("⏸ Questions · Questions"), `default title for ${JSON.stringify(titleCase)}: ${plain}`);
+    }
+  });
 });
 
 describe("buildBannerRow pending", () => {
@@ -1349,6 +1357,21 @@ describe("buildBannerRow pending", () => {
     assert(plain.includes("resources: [git status]"), "resources shown");
     assert(plain.includes("My Session"), "attached segment still present");
     assert(row.includes("\x1b[1m") && row.includes("\x1b[33m"), "prefix is bold/yellow");
+  });
+
+  test("permission wins over questions when both are present", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "pending",
+      cols: 80,
+      requests: [{ id: "req_1", action: "bash" }],
+      forms: [{ id: "form_1", title: "Which model?" }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("Permission request"), `permission affordance kept: ${plain}`);
+    assert(!plain.includes("Questions"), `questions affordance suppressed: ${plain}`);
+    assert(!plain.includes("Which model?"), `form title suppressed: ${plain}`);
+    assert(plain.includes("My Session"), "attached segment still present");
   });
 });
 
@@ -1455,6 +1478,76 @@ describe("buildBannerRow subagents", () => {
       });
       assert(row === null || lineVisibleWidth(row) <= cols, `cols ${cols}: ${lineVisibleWidth(row)}`);
     }
+  });
+});
+
+describe("buildBannerRow questions", () => {
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+  const NOW = new Date(2026, 11, 26, 12, 0, 0).getTime();
+
+  test("form-only payload renders the questions affordance on the left", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "active",
+      cols: 80,
+      forms: [{ id: "form_1", title: "Which model?" }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("⏸ Questions"), `affordance: ${plain}`);
+    assert(plain.includes(" · Which model?"), `title: ${plain}`);
+    assert(plain.includes("My Session"), "attached segment still present");
+    assert(row.includes("\x1b[1m") && row.includes("\x1b[33m"), "prefix is bold/yellow");
+    assert(lineVisibleWidth(row) === 80, "padded exactly to cols");
+    assert(plain.indexOf("My Session") > plain.indexOf("⏸ Questions"), "attached segment is right of the affordance");
+  });
+
+  test("title omitted / blank: renders the default Questions title", () => {
+    for (const titleCase of [{}, { title: "   " }, { title: "" }]) {
+      const row = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "pending", cols: 80, forms: [{ id: "form_1", ...titleCase }] });
+      const plain = stripAnsi(row);
+      assert(plain.includes("⏸ Questions · Questions"), `default title for ${JSON.stringify(titleCase)}: ${plain}`);
+    }
+  });
+
+  test("malformed forms degrade to no affordance", () => {
+    const malformed = [null, undefined, "nope", 42, [null], [{ title: "no id" }], [{ id: "  ", title: "x" }], [{ id: 42, title: "x" }], ["str"]];
+    for (const bad of malformed) {
+      const row = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "active", cols: 80, forms: bad });
+      const plain = stripAnsi(row);
+      assert(plain.includes("▶ My Session"), `attached segment survives: ${plain}`);
+      assert(!plain.includes("Questions"), `no questions affordance for ${JSON.stringify(bad)}: ${plain}`);
+    }
+  });
+
+  test("long title truncates with an ellipsis", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "active",
+      cols: 30,
+      forms: [{ id: "form_1", title: "A very long question title that overflows the whole banner" }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("⏸ Questions"), `affordance prefix survives: ${plain}`);
+    assert(plain.includes("…"), `truncated with an ellipsis: ${plain}`);
+    assert(lineVisibleWidth(row) <= 30, "never wider than cols");
+  });
+
+  test("timestamp right-side behavior is unchanged with forms present", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "active",
+      attachedUpdatedAt: NOW - 5 * 60000,
+      cols: 80,
+      now: NOW,
+      forms: [{ id: "form_1", title: "Which model?" }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("⏸ Questions"), `affordance: ${plain}`);
+    assert(plain.includes("Which model?"), `title: ${plain}`);
+    assert(plain.includes("My Session"), `attached segment: ${plain}`);
+    assert(plain.includes("5 minutes ago"), `timestamp: ${plain}`);
+    assert(plain.indexOf("5 minutes ago") > plain.indexOf("My Session"), "timestamp is right of the attached segment");
+    assert(lineVisibleWidth(row) === 80, "padded exactly to cols");
   });
 });
 

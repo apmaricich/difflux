@@ -5,6 +5,7 @@ import {
   applyPendingKey,
   createPendingRequestDialog,
 } from "../src/pending-request.js";
+import { formatFormAnswerDialog } from "../src/form-answer.js";
 
 const ANSI_PATTERN = /\x1b\[[0-9;]*m/g;
 const VISIBLE = (line) => line.replace(ANSI_PATTERN, "");
@@ -511,5 +512,232 @@ describe("createPendingRequestDialog", () => {
     await dialog.handleKey("r");
     assert.strictEqual(fetchCount, 2, "getRequests is called on every open");
     assert.strictEqual(dialog.state.open, true);
+  });
+});
+
+describe("unified list (permission + form)", () => {
+  const makeForm = () => ({
+    kind: "form",
+    id: "form_1",
+    title: "Deploy?",
+    fields: [
+      { key: "env", type: "string", required: true, options: [{ value: "prod" }, { value: "staging" }] },
+      { key: "tags", type: "multiselect", options: [{ value: "a" }, { value: "b" }] },
+    ],
+  });
+
+  const DEFAULT_UNIFIED = () => [
+    { id: "req_one", action: "edit", resources: ["a.js"] },
+    makeForm(),
+  ];
+
+  const makeUnifiedDialog = ({ requests = DEFAULT_UNIFIED(), reply, replyForm, openCode } = {}) => {
+    const spy = { notices: [], successCount: 0, cancelCount: 0, replyCalls: [], formCalls: [], openCodeCount: 0, renderCount: 0 };
+    const dialog = createPendingRequestDialog({
+      getRequests: () => requests,
+      reply: async (args) => { spy.replyCalls.push(args); if (reply) await reply(args); return { ok: true }; },
+      replyForm: async (args) => { spy.formCalls.push(args); if (replyForm) await replyForm(args); return { ok: true }; },
+      openCode: async () => { spy.openCodeCount++; if (openCode) await openCode(); },
+      render: () => { spy.renderCount++; },
+      showNotice: (text) => spy.notices.push(text),
+      onSuccess: () => spy.successCount++,
+      onCancel: () => spy.cancelCount++,
+    });
+    return { dialog, spy };
+  };
+
+  const settle = async (pred) => {
+    for (let i = 0; i < 100; i++) {
+      if (pred()) return;
+      await new Promise((r) => setTimeout(r, 1));
+    }
+  };
+
+  test("untagged rows are treated as permission rows (handler + formatter)", async () => {
+    const { dialog, spy } = makeUnifiedDialog({ requests: [{ id: "r_untagged", action: "edit", resources: [] }, makeForm()] });
+    await dialog.handleKey("r");
+    assert.strictEqual(dialog.state.requests.length, 2);
+    assert.strictEqual(dialog.state.requests[0].kind, "permission");
+    assert.strictEqual(dialog.state.requests[1].kind, "form");
+    // A decision key on the untagged row acts as a permission reply.
+    await dialog.handleKey("\r");
+    await settle(() => spy.replyCalls.length > 0);
+    assert.deepStrictEqual(spy.replyCalls[0], { requestId: "r_untagged", decision: "once" });
+  });
+
+  test("opens with rows in order; the formatter lists permission and form rows", async () => {
+    const { dialog } = makeUnifiedDialog();
+    await dialog.handleKey("r");
+    assert.deepStrictEqual(dialog.state.requests.map((r) => r.kind), ["permission", "form"]);
+    assert.deepStrictEqual(dialog.state.requests.map((r) => r.id), ["req_one", "form_1"]);
+    const rendered = formatPendingDialog({ requests: dialog.state.requests, selectedIndex: 0, cols: 80, rows: 24 });
+    const text = rendered.rawLines.map(VISIBLE).join("\n");
+    assert.ok(text.includes("edit"), "permission row rendered");
+    assert.ok(text.includes("form: Deploy?"), "form row rendered");
+  });
+
+  test("form rows ignore decision keys (owned, inert)", async () => {
+    const { dialog, spy } = makeUnifiedDialog();
+    await dialog.handleKey("r");
+    await dialog.handleKey("j"); // move onto the form row
+    assert.strictEqual(dialog.state.selectedIndex, 1);
+    for (const key of ["1", "y", "2", "a", "3", "n"]) {
+      assert.strictEqual(await dialog.handleKey(key), true, `key ${JSON.stringify(key)}`);
+    }
+    assert.strictEqual(dialog.state.open, true);
+    assert.strictEqual(spy.replyCalls.length, 0, "no permission reply on a form row");
+    assert.strictEqual(dialog.state.selectedIndex, 1, "selection unchanged");
+  });
+
+  test("permission keys act on the permission row of a unified list", async () => {
+    const { dialog, spy } = makeUnifiedDialog();
+    await dialog.handleKey("r");
+    assert.strictEqual(dialog.state.selectedIndex, 0); // permission row
+    await dialog.handleKey("\r");
+    await settle(() => spy.replyCalls.length > 0);
+    assert.deepStrictEqual(spy.replyCalls[0], { requestId: "req_one", decision: "once" });
+    assert.match(spy.notices[0], /Replied: once to edit/);
+    assert.strictEqual(spy.successCount, 1);
+    assert.strictEqual(dialog.state.open, false);
+  });
+
+  test("Enter on a form row enters the answering sub-flow", async () => {
+    const { dialog } = makeUnifiedDialog();
+    await dialog.handleKey("r");
+    await dialog.handleKey("j"); // move onto the form row
+    await dialog.handleKey("\r"); // Enter on the form row
+    assert.strictEqual(dialog.state.stage, "answer");
+    assert.strictEqual(dialog.state.form.id, "form_1");
+    assert.strictEqual(dialog.state.form.title, "Deploy?");
+    assert.strictEqual(dialog.state.form.fields.length, 2);
+    assert.strictEqual(dialog.state.fieldIndex, 0);
+    assert.strictEqual(dialog.state.optionIndex, -1);
+    assert.deepStrictEqual(dialog.state.answers, {});
+    assert.strictEqual(dialog.state.open, true, "dialog stays open in the answer view");
+    const rendered = formatFormAnswerDialog({
+      form: dialog.state.form,
+      answers: dialog.state.answers,
+      fieldIndex: dialog.state.fieldIndex,
+      optionIndex: dialog.state.optionIndex,
+      cols: 80, rows: 24,
+    });
+    const text = rendered.rawLines.map(VISIBLE).join("\n");
+    assert.ok(text.includes("Deploy?"), "the answer view shows the form title");
+    assert.ok(text.includes("env"), "the answer view shows the first field");
+  });
+
+  test("keys route through applyFormAnswerKey in the answer view", async () => {
+    const { dialog } = makeUnifiedDialog();
+    await dialog.handleKey("r");
+    await dialog.handleKey("j");
+    await dialog.handleKey("\r");
+    // space on the field row is inert
+    await dialog.handleKey(" ");
+    assert.deepStrictEqual(dialog.state.answers, {});
+    // j moves onto the first option row of the selected field
+    await dialog.handleKey("j");
+    assert.strictEqual(dialog.state.optionIndex, 0);
+    // space toggles the option
+    await dialog.handleKey(" ");
+    assert.deepStrictEqual(dialog.state.answers, { env: "prod" });
+  });
+
+  test("o in the list view fires the openCode hook, awaited, and closes silently", async () => {
+    let openCodeCalls = 0;
+    let hookSaw = null;
+    const { dialog, spy } = makeUnifiedDialog({
+      openCode: async () => {
+        openCodeCalls++;
+        hookSaw = { open: dialog.state.open, stage: dialog.state.stage };
+      },
+    });
+    await dialog.handleKey("r");
+    const result = await dialog.handleKey("o");
+    assert.strictEqual(result, true, "o is owned");
+    assert.strictEqual(openCodeCalls, 1, "openCode fired exactly once");
+    assert.deepStrictEqual(hookSaw, { open: true, stage: "list" }, "the hook runs while the dialog is still open");
+    assert.strictEqual(dialog.state.open, false, "the dialog closes silently (stage reset)");
+    assert.strictEqual(dialog.state.stage, "list");
+    assert.strictEqual(spy.cancelCount, 0, "onCancel never fires for openCode");
+    assert.strictEqual(spy.successCount, 0, "onSuccess never fires for openCode");
+    assert.strictEqual(spy.notices.length, 0, "no success notice");
+    assert.strictEqual(dialog.state.open, false);
+  });
+
+  test("o in the answer view fires the same silent hand-off", async () => {
+    const { dialog, spy } = makeUnifiedDialog();
+    await dialog.handleKey("r");
+    await dialog.handleKey("j");
+    await dialog.handleKey("\r"); // enter answer view
+    assert.strictEqual(dialog.state.stage, "answer");
+    const result = await dialog.handleKey("o");
+    assert.strictEqual(result, true);
+    assert.strictEqual(spy.openCodeCount, 1);
+    assert.strictEqual(spy.cancelCount, 0);
+    assert.strictEqual(spy.successCount, 0);
+    assert.strictEqual(dialog.state.open, false);
+    assert.strictEqual(dialog.state.stage, "list");
+  });
+
+  test("Esc in the answer view backs to the list view and discards the draft", async () => {
+    const { dialog, spy } = makeUnifiedDialog();
+    await dialog.handleKey("r");
+    await dialog.handleKey("j");
+    await dialog.handleKey("\r"); // enter answer view
+    await dialog.handleKey("j"); // move onto the first option
+    await dialog.handleKey(" "); // toggle the first option
+    assert.deepStrictEqual(dialog.state.answers, { env: "prod" });
+    await dialog.handleKey("\x1b"); // Esc → back to list
+    assert.strictEqual(dialog.state.open, true);
+    assert.strictEqual(dialog.state.stage, "list", "back on the list view");
+    assert.deepStrictEqual(dialog.state.answers, {}, "draft answers discarded");
+    assert.strictEqual(dialog.state.fieldIndex, 0);
+    assert.strictEqual(dialog.state.optionIndex, -1);
+    assert.strictEqual(dialog.state.selectedIndex, 1, "the form row is still selected");
+    assert.strictEqual(spy.cancelCount, 0, "no onCancel — this is dismiss, not cancel");
+    assert.strictEqual(spy.successCount, 0);
+    // The list view still shows the form row with the same selection
+    assert.ok(dialog.state.requests[1].kind === "form");
+  });
+
+  test("the form-reply lifecycle: answer → replyForm → notice → success → closed", async () => {
+    const { dialog, spy } = makeUnifiedDialog();
+    await dialog.handleKey("r");
+    await dialog.handleKey("j");
+    await dialog.handleKey("\r"); // enter the answer view
+    await dialog.handleKey("j"); // move to first option row
+    await dialog.handleKey(" "); // toggle 'prod'
+    await dialog.handleKey("\r"); // Enter → validate + submit
+    // The reply is fire-and-forget
+    await settle(() => spy.formCalls.length > 0);
+    assert.deepStrictEqual(spy.formCalls[0], { formId: "form_1", answer: { env: "prod" } });
+    await settle(() => spy.notices.length > 0);
+    assert.match(spy.notices[0], /Answered: Deploy\?/);
+    assert.strictEqual(spy.successCount, 1);
+    assert.strictEqual(spy.cancelCount, 0);
+    assert.strictEqual(dialog.state.open, false, "dialog closes after success");
+  });
+
+  test("a failing replyForm keeps the dialog open in the error state", async () => {
+    const { dialog, spy } = makeUnifiedDialog({
+      replyForm: async () => { throw new Error("form submit failed"); },
+    });
+    await dialog.handleKey("r");
+    await dialog.handleKey("j");
+    await dialog.handleKey("\r");
+    await dialog.handleKey("j");
+    await dialog.handleKey(" ");
+    await dialog.handleKey("\r");
+    await settle(() => dialog.state.error !== null);
+    assert.match(dialog.state.error, /form submit failed/);
+    assert.strictEqual(spy.successCount, 0);
+    assert.strictEqual(dialog.state.open, true, "dialog stays open");
+    assert.strictEqual(dialog.state.stage, "answer");
+  });
+
+  test("empty-snapshot open: a snapshot of only malformed form rows does not open", async () => {
+    const { dialog } = makeUnifiedDialog({ requests: [{ kind: "form", id: "", fields: [] }] });
+    assert.strictEqual(await dialog.handleKey("r"), false);
+    assert.strictEqual(dialog.state.open, false);
   });
 });

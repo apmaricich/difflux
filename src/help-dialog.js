@@ -48,7 +48,7 @@ const SHARED_ENTRIES = [
   { key: "v", action: "Toggle select mode" },
   { key: "i", action: "Toggle app mode" },
   { key: "c", action: "Open the commit dialog" },
-  { key: "r", action: "Respond to a pending permission request" },
+  { key: "r", action: "Answer a pending permission or question" },
   { key: "Esc", action: "Exit select/app (clear search in nav)" },
   { key: "q / Ctrl+C", action: "Quit" },
 ];

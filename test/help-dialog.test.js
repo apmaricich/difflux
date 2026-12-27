@@ -148,7 +148,7 @@ describe("formatHelpDialog", () => {
     assert.ok(joined.includes("SHARED"), "SHARED section header present");
     assert.ok(joined.includes("NAV MODE"), "NAV MODE header present");
     assert.ok(joined.includes("Toggle this dialog"), "'?' row present");
-    assert.ok(joined.includes("Respond to a pending permission request"), "'r' row present");
+    assert.ok(joined.includes("Answer a pending permission or question"), "'r' row present");
     assert.ok(joined.includes("Keyboard shortcuts"), "title present");
     assert.ok(!joined.includes("Page Down") && !joined.includes("Page Up"), "no Page Up/Down row");
   });

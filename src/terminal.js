@@ -599,6 +599,29 @@ function sanitizeBannerRequests(raw) {
 }
 
 /**
+ * Normalize a raw form snapshot for the banner row: entries must carry a
+ * usable id (a string, trimmed non-empty); the title normalizes to a trimmed,
+ * sanitized string — a missing, blank or unusable title defaults to
+ * "Questions" (never dropped). Malformed entries are dropped. Never throws.
+ * @param {unknown} raw - Raw forms value from the banner options.
+ * @returns {Array<{id: string, title: string}>}
+ */
+function sanitizeBannerForms(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  const out = [];
+  for (const entry of list) {
+    if (!entry || typeof entry !== "object") continue;
+    const id = typeof entry.id === "string" ? entry.id.trim() : "";
+    if (!id) continue;
+    const title = typeof entry.title === "string" && entry.title.trim()
+      ? sanitizeForTerminal(entry.title).replace(/[\r\n]+/g, " ").trim()
+      : "";
+    out.push({ id, title: title || "Questions" });
+  }
+  return out;
+}
+
+/**
  * Sanitize a raw attached-updated value (epoch milliseconds) for the banner
  * row. Must be a finite number greater than zero — anything else (missing,
  * non-number, non-finite, non-positive) returns null so no timestamp segment
@@ -665,16 +688,20 @@ export function formatAttachedUpdated(epochMs, now) {
  * Build the main-window banner row (the full-width row directly above the
  * footer bar): the attached-session segment (`<icon> <title>` with an optional
  * ` · <pct>%` tail and an optional ` · N subagent(s)` tail), plus — when a
- * pending permission request exists — a "⏸ Permission request · <action>" affordance on the
- * left and the attached segment (dim, no bullet/separator) on the right.
+ * usable pending permission request exists — a "⏸ Permission request · <action>" affordance on the
+ * left and the attached segment (dim, no bullet/separator) on the right —
+ * or, when only pending form/question records remain, a "⏸ Questions · <title>"
+ * affordance on the left instead. A permission request takes priority over a
+ * form/question request (permissions first, questions second), so both
+ * present renders the permission affordance.
  * On the right-hand side of the row there is also the attached session's
  * last-updated timestamp (dim), formatted relative to "now" by
  * formatAttachedUpdated: relative text ("N minutes ago") under one hour,
  * the exact clock time ("h:MM AM/PM") at or beyond one hour, with a
  * ` · M/D/YY` date after the time when the update is not from the same day.
  *
- * Sanitizes the inputs (title / status / pct / subagents / requests / updated), takes the first
- * usable request, measures the right part's width and hands the remaining
+ * Sanitizes the inputs (title / status / pct / subagents / requests / forms / updated), takes the first
+ * usable permission request (preferred) or form/question record, measures the right part's width and hands the remaining
  * width to the left part (the left part always keeps the full column budget
  * minus one gap column — the right part is dropped entirely when that leaves
  * the left nothing). Both parts keep their head and are truncated with a
@@ -685,7 +712,7 @@ export function formatAttachedUpdated(epochMs, now) {
  * terminated with a reset — the same treatment the footer bar gets.
  *
  * No attached title → null (the banner is not rendered). No usable pending
- * request → the attached segment left-aligned and the timestamp right-aligned.
+ * request or form/question record → the attached segment left-aligned and the timestamp right-aligned.
  * Never throws.
  * @param {object|null} [rawOpts] - Banner options.
  * @param {unknown} [opts.attachedTitle] - Raw attached-session title.
@@ -694,6 +721,7 @@ export function formatAttachedUpdated(epochMs, now) {
  * @param {unknown} [opts.attachedSubagents] - Raw attached-session subagent count (integer >= 1, or null/missing → omitted; callers pass whatever raw value and the sanitizer decides).
  * @param {unknown} [opts.attachedUpdatedAt] - Raw attached-session last-updated epoch milliseconds.
  * @param {unknown} [opts.requests] - Raw permission-request snapshot.
+ * @param {unknown} [opts.forms] - Raw form/question snapshot (array of {id: string, title?: string, fields?: ...}; tolerant — non-array input → []; only id + title are used).
  * @param {number} [opts.cols=80] - Visible width budget in columns.
  * @param {number} [opts.now] - "Now" epoch milliseconds (injectable for deterministic tests; defaults to Date.now()).
  * @returns {string|null} The full ANSI line (padded to cols, BG_DEEP-wrapped, reset-terminated), or null when there is no attached title.
@@ -709,6 +737,7 @@ export function buildBannerRow(rawOpts = {}) {
     const attachedUpdatedAt = sanitizeAttachedUpdatedAt(opts.attachedUpdatedAt);
     const cols = Number.isFinite(Number(opts.cols)) ? Math.max(1, Math.floor(Number(opts.cols))) : 80; // eslint-disable-line no-magic-numbers
     const requests = sanitizeBannerRequests(opts.requests);
+    const forms = sanitizeBannerForms(opts.forms);
 
     const attachSegment = buildAttachedSegment(attachedTitle, attachedStatus, attachedContextPct, attachedSubagents);
     const attachedStyled = `${ANSI.FG_DIM}${attachSegment}${BAR_SEG_CLOSE}`;
@@ -729,9 +758,22 @@ export function buildBannerRow(rawOpts = {}) {
       return truncateLineToWidth(`${ANSI.BG_DEEP}${padded}${ANSI.RESET}`, cols);
     };
 
-    // No usable pending request: the attached segment left-aligned, the
-    // timestamp right-aligned (the attached is truncated to leave room).
-    if (requests.length === 0) {
+    // The left-part affordance: a pending permission request takes priority;
+    // a pending form/question renders as the questions affordance only when no
+    // usable permission request remains. Unusable (missing/malformed) inputs
+    // leave leftPart null — the no-affordance path below.
+    let leftPart = null;
+    if (requests.length > 0) {
+      const first = requests[0];
+      leftPart = `${ANSI.YELLOW}${ANSI.BOLD}⏸ Permission request${BAR_SEG_CLOSE}${ANSI.FG_DIM} · ${first.action}${first.resources.length > 0 ? ` · resources: [${first.resources.join(", ")}]` : ""}${BAR_SEG_CLOSE}`;
+    } else if (forms.length > 0) {
+      leftPart = `${ANSI.YELLOW}${ANSI.BOLD}⏸ Questions${BAR_SEG_CLOSE}${ANSI.FG_DIM} · ${forms[0].title}${BAR_SEG_CLOSE}`;
+    }
+
+    // No usable pending request or form/question record: the attached segment
+    // left-aligned, the timestamp right-aligned (the attached is truncated
+    // to leave room).
+    if (leftPart === null) {
       if (!timestampStyled) {
         const left = truncateRightWithEllipsis(attachedStyled, cols, ANSI.BG_DEEP);
         return assemble(left, "");
@@ -747,9 +789,6 @@ export function buildBannerRow(rawOpts = {}) {
         : attachedStyled;
       return assemble(left, timestampStyled);
     }
-
-    const first = requests[0];
-    const leftPart = `${ANSI.YELLOW}${ANSI.BOLD}⏸ Permission request${BAR_SEG_CLOSE}${ANSI.FG_DIM} · ${first.action}${first.resources.length > 0 ? ` · resources: [${first.resources.join(", ")}]` : ""}${BAR_SEG_CLOSE}`;
 
     if (timestampStyled) {
       // The affordance keeps priority on the left; the right side carries
@@ -930,7 +969,7 @@ function normalizeSidebarPayload(raw) {
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, formRequests?: Array<{id: string, title?: string, fields?: Array<object>}>, now?: number|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
  */
 export function renderFrame(content, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
@@ -969,6 +1008,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     attachedSubagents,
     attachedUpdatedAt,
     requests: options && options.permissionRequests,
+    forms: options && options.formRequests,
     cols: dims.cols,
     now: options && options.now,
   });
@@ -1235,7 +1275,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar in place of the "(q to quit)" hint. Sanitized before display.
  * @param {object|null} [search] - Optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor).
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, dot).
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, formRequests?: Array<{id: string, title?: string, fields?: Array<object>}>, now?: number|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, formRequests, dot).
  */
 export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, {
@@ -1248,6 +1288,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     attachedSubagents: options.attachedSubagents,
     attachedUpdatedAt: options.attachedUpdatedAt,
     permissionRequests: options.permissionRequests,
+    formRequests: options.formRequests,
     notice,
     search,
     dot: options.dot,
@@ -1264,7 +1305,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, dot).
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, formRequests?: Array<{id: string, title?: string, fields?: Array<object>}>, now?: number|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, formRequests, dot).
  */
 export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, { ...options, sidebar, dot: options.dot });

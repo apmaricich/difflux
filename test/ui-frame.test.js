@@ -632,6 +632,49 @@ describe("renderUiFrame banner row", () => {
     assert.strictEqual(plain.length, 80, "padded exactly to cols");
   });
 
+  test("formRequests reach the banner — the questions affordance renders left of the attached segment", () => {
+    setDims(10, 100);
+    const content = "line1\nline2";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", {
+        mode: "app",
+        attachedTitle: "My Session",
+        attachedStatus: "pending",
+        formRequests: [{ id: "frm_1", title: "Confirm deploy", fields: [] }],
+      });
+    });
+    const banner = bannerFrom(writes, 10);
+    assert(banner !== null, "the banner row is shown");
+    const plain = stripAnsi(banner);
+    assert(plain.includes("⏸ Questions"), `affordance prefix: ${plain}`);
+    assert(plain.includes("Confirm deploy"), "the form title renders");
+    assert(plain.includes("My Session"), "attached segment kept right of the affordance");
+    assert(!plain.includes("Permission request"), "no permission affordance");
+    assert(banner.includes(`${YELLOW}${BOLD}⏸ Questions`), "prefix is yellow + bold");
+  });
+
+  test("permissionRequests keep priority over formRequests in the banner", () => {
+    setDims(10, 100);
+    const content = "line1\nline2";
+    const state = { scrollOffset: 0, cursor: 0, lineCount: 2 };
+    const writes = captureWrites(() => {
+      renderUiFrame(content, [], state, "fix: bug", null, "myrepo", "main", {
+        mode: "app",
+        attachedTitle: "My Session",
+        attachedStatus: "pending",
+        permissionRequests: [{ id: "req_1", action: "bash", resources: ["git status"] }],
+        formRequests: [{ id: "frm_1", title: "Confirm deploy", fields: [] }],
+      });
+    });
+    const banner = bannerFrom(writes, 10);
+    assert(banner !== null, "the banner row is shown");
+    const plain = stripAnsi(banner);
+    assert(plain.includes("Permission request"), `permission affordance wins: ${plain}`);
+    assert(plain.includes("bash"), "the permission action renders");
+    assert(!plain.includes("Questions"), "no questions affordance");
+  });
+
   test("crowded row keeps the affordance prefix and never exceeds the column budget", () => {
     setDims(10, 60);
     const content = "line1\nline2\nline3";

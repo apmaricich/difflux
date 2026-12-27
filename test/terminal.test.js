@@ -1,6 +1,6 @@
 import { describe, test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert";
-import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans, padFilledLineToWidth, padFilledLinesToWidth, buildBannerRow, lineVisibleWidth, formatAttachedUpdated, sanitizeAttachedUpdatedAt } from "../src/terminal.js";
+import { getTerminalDimensions, formatTopStatusBar, truncateLineToWidth, highlightLine, maxHorizontalOffset, renderWatchFrame, applyMatchSpans, padFilledLineToWidth, padFilledLinesToWidth, buildBannerRow, lineVisibleWidth, formatAttachedUpdated, sanitizeAttachedUpdatedAt, sanitizeAttachedSubagentCount } from "../src/terminal.js";
 
 describe("getTerminalDimensions", () => {
   let originalLines;
@@ -1379,6 +1379,104 @@ describe("buildBannerRow crowded", () => {
       });
       assert(row === null || lineVisibleWidth(row) <= cols, `cols ${cols}: ${lineVisibleWidth(row)}`);
     }
+  });
+});
+
+describe("buildBannerRow subagents", () => {
+  const stripAnsi = (s) => s.replace(/\x1b\[[0-9;]*m/g, "");
+  const NOW = new Date(2026, 11, 26, 12, 0, 0).getTime();
+
+  test("appends the subagent tail after the pct (singular and plural)", () => {
+    const row = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "active", attachedContextPct: 51, attachedSubagents: 1, cols: 80 });
+    const plain = stripAnsi(row);
+    assert(plain.includes("▶ My Session · 51% · 1 subagent"), `singular tail: ${plain}`);
+    assert(!plain.includes("1 subagents"), "singular, not plural");
+
+    const row2 = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "active", attachedSubagents: 2, cols: 80 });
+    const plain2 = stripAnsi(row2);
+    assert(plain2.includes("2 subagents"), `plural tail: ${plain2}`);
+
+    const row3 = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "active", attachedSubagents: 4, cols: 80 });
+    const plain3 = stripAnsi(row3);
+    assert(plain3.includes("4 subagents"), `three+ subagents: ${plain3}`);
+  });
+
+  test("tail omitted when the count is 0, invalid, missing or unusable", () => {
+    for (const bad of [0, -1, 1.5, "3", NaN, Infinity, "nope", null, undefined, ""]) {
+      const row = buildBannerRow({ attachedTitle: "My Session", attachedStatus: "active", attachedSubagents: bad, cols: 80 });
+      const plain = stripAnsi(row);
+      assert(plain.includes("My Session"), `attached segment survives: ${plain}`);
+      assert(!plain.includes("subagent"), `bad value ${String(bad)} omits the tail: ${plain}`);
+    }
+  });
+
+  test("pending: affordance left, attached segment with the subagent tail on the right", () => {
+    const row = buildBannerRow({
+      attachedTitle: "My Session",
+      attachedStatus: "pending",
+      attachedSubagents: 2,
+      cols: 80,
+      requests: [{ id: "req_1", action: "bash" }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("Permission request"), `affordance: ${plain}`);
+    assert(plain.includes("My Session · 2 subagents"), `attached segment with tail: ${plain}`);
+    assert(plain.indexOf("My Session") > plain.indexOf("Permission request"), "attached segment is right of the affordance");
+  });
+
+  test("crowded: long title + pct + count + timestamp never exceeds cols (no crash)", () => {
+    const row = buildBannerRow({
+      attachedTitle: "A very long attached session title that leaves no room for anything",
+      attachedStatus: "active",
+      attachedContextPct: 99,
+      attachedSubagents: 4,
+      attachedUpdatedAt: NOW - 5 * 60000,
+      cols: 40,
+      now: NOW,
+      requests: [{ id: "req_1", action: "bash", resources: ["git status"] }],
+    });
+    const plain = stripAnsi(row);
+    assert(plain.includes("Permission request"), `affordance survives: ${plain}`);
+    assert(plain.includes("5 minutes ago"), `timestamp survives: ${plain}`);
+    assert(lineVisibleWidth(row) <= 40, "never wider than cols");
+  });
+
+  test("crowded: never exceeds cols even at the tight end", () => {
+    for (const cols of [10, 20, 40, 80]) {
+      const row = buildBannerRow({
+        attachedTitle: "A".repeat(200),
+        attachedStatus: "active",
+        attachedContextPct: 99,
+        attachedSubagents: 7,
+        attachedUpdatedAt: NOW - 5 * 60000,
+        cols,
+        now: NOW,
+        requests: [{ id: "req_1", action: "B".repeat(100), resources: ["c".repeat(50)] }],
+      });
+      assert(row === null || lineVisibleWidth(row) <= cols, `cols ${cols}: ${lineVisibleWidth(row)}`);
+    }
+  });
+});
+
+describe("sanitizeAttachedSubagentCount", () => {
+  test("accepts integers >= 1", () => {
+    assert.strictEqual(sanitizeAttachedSubagentCount(1), 1);
+    assert.strictEqual(sanitizeAttachedSubagentCount(3), 3);
+    assert.strictEqual(sanitizeAttachedSubagentCount(1000), 1000);
+  });
+
+  test("rejects 0, negatives, non-integers, non-numbers and the non-finite", () => {
+    assert.strictEqual(sanitizeAttachedSubagentCount(0), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount(-1), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount(1.5), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount("3"), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount(NaN), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount(Infinity), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount(-Infinity), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount(null), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount(undefined), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount({}), null);
+    assert.strictEqual(sanitizeAttachedSubagentCount("nope"), null);
   });
 });
 

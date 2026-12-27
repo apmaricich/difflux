@@ -2,7 +2,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert";
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, parseSessionUpdated, getSessionStatus, parsePermissionRequestList, replyToPermission } from "../src/opencode.js";
+import { parseSessions, listSessions, sendPrompt, createOpencodeSession, launchOpencode, parsePermissionRequests, parseContextUsage, parseSessionUpdated, getSessionStatus, parsePermissionRequestList, parseSubagentCount, replyToPermission } from "../src/opencode.js";
 
 // A realistic payload in the shape captured from `opencode api get /api/session`:
 // { data: [ ... ] } with top-level sessions (no parentID) and child sessions.
@@ -686,10 +686,124 @@ describe("parsePermissionRequestList", () => {
   });
 });
 
+describe("parseSubagentCount", () => {
+  test("bare-array payload: counts only records whose parentID is the parent and whose id is active", () => {
+    const count = parseSubagentCount(
+      JSON.stringify([
+        { id: "ses_child_1", parentID: "ses_parent" },
+        { id: "ses_child_2", parentID: "ses_parent" },
+        { id: "ses_child_3", parentID: "ses_parent" },
+      ]),
+      new Set(["ses_child_1", "ses_child_3"]),
+      "ses_parent",
+    );
+    assert.strictEqual(count, 2, "both active children are counted");
+  });
+
+  test("data-array payload: the { data: [...] } shape parses the same way", () => {
+    const count = parseSubagentCount(
+      JSON.stringify({
+        data: [
+          { id: "ses_child_1", parentID: "ses_parent" },
+          { id: "ses_child_2", parentID: "ses_parent" },
+        ],
+      }),
+      ["ses_child_2"],
+      "ses_parent",
+    );
+    assert.strictEqual(count, 1, "the one active child is counted");
+  });
+
+  test("parentID exact-match filter: records with a different parentID are excluded; blank parentID is excluded", () => {
+    const count = parseSubagentCount(
+      JSON.stringify({
+        data: [
+          { id: "ses_child_1", parentID: "ses_parent" },
+          { id: "ses_child_2", parentID: "ses_other_parent" },
+          { id: "ses_child_3", parentID: "  " },
+          { id: "ses_child_4" },
+        ],
+      }),
+      new Set(["ses_child_1", "ses_child_2", "ses_child_3", "ses_child_4"]),
+      "ses_parent",
+    );
+    assert.strictEqual(count, 1, "only the record with the exact parentID is counted");
+  });
+
+  test("activeIds as a Set and as an array of strings", () => {
+    const payload = JSON.stringify({
+      data: [
+        { id: "ses_child_1", parentID: "ses_parent" },
+        { id: "ses_child_2", parentID: "ses_parent" },
+      ],
+    });
+    assert.strictEqual(parseSubagentCount(payload, new Set(["ses_child_1"]), "ses_parent"), 1, "Set active ids");
+    assert.strictEqual(parseSubagentCount(payload, ["ses_child_1"], "ses_parent"), 1, "array active ids");
+    assert.strictEqual(parseSubagentCount(payload, [], "ses_parent"), 0, "empty array → 0");
+  });
+
+  test("records with a missing/blank id are never counted even in the active set", () => {
+    const count = parseSubagentCount(
+      JSON.stringify({
+        data: [
+          { id: "ses_child_1", parentID: "ses_parent" },
+          { id: "   ", parentID: "ses_parent" },
+          { id: 42, parentID: "ses_parent" },
+          { parentID: "ses_parent" },
+        ],
+      }),
+      new Set(["ses_child_1", "   ", "42"]),
+      "ses_parent",
+    );
+    assert.strictEqual(count, 1, "only the record with a usable id is counted");
+  });
+
+  test("malformed JSON / non-array data / non-object entries → 0", () => {
+    assert.strictEqual(parseSubagentCount("definitely not json", new Set(["ses_child_1"]), "ses_parent"), 0);
+    assert.strictEqual(parseSubagentCount(JSON.stringify({ data: "nope" }), new Set(["ses_child_1"]), "ses_parent"), 0);
+    assert.strictEqual(parseSubagentCount(JSON.stringify({ data: [1, 2, 3] }), new Set(["ses_child_1"]), "ses_parent"), 0);
+    assert.strictEqual(parseSubagentCount(JSON.stringify([1, 2, 3]), new Set(["ses_child_1"]), "ses_parent"), 0);
+  });
+
+  test("null/blank/unparseable input → 0", () => {
+    assert.strictEqual(parseSubagentCount(undefined, new Set(["ses_child_1"]), "ses_parent"), 0);
+    assert.strictEqual(parseSubagentCount(null, new Set(["ses_child_1"]), "ses_parent"), 0);
+    assert.strictEqual(parseSubagentCount("", new Set(["ses_child_1"]), "ses_parent"), 0);
+    assert.strictEqual(parseSubagentCount("   ", new Set(["ses_child_1"]), "ses_parent"), 0);
+  });
+
+  test("blank/missing parentID → 0", () => {
+    const payload = JSON.stringify({ data: [{ id: "ses_child_1", parentID: "ses_parent" }] });
+    assert.strictEqual(parseSubagentCount(payload, new Set(["ses_child_1"]), ""), 0);
+    assert.strictEqual(parseSubagentCount(payload, new Set(["ses_child_1"]), "   "), 0);
+    assert.strictEqual(parseSubagentCount(payload, new Set(["ses_child_1"]), undefined), 0);
+    assert.strictEqual(parseSubagentCount(payload, new Set(["ses_child_1"]), null), 0);
+    assert.strictEqual(parseSubagentCount(payload, new Set(["ses_child_1"]), 42), 0);
+  });
+
+  test("non-string activeIds argument → treated as empty → 0", () => {
+    const payload = JSON.stringify({ data: [{ id: "ses_child_1", parentID: "ses_parent" }] });
+    assert.strictEqual(parseSubagentCount(payload, "ses_child_1", "ses_parent"), 0);
+    assert.strictEqual(parseSubagentCount(payload, 42, "ses_parent"), 0);
+  });
+});
+
 describe("getSessionStatus", () => {
   const cannedRecord = () => JSON.stringify({ data: { id: "ses_x", time: { created: 1000, updated: 1739653800000 } } });
 
-  function makeExec({ activeOutput, activeError, permOutput, permError, formOutput, formError, usageOutput, usageError, recordOutput, recordError, calls = [] } = {}) {
+  // The children route is keyed off the parentID param, which the server
+  // ignores — the client-side filter (parentID exact match + active set) is
+  // what actually counts. Records are built for the queried session so every
+  // existing test exercises the new subagents field with a realistic payload.
+  const defaultChildren = (parentID) => JSON.stringify({
+    data: [
+      { id: "ses_child_1", parentID },
+      { id: "ses_child_2", parentID },
+      { id: "ses_child_3", parentID: "ses_other" },
+    ],
+  });
+
+  function makeExec({ activeOutput, activeError, permOutput, permError, formOutput, formError, usageOutput, usageError, recordOutput, recordError, childrenOutput, childrenError, calls = [] } = {}) {
     return async (args) => {
       calls.push(args.join(" "));
       const joined = args.join(" ");
@@ -708,6 +822,12 @@ describe("getSessionStatus", () => {
       if (joined.includes("/context/usage")) {
         if (usageError) throw usageError;
         return usageOutput ?? JSON.stringify({ data: { window: { measured: 50000, limit: 100000 } } });
+      }
+      if (joined.includes("parentID=")) {
+        if (childrenError) throw childrenError;
+        if (childrenOutput) return childrenOutput;
+        const parent = (joined.match(/--param parentID=([^\s]+)/) || [])[1] ?? "";
+        return defaultChildren(parent);
       }
       if (joined.includes("/api/session/")) {
         if (recordError) throw recordError;
@@ -761,7 +881,7 @@ describe("getSessionStatus", () => {
     const calls = [];
     const execImpl = makeExec({ calls });
     const result = await getSessionStatus("ses_idle", { execImpl });
-    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50, permissionRequests: [], updated: 1739653800000 });
+    assert.deepStrictEqual(result, { status: "inactive", contextPct: 50, permissionRequests: [], updated: 1739653800000, subagents: 0 });
     assert(calls.some((c) => c.includes("/context/usage")), "context usage called");
   });
 
@@ -947,6 +1067,57 @@ describe("getSessionStatus", () => {
     assert.strictEqual(result.status, "active");
     assert.strictEqual(result.updated, 1739653800000);
     assert(calls.some((c) => c === "api get /api/session/ses_on"), "session record call made");
+  });
+
+  test("children fetch fulfilled → subagents counts only the active children", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      activeOutput: JSON.stringify({ data: { ses_on: { type: "running" }, ses_child_1: { type: "running" }, ses_child_2: { type: "running" } } }),
+      childrenOutput: JSON.stringify({
+        data: [
+          { id: "ses_child_1", parentID: "ses_on" },
+          { id: "ses_child_2", parentID: "ses_on" },
+          { id: "ses_child_3", parentID: "ses_on" },
+          { id: "ses_child_4", parentID: "ses_other" },
+        ],
+      }),
+    });
+    const result = await getSessionStatus("ses_on", { execImpl });
+    assert.strictEqual(result.status, "active");
+    assert.strictEqual(result.subagents, 2, "only the two active children are counted (ses_child_3 inactive, ses_child_4 wrong parent)");
+    assert(calls.some((c) => c.includes("/api/session") && c.includes("parentID=ses_on")), "children fetch made with parentID=<session>");
+  });
+
+  test("children fetch rejected → subagents null, status/contextPct/updated still resolved", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      childrenError: new Error("children endpoint broken"),
+    });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.strictEqual(result.contextPct, 50);
+    assert.strictEqual(result.updated, 1739653800000);
+    assert.strictEqual(result.subagents, null, "a rejected children fetch degrades to null");
+    assert(calls.some((c) => c.includes("/api/session") && c.includes("parentID=ses_idle")), "children fetch still attempted");
+  });
+
+  test("children payload with no matching children → subagents 0", async () => {
+    const calls = [];
+    const execImpl = makeExec({
+      calls,
+      childrenOutput: JSON.stringify({
+        data: [
+          { id: "ses_child_1", parentID: "ses_other" },
+          { id: "ses_child_2", parentID: "  " },
+          { id: "ses_child_3" },
+        ],
+      }),
+    });
+    const result = await getSessionStatus("ses_idle", { execImpl });
+    assert.strictEqual(result.status, "inactive");
+    assert.strictEqual(result.subagents, 0, "no children match the queried session");
   });
 });
 

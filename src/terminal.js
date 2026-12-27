@@ -508,6 +508,21 @@ function sanitizeAttachedContextPct(value) {
 }
 
 /**
+ * Sanitize the attached-session subagent count for the banner row. Must be
+ * an integer >= 1 — anything else (missing, non-number, non-finite,
+ * non-integer, zero or negative) returns null so the tail is omitted. Never
+ * throws.
+ * @param {unknown} value - Raw attached subagent count.
+ * @returns {number|null} Integer >= 1, or null.
+ */
+export function sanitizeAttachedSubagentCount(value) {
+  if (typeof value !== "number") return null;
+  if (!Number.isInteger(value)) return null;
+  if (value < 1) return null;
+  return value;
+}
+
+/**
  * Build the icon prefix for an attached-session segment. The glyph is
  * wrapped in the state's color and closed with BAR_SEG_CLOSE (reset + re-assert
  * the deep background), then the segment's surrounding dim is re-asserted so
@@ -528,20 +543,24 @@ function attachedIconFor(status) {
  * Build the attached-session segment text (sans the surrounding dim wrap,
  * which is added by the caller like every other left segment):
  * `<icon> <title>` with an optional ` · <pct>%` tail appended after
- * the title. The icon (when present) renders before the title;
- * the pct is appended only when a valid integer 0..100 is present. The
+ * the title and an optional ` · N subagent(s)` tail appended after the pct.
+ * The icon (when present) renders before the title;
+ * the pct is appended only when a valid integer 0..100 is present, and the
+ * subagent tail only when a valid integer >= 1 is present. The
  * caller omits the segment entirely when the title is blank, so neither icon
  * nor pct ever appears without a title. Never throws.
  * @param {string} title - Sanitized attached title (non-empty).
  * @param {"active"|"pending"|"inactive"|null} status - Sanitized attached status.
  * @param {number|null} pct - Sanitized context percentage (0..100) or null.
+ * @param {number|null} [subagentCount=null] - Sanitized subagent count (integer >= 1) or null.
  * @returns {string} Segment text.
  */
-function buildAttachedSegment(title, status, pct) {
+function buildAttachedSegment(title, status, pct, subagentCount = null) {
   const icon = attachedIconFor(status);
   const iconPrefix = icon ? `${icon} ` : "";
   const pctPart = pct !== null ? ` · ${pct}%` : "";
-  return `${iconPrefix}${title}${pctPart}`;
+  const subagentPart = subagentCount !== null ? ` · ${subagentCount} ${subagentCount === 1 ? "subagent" : "subagents"}` : "";
+  return `${iconPrefix}${title}${pctPart}${subagentPart}`;
 }
 
 /**
@@ -644,8 +663,9 @@ export function formatAttachedUpdated(epochMs, now) {
 
 /**
  * Build the main-window banner row (the full-width row directly above the
- * footer bar): the attached-session segment, plus — when a pending permission
- * request exists — a "⏸ Permission request · <action>" affordance on the
+ * footer bar): the attached-session segment (`<icon> <title>` with an optional
+ * ` · <pct>%` tail and an optional ` · N subagent(s)` tail), plus — when a
+ * pending permission request exists — a "⏸ Permission request · <action>" affordance on the
  * left and the attached segment (dim, no bullet/separator) on the right.
  * On the right-hand side of the row there is also the attached session's
  * last-updated timestamp (dim), formatted relative to "now" by
@@ -653,7 +673,7 @@ export function formatAttachedUpdated(epochMs, now) {
  * the exact clock time ("h:MM AM/PM") at or beyond one hour, with a
  * ` · M/D/YY` date after the time when the update is not from the same day.
  *
- * Sanitizes the inputs (title / status / pct / requests / updated), takes the first
+ * Sanitizes the inputs (title / status / pct / subagents / requests / updated), takes the first
  * usable request, measures the right part's width and hands the remaining
  * width to the left part (the left part always keeps the full column budget
  * minus one gap column — the right part is dropped entirely when that leaves
@@ -671,6 +691,7 @@ export function formatAttachedUpdated(epochMs, now) {
  * @param {unknown} [opts.attachedTitle] - Raw attached-session title.
  * @param {unknown} [opts.attachedStatus] - Raw attached-session status.
  * @param {unknown} [opts.attachedContextPct] - Raw attached-session context percentage.
+ * @param {unknown} [opts.attachedSubagents] - Raw attached-session subagent count (integer >= 1, or null/missing → omitted; callers pass whatever raw value and the sanitizer decides).
  * @param {unknown} [opts.attachedUpdatedAt] - Raw attached-session last-updated epoch milliseconds.
  * @param {unknown} [opts.requests] - Raw permission-request snapshot.
  * @param {number} [opts.cols=80] - Visible width budget in columns.
@@ -684,11 +705,12 @@ export function buildBannerRow(rawOpts = {}) {
     if (!attachedTitle) return null;
     const attachedStatus = sanitizeAttachedStatus(opts.attachedStatus);
     const attachedContextPct = sanitizeAttachedContextPct(opts.attachedContextPct);
+    const attachedSubagents = sanitizeAttachedSubagentCount(opts.attachedSubagents);
     const attachedUpdatedAt = sanitizeAttachedUpdatedAt(opts.attachedUpdatedAt);
     const cols = Number.isFinite(Number(opts.cols)) ? Math.max(1, Math.floor(Number(opts.cols))) : 80; // eslint-disable-line no-magic-numbers
     const requests = sanitizeBannerRequests(opts.requests);
 
-    const attachSegment = buildAttachedSegment(attachedTitle, attachedStatus, attachedContextPct);
+    const attachSegment = buildAttachedSegment(attachedTitle, attachedStatus, attachedContextPct, attachedSubagents);
     const attachedStyled = `${ANSI.FG_DIM}${attachSegment}${BAR_SEG_CLOSE}`;
 
     // The timestamp on the right-hand side. Omitted entirely when there is
@@ -843,6 +865,12 @@ function normalizeSidebarPayload(raw) {
  *   0..100, or null/undefined); when a valid integer is present a ` · <pct>%` tail is
  *   appended after the title inside the same segment. Out-of-range, non-integer or
  *   non-finite values are dropped (no tail). Never shown without a title.
+ * - `attachedSubagents`: an optional attached-session subagent count (integer >= 1,
+ *   or null/undefined); when a valid integer is present a ` · N subagent(s)` tail is
+ *   appended after the title (and the pct, when present) inside the same segment —
+ *   singular "subagent" for exactly 1, plural "subagents" otherwise. Missing, zero,
+ *   negative, non-integer or non-finite values are dropped (no tail). Never shown
+ *   without a title.
  * - `attachedUpdatedAt`: an optional attached-session last-updated epoch
  *   milliseconds (integer, > 0, or null/undefined); when a valid value is present
  *   a dim timestamp renders right-aligned in the banner row (the relative
@@ -902,7 +930,7 @@ function normalizeSidebarPayload(raw) {
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, notice?: string|null, search?: object|null, sidebar?: Array<object>|{lines?: Array<object>, highlightedIndex?: number, scrollOffset?: number}|null, sidebarWidth?: number, dot?: boolean}} [options] - Options driving the render; see above. `dot` (default true) toggles the green dot in the top status bar; explicit false disables it.
  */
 export function renderFrame(content, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   const wrap = Boolean(options && options.wrap);
@@ -914,6 +942,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
   const attachedTitle = sanitizeAttachedTitle(options && options.attachedTitle);
   const attachedStatus = sanitizeAttachedStatus(options && options.attachedStatus);
   const attachedContextPct = sanitizeAttachedContextPct(options && options.attachedContextPct);
+  const attachedSubagents = sanitizeAttachedSubagentCount(options && options.attachedSubagents);
   const attachedUpdatedAt = sanitizeAttachedUpdatedAt(options && options.attachedUpdatedAt);
   const notice = options && options.notice !== undefined && options.notice !== null ? options.notice : null;
   const search = options && options.search !== undefined && options.search !== null ? options.search : null;
@@ -937,6 +966,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
     attachedTitle,
     attachedStatus,
     attachedContextPct,
+    attachedSubagents,
     attachedUpdatedAt,
     requests: options && options.permissionRequests,
     cols: dims.cols,
@@ -1205,7 +1235,7 @@ export function renderFrame(content, state, commitMessage, summary = null, folde
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
  * @param {string} [notice] - Optional transient notice shown right-aligned in the bottom status bar in place of the "(q to quit)" hint. Sanitized before display.
  * @param {object|null} [search] - Optional search argument ({ query, open, error, matches, counter }, as built by searchArgumentFor).
- * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedUpdatedAt, permissionRequests, dot).
+ * @param {{wrap?: boolean, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, dot?: boolean}} [options] - Optional flags forwarded to renderFrame (wrap, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, dot).
  */
 export function renderWatchFrame(content, state, commitMessage, summary = null, folderName, branchName, notice = null, search = null, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, {
@@ -1215,6 +1245,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
     attachedTitle: options.attachedTitle,
     attachedStatus: options.attachedStatus,
     attachedContextPct: options.attachedContextPct,
+    attachedSubagents: options.attachedSubagents,
     attachedUpdatedAt: options.attachedUpdatedAt,
     permissionRequests: options.permissionRequests,
     notice,
@@ -1233,7 +1264,7 @@ export function renderWatchFrame(content, state, commitMessage, summary = null, 
  * @param {string} [summary] - Optional diff summary shown in the top status bar.
  * @param {string} folderName - Name of the folder the command was run within.
  * @param {string} [branchName] - Optional git branch name shown left-aligned in the bottom status bar.
- * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedUpdatedAt, permissionRequests, dot).
+ * @param {{wrap?: boolean, sidebarWidth?: number, notice?: string|null, search?: object|null, mode?: string, selection?: {start: number, end: number}|null, attachedTitle?: string|null, attachedStatus?: string|null, attachedContextPct?: number|null, attachedSubagents?: number|null, attachedUpdatedAt?: number|null, permissionRequests?: Array<{id: string, action?: string, resources?: string[], message?: string}>, now?: number|null, dot?: boolean}} [options] - Options forwarded to renderFrame (wrap, sidebarWidth, notice, search, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, dot).
  */
 export function renderUiFrame(content, sidebar, state, commitMessage, summary = null, folderName, branchName, options = {}) {
   return renderFrame(content, state, commitMessage, summary, folderName, branchName, { ...options, sidebar, dot: options.dot });

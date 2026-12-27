@@ -717,11 +717,16 @@ describe("attached session status poll", () => {
   }
 
   // Recording exec: the picker's list/active calls plus the status poll's
-  // active/permission/form/context-usage/session-record calls, all canned.
-  // `canned`: { activePayload, permissionPayload?, formPayload?, measured, updatedMs? }.
+  // active/permission/form/context-usage/session-record/children calls, all
+  // canned. `canned`: { activePayload, permissionPayload?, formPayload?,
+  // measured, updatedMs?, updatedById?, childrenPayload?, childrenError? }.
   // The session record (`GET /api/session/<id>`) carries `updatedMs`
   // (default 5 minutes before this call) and is what the banner renders as
-  // the right-hand timestamp.
+  // the right-hand timestamp. The children fetch (`/api/session` with a
+  // parentID filter) returns `childrenPayload` when given — otherwise it
+  // falls through to the list payload, whose records carry no parentID, so
+  // the parsed count is 0. A truthy `childrenError` rejects the call, which
+  // the status poll turns into a null subagents count.
   function statusExec(tmpDir, canned, calls) {
     return async (args) => {
       const joined = args.join(" ");
@@ -732,6 +737,14 @@ describe("attached session status poll", () => {
       if (joined.includes("/reply")) return JSON.stringify({ ok: true });
       if (joined.includes("/permission")) return canned.permissionPayload ?? JSON.stringify({ data: [] });
       if (joined.includes("/form")) return canned.formPayload ?? JSON.stringify({ data: [] });
+      // The children fetch — keyed on the parentID=<id> filter (the picker's
+      // list call carries `parentID=null` and is deliberately not matched).
+      if (joined.includes("parentID=") && !joined.includes("parentID=null")) {
+        if (canned.childrenError) throw new Error("children fetch failed");
+        if (canned.childrenPayload !== undefined) return canned.childrenPayload;
+        // Fall through — the list payload's records carry no parentID, so
+        // the parsed count is 0.
+      }
       if (joined.includes("/api/session/active")) return canned.activePayload;
       if (joined.includes("/api/session/")) {
         const id = joined.split("/api/session/")[1]?.trim() ?? "";
@@ -765,13 +778,13 @@ describe("attached session status poll", () => {
 
   // Open the picker over a fresh session and attach the running session.
   // Returns the parts the test needs; the caller owns cap.restore().
-  async function attachRunningSession({ activePayload, permissionPayload, formPayload, measured, statusIntervalMs = 60000, updatedMs, updatedById, intervalMs, getNow }) {
+  async function attachRunningSession({ activePayload, permissionPayload, formPayload, measured, statusIntervalMs = 60000, updatedMs, updatedById, childrenPayload, childrenError, intervalMs, getNow }) {
     const calls = [];
     const { session, fakes, frames } = await makeSession({
       ioOverrides: (dir) => ({
         statusIntervalMs,
         intervalMs,
-        opencodeExecImpl: statusExec(dir, { activePayload, permissionPayload, formPayload, measured, updatedMs, updatedById }, calls),
+        opencodeExecImpl: statusExec(dir, { activePayload, permissionPayload, formPayload, measured, updatedMs, updatedById, childrenPayload, childrenError }, calls),
         ...(typeof getNow === "function" ? { getNow } : {}),
       }),
     });
@@ -1101,6 +1114,101 @@ describe("attached session status poll", () => {
       const lastFrame = frames[frames.length - 1];
       assert.strictEqual(lastFrame.now, now, "the re-render used the advanced clock");
       assert.strictEqual(lastFrame.attachedUpdatedAt, epoch, "the epoch is unchanged");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("attach with canned children — the frame carries the active children count", async () => {
+    const { session, frames, cap, calls } = await attachRunningSession({
+      activePayload: JSON.stringify({
+        data: {
+          ses_running: { type: "running" },
+          child_active_1: { type: "running" },
+          child_active_3: { type: "running" },
+        },
+      }),
+      measured: 50000,
+      childrenPayload: JSON.stringify({
+        data: [
+          { id: "child_active_1", parentID: "ses_running" },
+          { id: "child_idle", parentID: "ses_running" },
+          { id: "child_active_3", parentID: "ses_running" },
+          { id: "child_other", parentID: "ses_idle" },
+        ],
+      }),
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedSubagents === 2, 100);
+      assert.strictEqual(session.getScrollState().attachedSubagents, 2, "the running children count landed");
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.attachedSubagents, 2, "the last frame carries the count");
+      assert.ok(calls.some((c) => c.includes("parentID=ses_running")), "the children fetch was made");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("session replace resets the subagent count, then the new session's count lands", async () => {
+    const { session, fakes, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({
+        data: {
+          ses_running: { type: "running" },
+          child_active_1: { type: "running" },
+        },
+      }),
+      measured: 50000,
+      childrenPayload: JSON.stringify({
+        data: [
+          { id: "child_active_1", parentID: "ses_running" },
+          { id: "child_idle", parentID: "ses_running" },
+        ],
+      }),
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedSubagents === 1, 100);
+      assert.strictEqual(session.getScrollState().attachedTitle, "Running session");
+
+      // Replace the running session with the idle one via the picker.
+      await sendKey(fakes, "i"); // nav → app
+      cap.chunks.length = 0;
+      await sendKey(fakes, "a"); // app mode: open the picker
+      await waitFor(() => cap.chunks.join("").includes("Running session"), 100);
+      await sendKey(fakes, "j"); // move the selection to the idle session
+      const framesBeforeReplace = frames.length;
+      await sendKey(fakes, "\r"); // attach the idle session
+      await waitFor(() => session.getScrollState().attachedTitle === "Idle session", 100);
+
+      assert.ok(
+        frames.slice(framesBeforeReplace).some(
+          (f) => f.attachedTitle === "Idle session" && f.attachedSubagents === null,
+        ),
+        "the reset render carried a null subagent count",
+      );
+
+      // The new session's children call returns the same canned payload, but
+      // the records carry parentID "ses_running" — no records match
+      // parentID "ses_idle", so the count lands as 0.
+      await waitFor(() => session.getScrollState().attachedSubagents === 0, 100);
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.attachedTitle, "Idle session");
+      assert.strictEqual(lastFrame.attachedSubagents, 0, "the new session's count landed");
+    } finally {
+      cap.restore();
+    }
+  });
+
+  test("children fetch rejected — the subagent count stays null", async () => {
+    const { session, frames, cap } = await attachRunningSession({
+      activePayload: JSON.stringify({ data: { ses_running: { type: "running" } } }),
+      measured: 50000,
+      childrenError: true,
+    });
+    try {
+      await waitFor(() => session.getScrollState().attachedStatus === "active", 100);
+      assert.strictEqual(session.getScrollState().attachedSubagents, null, "no count without a fulfilled children fetch");
+      const lastFrame = frames[frames.length - 1];
+      assert.strictEqual(lastFrame.attachedSubagents, null, "the last frame carries no count");
     } finally {
       cap.restore();
     }

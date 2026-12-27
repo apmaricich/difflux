@@ -50,7 +50,7 @@ import {
  * @param {() => number} options.view.mainCols - Main-pane column budget.
  * @param {(content: string, dims: {rows: number, cols: number}, scrollState: object, bannerRows?: number) => void} [options.view.afterNormalize] - Optional hook called by normalizeScroll after normalizeScrollState runs. The 4th argument is the number of banner rows the view must reserve (integer >= 0; missing/malformed is treated as 0) — the same value normalizeScrollState and the page-key rows use.
  * @param {(ctx: {ignoreFn: Function}) => Promise<{content: string, summary: string, commitMessage: string, branchName: string, sidebarText?: string|null, model?: Array}>} options.view.buildContent - The refresh body; returns the next content + commit/branch/sidebar.
- * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedUpdatedAt, permissionRequests, now, dot }.
+ * @param {(frame: object) => void} options.view.renderFrame - The per-view frame call. frame = { content, scrollState, commitMessage, summary, folderName, branchName, notice, searchArg, mode, selection, attachedTitle, attachedStatus, attachedContextPct, attachedSubagents, attachedUpdatedAt, permissionRequests, now, dot }.
  * @param {string} options.currentDir - Working directory.
  * @param {string} options.relativeTarget - Target path to watch.
  * @param {number} options.intervalMs - Polling interval (ms).
@@ -149,6 +149,13 @@ export async function createSession(options = {}) {
   // Renders as the right-hand timestamp on the banner row. Resets to null
   // whenever the attachment is cleared or replaced, same as the status/pct.
   let attachedUpdated = null;
+  // The attached session's count of active child (subagent) sessions — an
+  // integer >= 0 when the children fetch resolved (0 = no active subagents),
+  // or null when the children fetch failed or nothing has resolved yet.
+  // Resets to null whenever the attachment is cleared or replaced, same as
+  // the status/pct. The banner row sanitizes it before rendering — 0/invalid
+  // values carry no tail.
+  let attachedSubagents = null;
   // The last text the banner rendered for the timestamp — the poll guard
   // compares against this (not a freshly computed text from the same clock,
   // which can never differ) so the banner re-renders when the relative text
@@ -273,6 +280,7 @@ export async function createSession(options = {}) {
       attachedTitle: attachedSession?.title ?? null,
       attachedStatus,
       attachedContextPct,
+      attachedSubagents,
       attachedUpdatedAt: attachedUpdated,
       permissionRequests: pendingRequests,
       now: getNow(),
@@ -618,6 +626,11 @@ export async function createSession(options = {}) {
       // The session's last-updated epoch (integer ms, > 0), or null — the
       // banner row renders it as the right-hand timestamp.
       const updated = result && typeof result.updated === "number" && Number.isFinite(result.updated) && result.updated > 0 ? Math.floor(result.updated) : null;
+      // The count of active child (subagent) sessions — an integer >= 0 when
+      // the children fetch resolved (0 = no active subagents), or null when
+      // it failed. The banner row sanitizes it before rendering (0/invalid
+      // values carry no tail).
+      const subagents = result && Number.isInteger(result.subagents) && result.subagents >= 0 ? result.subagents : null;
       const list = Array.isArray(result && result.permissionRequests)
         ? result.permissionRequests
           .filter((r) => r && typeof r.id === "string" && r.id.trim())
@@ -634,11 +647,12 @@ export async function createSession(options = {}) {
       // text from the same clock, which can never differ) so the banner
       // re-renders on minute rollover.
       const nextUpdatedText = formatAttachedUpdated(updated, getNow());
-      if (status === attachedStatus && pct === attachedContextPct && nextSig === JSON.stringify(pendingRequests) && nextUpdatedText === attachedUpdatedText) return;
+      if (status === attachedStatus && pct === attachedContextPct && subagents === attachedSubagents && nextSig === JSON.stringify(pendingRequests) && nextUpdatedText === attachedUpdatedText) return;
       attachedStatus = status;
       attachedContextPct = pct;
       attachedUpdated = updated;
       attachedUpdatedText = nextUpdatedText;
+      attachedSubagents = subagents;
       pendingRequests = list;
       render();
     } catch {
@@ -670,6 +684,7 @@ export async function createSession(options = {}) {
         attachedContextPct = null;
         attachedUpdated = null;
         attachedUpdatedText = null;
+        attachedSubagents = null;
         pendingRequests = [];
       }
       if (nextId) pollStatus().catch(() => {});
@@ -1175,6 +1190,7 @@ export async function createSession(options = {}) {
       attachedTitle: attachedSession?.title ?? null,
       attachedStatus,
       attachedContextPct,
+      attachedSubagents,
       attachedUpdatedAt: attachedUpdated,
       pendingRequests,
     };

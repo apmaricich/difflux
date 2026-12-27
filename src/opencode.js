@@ -202,6 +202,49 @@ export function parseSessionUpdated(jsonText) {
 }
 
 /**
+ * Count the active child sessions of a session: parse raw stdout from
+ * `opencode api get /api/session` into the number of records that are children
+ * of the given parent and whose id is in the active set.
+ *
+ * Tolerates both the documented shape ({ data: [...] }) and a bare array.
+ * A record must be a plain object carrying a string parentID (trimmed) exactly
+ * equal to the trimmed parentID argument, and a usable id (string, trimmed,
+ * non-empty) whose id is in the active set — anything else is skipped.
+ * `activeIds` may be a Set or an array of strings; missing or anything else
+ * degrades to an empty set. A blank/non-string parentID degrades to 0.
+ * Never throws.
+ * @param {unknown} jsonText - Raw stdout.
+ * @param {Set<string>|string[]} [activeIds] - Active session ids.
+ * @param {string} parentID - Parent session id to filter children by (trimmed).
+ * @returns {number} Count of active child sessions (>= 0).
+ */
+export function parseSubagentCount(jsonText, activeIds, parentID) {
+  const parent = typeof parentID === "string" ? parentID.trim() : "";
+  if (!parent) return 0;
+  try {
+    if (typeof jsonText !== "string" || !jsonText.trim()) return 0;
+    const parsed = JSON.parse(jsonText);
+    const data = parsed && typeof parsed === "object" && "data" in parsed ? parsed.data : parsed;
+    if (!Array.isArray(data)) return 0;
+    const activeSet = activeIds instanceof Set
+      ? activeIds
+      : new Set(Array.isArray(activeIds) ? activeIds : []);
+    let count = 0;
+    for (const record of data) {
+      if (!record || typeof record !== "object" || Array.isArray(record)) continue;
+      const recordParent = typeof record.parentID === "string" ? record.parentID.trim() : "";
+      if (recordParent !== parent) continue;
+      const id = typeof record.id === "string" ? record.id.trim() : "";
+      if (!id) continue;
+      if (activeSet.has(id)) count++;
+    }
+    return count;
+  } catch {
+    return 0;
+  }
+}
+
+/**
  * Map a raw session record into { id, title, updated, running }.
  * Returns undefined when the record has no usable id (skipped by the caller).
  * Never throws.
@@ -455,29 +498,37 @@ export async function createOpencodeSession({ directory, execImpl } = {}) {
 
 /**
  * Fetch a composed status snapshot for a session: a coarse liveness verdict
- * (active / pending / inactive), the context-window usage percentage and the
- * session's last-updated epoch milliseconds.
+ * (active / pending / inactive), the context-window usage percentage, the
+ * session's last-updated epoch milliseconds and the number of active child
+ * (subagent) sessions.
  *
  * - Fetches /api/session/active first. Either way, then fetches
  *   /api/session/<id>/permission and /api/session/<id>/form in parallel
  *   (Promise.allSettled); either non-empty data array → "pending" — this
  *   includes an otherwise-running session, so a pending permission/form in a
  *   session that appears in /api/session/active yields "pending" — otherwise
- *   "active" (when the session is running) or "inactive".
- * - Always fetches /api/experimental/session/<id>/context/usage → parseContextUsage
- *   and /api/session/<id> → parseSessionUpdated in parallel, so the snapshot
- *   carries both the contextPct and the updated epoch (each is null on any
- *   failure).
+ *   "active" (when the session is running) or "inactive". The active set is
+ *   parsed once and kept: the boolean liveness verdict is derived from it,
+ *   and the same set is passed to parseSubagentCount for the children count.
+ * - Always fires three ancillary calls in parallel (Promise.allSettled):
+ *   /api/experimental/session/<id>/context/usage → parseContextUsage,
+ *   /api/session/<id> → parseSessionUpdated, and /api/session (with
+ *   parentID=<id>) → parseSubagentCount. The server ignores the parentID
+ *   param, so the children filter (parentID exact match, active-set
+ *   filtering) happens client-side. The snapshot carries contextPct and
+ *   updated (each null on any failure) plus the subagents count (integer >= 0
+ *   when the children fetch fulfilled, null when it rejected).
  *
  * Ancillary call failures degrade gracefully — a failing active call degrades
  * to not-running, a failing permission/form call degrades to not-pending, a
  * failing context/usage call degrades to contextPct null, a failing session
- * record call degrades to updated null — and never throw.
+ * record call degrades to updated null, a failing children call degrades to
+ * subagents null — and never throw.
  * The only rejection is a blank/missing session id.
  *
  * @param {string} id - Session id (trimmed before use).
  * @param {{execImpl?: (args: string[]) => Promise<string>}} [options] - Options.
- * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null, permissionRequests: Array<{id: string, action: string, resources: string[], message?: string}>, updated: number|null}>}
+ * @returns {Promise<{status: "active"|"pending"|"inactive", contextPct: number|null, permissionRequests: Array<{id: string, action: string, resources: string[], message?: string}>, updated: number|null, subagents: number|null}>}
  */
 export async function getSessionStatus(id, { execImpl } = {}) {
   const trimmed = typeof id === "string" ? id.trim() : "";
@@ -486,13 +537,14 @@ export async function getSessionStatus(id, { execImpl } = {}) {
   }
   const exec = typeof execImpl === "function" ? execImpl : defaultExec;
 
-  let isActive;
+  let activeSet;
   try {
     const activeOut = await exec(["api", "get", "/api/session/active"]);
-    isActive = parseActiveIds(activeOut).has(trimmed);
+    activeSet = parseActiveIds(activeOut);
   } catch {
-    isActive = false;
+    activeSet = new Set();
   }
+  const isActive = activeSet.has(trimmed);
 
   // The permission/form calls run regardless of the active verdict — a
   // running session can still carry a pending request, and that request is
@@ -505,16 +557,21 @@ export async function getSessionStatus(id, { execImpl } = {}) {
   const status = permPending || formPending ? "pending" : (isActive ? "active" : "inactive");
   const permissionRequests = permResult.status === "fulfilled" ? parsePermissionRequestList(permResult.value) : [];
 
-  // The context-usage and session-record calls are independent — fire them
-  // in parallel and degrade each independently.
-  const [usageResult, sessionResult] = await Promise.allSettled([
+  // The context-usage, session-record and children calls are independent —
+  // fire them in parallel and degrade each independently. The children call
+  // passes parentID=<id>, which the server ignores, so the children filter
+  // (parentID exact match and active-set filtering) happens client-side in
+  // parseSubagentCount.
+  const [usageResult, sessionResult, childrenResult] = await Promise.allSettled([
     exec(["api", "get", `/api/experimental/session/${trimmed}/context/usage`]),
     exec(["api", "get", `/api/session/${trimmed}`]),
+    exec(["api", "get", "/api/session", "--param", "order=desc", "--param", `limit=${FETCH_LIMIT}`, "--param", `parentID=${trimmed}`]),
   ]);
   const contextPct = usageResult.status === "fulfilled" ? parseContextUsage(usageResult.value) : null;
   const updated = sessionResult.status === "fulfilled" ? parseSessionUpdated(sessionResult.value) : null;
+  const subagents = childrenResult.status === "fulfilled" ? parseSubagentCount(childrenResult.value, activeSet, trimmed) : null;
 
-  return { status, contextPct, permissionRequests, updated };
+  return { status, contextPct, permissionRequests, updated, subagents };
 }
 
 /**

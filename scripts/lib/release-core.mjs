@@ -126,11 +126,11 @@ export function draftNotes({ version, commits = [], lastTag }) {
   return lines.join("\n");
 }
 
-const GIF_NAMES = ["ui-demo.gif", "ui-search.gif", "ui-cursor.gif", "ui-stage-all.gif"];
-const PNG_NAMES = ["ui-hero.png", "ui-search.png", "ui-staged.png", "ui-commit-dialog.png"];
+const GIF_NAMES = ["ui-editor.gif", "ui-opencode.gif"];
+const PNG_NAMES = ["ui-opencode-status.png", "ui-prompt-answer.png", "ui-question-answer.png"];
 
 /**
- * Ordered artifact list for the release: 4 gifs then 4 pngs, each as
+ * Ordered artifact list for the release: 2 gifs then 3 pngs, each as
  * { src, dest, kind }. src is repo-relative, dest is site-repo-relative.
  * Pure — the files' existence is never checked here (the orchestrator
  * verifies them).

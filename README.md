@@ -9,9 +9,9 @@ Difflux is a small command-line tool that turns Git's native `git diff` output i
 
 Difflux is distributed via npm as [`difflux`](https://www.npmjs.com/package/difflux) — `npm install -g difflux` puts a `difflux` command on your `PATH` (see [Install](#install)). The OpenCode plugin ships inside the same package.
 
-![Difflux two-pane view](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-demo.gif)
+![Difflux two-pane view](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-opencode.gif)
 
-*Live two-pane view, from the full flow — live edits land (2 modified + 1 untracked), a minimal vim edit, cursor jumps, regex search, stage-all and a commit: the changed-files tree on the left, the live diff on the right.*
+*Live two-pane view, from the steering flow — live agent edits land, the user attaches to the running opencode session with `i` + `a`, selects a change in visual mode with `v`, then sends a message with `m`: the changed-files tree on the left, the live diff on the right.*
 
 ## Features
 
@@ -82,21 +82,17 @@ Step by step:
 1. **Preflight guards** — clean working tree (offending paths printed), not on `main`, `main` an ancestor of HEAD, a latest tag exists, package.json not ahead of the latest tag, the new version unused locally and remotely, lint and tests green, `gh` and `npm` authenticated, vhs present (unless `--skip-screenshots`), and the site repo found (`KB3WRY_SITE_DIR` override); a best-effort `git fetch --tags origin` runs first (warn-and-continue on failure).
 2. **Version bump** — `npm version` updates `package.json` and `package-lock.json` (no commit, no tag).
 3. **Demo assets** — regenerate the demo GIFs/PNGs via `docs/screenshots/run-demo.sh` (unless `--skip-screenshots`).
-4. **Site assets** — copy the 8 demo assets into the kb3wry.net site repo (`~/Code/kb3wry.net/difflux/screenshots/`, override via `KB3WRY_SITE_DIR`) — copy-only, no commit in the site repo.
+4. **Site assets** — copy the 5 demo assets into the kb3wry.net site repo (`~/Code/kb3wry.net/difflux/screenshots/`, override via `KB3WRY_SITE_DIR`) — copy-only, no commit in the site repo.
 5. **Release notes** — draft from `git log` since the last tag (or from `--notes-file`).
 6. **Confirmation** — review the notes and the new version interactively (skipped with `--yes`).
 7. **Destructive chain** — commit the release branch (`git add` + `git commit`), fast-forward merge into `main`, an annotated tag (`git tag -a`), then two explicit pushes (`git push origin refs/heads/main`, then `git push origin refs/tags/<version>`) — never `--follow-tags`, which silently skips lightweight tags — then `gh release create` (with `--verify-tag`, so a missing remote tag aborts loudly) and `npm publish`. A failed push reports the specific ref that failed and what remains; it never force-pushes and never re-runs the script (which would bump the version).
 8. **Verify + summary** — `npm view difflux version` must match the new version; the release URL is printed (from `gh release view`).
 
-Steps 1–5 are local and reversible, with the site copy (step 4) the one step that writes outside the difflux repo (8 files into the kb3wry.net site repo — copy-only, no commit in the site repo). Everything destructive — commit, merge, tag, push, the GitHub release and `npm publish` — runs only after your confirmation (or with `--yes`). The release is a manual act: nothing is published without your go-ahead. The underlying npm publish mechanics (`prepack` rebuild, `prepublishOnly` lint + test) are described in [Releasing](#releasing).
+Steps 1–5 are local and reversible, with the site copy (step 4) the one step that writes outside the difflux repo (5 files into the kb3wry.net site repo — copy-only, no commit in the site repo). Everything destructive — commit, merge, tag, push, the GitHub release and `npm publish` — runs only after your confirmation (or with `--yes`). The release is a manual act: nothing is published without your go-ahead. The underlying npm publish mechanics (`prepack` rebuild, `prepublishOnly` lint + test) are described in [Releasing](#releasing).
 
 ## Typical workflow
 
 Difflux is built for reviewing changes made by an AI agent. The tour:
-
-![Two-pane view, live multi-file edits](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-hero.png)
-
-*The sidebar tracks both modified files (`src/api.js`, `src/utils.js`) plus the untracked `src/logger.js`; the live diff on the right updates as edits land.*
 
 1. Run `difflux ui` — a live two-pane view: changed-files tree on the left, the diff on the right.
 2. Watch the interface update live as your AI agent makes edits.
@@ -104,6 +100,30 @@ Difflux is built for reviewing changes made by an AI agent. The tour:
 4. Save the edit (`:wq` in vim) — watch mode resumes, refreshes, and redraws.
 5. Stage the file under the cursor with `a` — it collapses under a `Staged:` section (`A` stages everything).
 6. Commit with `c` — enter the message and `Enter` runs the commit; the staged state is re-checked at submit time, so the commit is correct even if the hint was stale.
+
+### Demo assets
+
+The release's canonical demo assets — `ui-editor.gif`, `ui-opencode.gif`, `ui-opencode-status.png`, `ui-prompt-answer.png` and `ui-question-answer.png`, one per workflow:
+
+![Git/editor integration demo](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-editor.gif)
+
+*Git/editor integration — live edits land, a vim edit, cursor jumps, search, stage-all and the commit dialog.*
+
+![OpenCode steering demo](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-opencode.gif)
+
+*OpenCode steering — live agent edits land, attach with `i` + `a`, select a change with `v`, send with `m`.*
+
+![OpenCode status bar demo](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-opencode-status.png)
+
+*OpenCode status bar — the attached session banner with name, context-usage percentage and subagents.*
+
+![Permission prompt answer demo](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-prompt-answer.png)
+
+*Permission prompt answer — the pending-request dialog with a permission row.*
+
+![Question answer demo](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-question-answer.png)
+
+*Question answer — the form-answer dialog with one option selected.*
 
 ## Modes
 
@@ -199,37 +219,23 @@ The full key surface (nav/select/app) is documented in the [Modes](#modes) secti
 
 All-lowercase queries match case-insensitively; any uppercase letter in the query makes it case-sensitive.
 
-![Search beat — orange highlight, k/N counter](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-search.png)
-
-*Regex search in the two-pane view: matches highlight orange, the bottom bar shows the `/query` prompt and the `k/N` counter.*
+Regex search in the two-pane view: matches highlight orange, the bottom bar shows the `/query` prompt and the `k/N` counter.
 
 Staged files collapse to a single line under a `Staged:` header (diff view: a bold `● ` + status marker + `./<path>` + `(+A, -D)` + a dim ` (staged)` suffix; tree view: flat single lines).
 
-![Staged state — all files collapsed](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-staged.png)
-
-*All three files (`src/api.js`, `src/utils.js`, `src/logger.js`) collapse to single lines under the `Staged:` header.*
-
 The commit dialog asks for a message and, on `Enter`, runs `git add --all` + `git commit -m <message>` when nothing is staged, or `git commit -m <message>` when something is. `Esc` cancels; failures (including an empty message) are shown inside the dialog and can be retried.
 
-![Commit dialog over the staged view](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-commit-dialog.png)
+### Demo recordings
 
-*The commit dialog over the staged state: the example message being typed, with an Enter-to-commit-staged-files hint.*
+Five vhs-recorded workflows make up the demo assets — one per workflow:
 
-### Per-beat recordings
-
-The full-flow GIF above is captured end-to-end (live edits land → vim edit → cursor jumps → search → stage-all → commit). Smaller per-beat captures isolate each moment:
-
-![Search beat](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-search.gif)
-
-*Search: `/` + `API_` highlights every match and the bottom bar tracks `k/N`.*
-
-![Cursor jumps](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-cursor.gif)
-
-*Cursor jumps: `g` / `G` jump to the first and last line; `Shift+K` lands on the previous file header, pinned to the top of the window.*
-
-![Stage-all beat](https://raw.githubusercontent.com/apmaricich/difflux/main/docs/screenshots/ui-stage-all.gif)
-
-*Stage-all: `A` stages the tracked edits and the untracked file — everything collapses under `Staged:`.*
+| Workflow | Asset | Flow |
+| --- | --- | --- |
+| Git/editor integration | `ui-editor.gif` | Live edits → vim edit → cursor jumps → search → stage-all → commit dialog |
+| Live-agent review / OpenCode steering | `ui-opencode.gif` | Live edits → `i` + `a` attach → `v` select → `m` send |
+| OpenCode status bar | `ui-opencode-status.png` | The attached session banner — name, context-usage percentage, subagents |
+| Permission prompt answer | `ui-prompt-answer.png` | Pending-request dialog with a permission row |
+| Question answer | `ui-question-answer.png` | Form-answer dialog with one option selected |
 
 Full key-by-key details (cursor anchoring, search behavior, staged/untracked rendering, editor hand-off) are in the reference below and in the [AGENTS.md](AGENTS.md).
 
@@ -370,7 +376,7 @@ The GIF and PNGs are rendered from a seeded example repo. Run:
 ./docs/screenshots/run-demo.sh
 ```
 
-This reseeds `/tmp/difflux-demo` (throwaway repo, fresh git history) and records `ui` via [vhs](https://github.com/charmbracelet/vhs) (`brew install vhs`; ffmpeg is already installed) — one fresh seed and one AI-driver launch per tape, so every recording starts clean. With no arguments all four tapes render; with a tape name it renders just that one (e.g. `./docs/screenshots/run-demo.sh ui-search`). Outputs: `docs/screenshots/ui-demo.gif` (full flow), `ui-search.gif`, `ui-cursor.gif`, `ui-stage-all.gif` (per-beat), `ui-hero.png`, `ui-search.png`, `ui-staged.png`, `ui-commit-dialog.png`.
+This reseeds `/tmp/difflux-demo` (throwaway repo, fresh git history) and records `ui` via [vhs](https://github.com/charmbracelet/vhs) (`brew install vhs`; ffmpeg is already installed) — one fresh seed and one AI-driver launch per tape, so every recording starts clean. The five workflows are `ui-editor` (git/editor integration), `ui-opencode` (OpenCode steering), `ui-opencode-status` (status bar), `ui-prompt-answer` (permission prompt answer) and `ui-question-answer` (question answer). With no arguments all five workflows render; with a tape name it renders just that one (e.g. `./docs/screenshots/run-demo.sh ui-editor`). Outputs: `docs/screenshots/ui-editor.gif` and `ui-opencode.gif` (GIFs), `ui-opencode-status.png`, `ui-prompt-answer.png` and `ui-question-answer.png` (PNGs).
 
 ## Project structure
 
@@ -380,8 +386,11 @@ difflux/
 ├── build.sh                  # Local build/validate script (--global for opt-in global install)
 ├── package.json              # Metadata, binary, files whitelist, scripts
 ├── plugin-tree/              # OpenCode TUI plugin (src/index.ts, src/tui.tsx, src/ansi.ts)
-├── docs/screenshots/         # vhs recordings: ui-demo.gif + 3 per-beat GIFs + 4 PNGs,
-                              # + run-demo.sh, *.tape, demo-driver.mjs, seed-demo.sh
+├── docs/screenshots/         # vhs recordings: 2 GIFs (ui-editor, ui-opencode) + 3 PNGs
+                              # (ui-opencode-status, ui-prompt-answer, ui-question-answer);
+                              # run-demo.sh renders the 5 workflows (ui-editor, ui-opencode,
+                              # ui-opencode-status, ui-prompt-answer, ui-question-answer),
+                              # + *.tape, demo-driver.mjs, seed-demo.sh
 ├── src/                      # cli, clipboard, config, constants, dialog, editor, format, git, highlight, ignore, modes, opencode, opencode-dialog, search, session-core, session-helpers, sidebar, terminal, ui, watch, wordwrap
 └── test/                     # node:test suites (CLI, staging, search, ui, sidebar, modes, clipboard, selection, opencode, opencode-dialog, app-mode, session-core, …)
 ```

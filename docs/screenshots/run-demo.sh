@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Seeds a throwaway example repo in /tmp/difflux-demo, then renders the
-# `difflux ui` recordings (one GIF per tape) via vhs.
+# `difflux ui` recordings (one GIF or PNG asset per tape) via vhs.
 #
 # Usage: run-demo.sh [tape ...]
-#   No args: render all four tapes (ui-demo, ui-search, ui-cursor, ui-stage-all).
-#   With args: render only the named tapes (e.g. `run-demo.sh ui-search ui-cursor`).
+#   No args: render all five tapes (ui-editor, ui-opencode, ui-opencode-status,
+#     ui-prompt-answer, ui-question-answer).
+#   With args: render only the named tapes (e.g. `run-demo.sh ui-opencode-status`).
 #
 # The example repo is recreated from scratch on every run (delete + recreate,
 # fresh git history) so each recording is deterministic. The AI driver is
@@ -17,7 +18,7 @@ DEMO_DIR="/tmp/difflux-demo"
 DRIVER="$REPO_DIR/docs/screenshots/demo-driver.mjs"
 SEED="$SCRIPT_DIR/seed-demo.sh"
 
-ALL_TAPES=(ui-demo ui-search ui-cursor ui-stage-all)
+ALL_TAPES=(ui-editor ui-opencode ui-opencode-status ui-prompt-answer ui-question-answer)
 
 if [[ $# -gt 0 ]]; then
   TAPES=()
@@ -67,21 +68,31 @@ for TAPE in "${TAPES[@]}"; do
   cleanup
 done
 
-# --- Report artifacts produced --------------------------------------------------
-cat <<EOF
+# --- Report artifacts produced ------------------------------------------------------
+cat <<REPORT_EOF
 Artifacts produced:
-EOF
+REPORT_EOF
 for TAPE in "${TAPES[@]}"; do
   case "$TAPE" in
-    ui-demo)
-      echo "  GIF:              $REPO_DIR/docs/screenshots/ui-demo.gif"
-      echo "  Hero PNG:         $REPO_DIR/docs/screenshots/ui-hero.png"
-      echo "  Search PNG:       $REPO_DIR/docs/screenshots/ui-search.png"
-      echo "  Staged PNG:       $REPO_DIR/docs/screenshots/ui-staged.png"
-      echo "  Commit dialog PNG: $REPO_DIR/docs/screenshots/ui-commit-dialog.png"
+    ui-editor)
+      echo "  ui-editor.gif — git/editor integration (live edits → vim → jumps → search → stage-all → commit)"
+      echo "      $REPO_DIR/docs/screenshots/ui-editor.gif"
       ;;
-    *)
-      echo "  GIF:              $REPO_DIR/docs/screenshots/$TAPE.gif"
+    ui-opencode)
+      echo "  ui-opencode.gif — OpenCode steering (live edits → i+a attach → v select → m send)"
+      echo "      $REPO_DIR/docs/screenshots/ui-opencode.gif"
+      ;;
+    ui-opencode-status)
+      echo "  ui-opencode-status.png — status bar image"
+      echo "      $REPO_DIR/docs/screenshots/ui-opencode-status.png"
+      ;;
+    ui-prompt-answer)
+      echo "  ui-prompt-answer.png — permission prompt answer image"
+      echo "      $REPO_DIR/docs/screenshots/ui-prompt-answer.png"
+      ;;
+    ui-question-answer)
+      echo "  ui-question-answer.png — question answer image"
+      echo "      $REPO_DIR/docs/screenshots/ui-question-answer.png"
       ;;
   esac
 done

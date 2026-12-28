@@ -1,4 +1,4 @@
-# `difflux ui` — two-pane live AI-agent review demo.
+# `difflux ui` — git/editor integration workflow.
 #
 # Beats (all required): clean repo -> live AI edits land -> duplicate-line
 # navigation -> real vim edit + `:wq` -> cursor jumps (g / J / K) -> regex
@@ -21,7 +21,7 @@ Set Framerate 15
 Set TypingSpeed 80ms
 Set CursorBlink false
 Env EDITOR "vim -u NONE"
-Output docs/screenshots/ui-demo.gif
+Output docs/screenshots/ui-editor.gif
 
 # Hidden setup: enter the demo repo and launch `difflux ui`. Wait for the
 # bottom bar to render while still hidden so the first captured frame shows
@@ -41,7 +41,6 @@ Sleep 2200ms
 # file, and the view refreshes live (2 modified + 1 untracked).
 Wait+Screen /logger\.js/
 Sleep 1200ms
-Screenshot docs/screenshots/ui-hero.png
 
 # Beat 3: navigate the cursor onto the api.js addition line (the only `+` line
 # in src/api.js — the `API_TIMEOUT_MS = 15000;` line). With 2 context lines
@@ -94,7 +93,6 @@ Type "/"
 Type "API_"
 Wait+Screen /\/API_/
 Sleep 600ms
-Screenshot docs/screenshots/ui-search.png
 # Confirm the search (Enter) so `n` steps to the next match instead of being
 # typed into the open prompt's query.
 Enter
@@ -109,7 +107,6 @@ Sleep 300ms
 Type "A"
 Wait+Screen /Staged:/
 Sleep 600ms
-Screenshot docs/screenshots/ui-staged.png
 
 # Beat 8: commit dialog, example message, Enter submits the commit.
 Type "c"
@@ -117,7 +114,6 @@ Wait+Screen /Commit/
 Sleep 300ms
 Type "Increase API timeout to 8s"
 Sleep 600ms
-Screenshot docs/screenshots/ui-commit-dialog.png
 Enter
 Wait+Screen /Increase API timeout/
 Sleep 600ms

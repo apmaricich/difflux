@@ -161,14 +161,14 @@ describe("draftNotes", () => {
 });
 
 describe("artifactList", () => {
-  test("returns exactly 8 entries, 4 gifs then 4 pngs", () => {
+  test("returns exactly 5 entries, 2 gifs then 3 pngs", () => {
     const artifacts = artifactList();
-    assert.strictEqual(artifacts.length, 8);
+    assert.strictEqual(artifacts.length, 5);
 
     const gifs = artifacts.filter((a) => a.kind === "gif");
     const pngs = artifacts.filter((a) => a.kind === "png");
-    assert.strictEqual(gifs.length, 4);
-    assert.strictEqual(pngs.length, 4);
+    assert.strictEqual(gifs.length, 2);
+    assert.strictEqual(pngs.length, 3);
 
     // gifs come first
     assert.ok(artifacts.indexOf(gifs[0]) < artifacts.indexOf(pngs[0]));
@@ -190,14 +190,11 @@ describe("artifactList", () => {
   test("contains exactly the expected filenames", () => {
     const names = artifactList().map((a) => a.src.slice("docs/screenshots/".length)).sort();
     assert.deepStrictEqual(names, [
-      "ui-commit-dialog.png",
-      "ui-cursor.gif",
-      "ui-demo.gif",
-      "ui-hero.png",
-      "ui-search.gif",
-      "ui-search.png",
-      "ui-stage-all.gif",
-      "ui-staged.png",
+      "ui-editor.gif",
+      "ui-opencode.gif",
+      "ui-opencode-status.png",
+      "ui-prompt-answer.png",
+      "ui-question-answer.png",
     ].sort());
   });
 
@@ -211,7 +208,7 @@ describe("artifactList", () => {
     const kindOrder = artifacts.map((a) => a.kind);
     assert.deepStrictEqual(
       kindOrder,
-      ["gif", "gif", "gif", "gif", "png", "png", "png", "png"],
+      ["gif", "gif", "png", "png", "png"],
     );
   });
 });
